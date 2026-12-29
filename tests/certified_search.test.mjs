@@ -449,3 +449,119 @@ test('interval: the transcendental enclosures contain every value in the box', a
   assert.equal(logI(iv(-1, 0)).lo, -Infinity);
   assert.equal(expI(iv(-Infinity, 0)).lo, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Constraint propagation (src/certify.mjs narrowBox, splitAt)
+// ---------------------------------------------------------------------------
+//
+// A constraint used to be able to kill a box and nothing else: every survivor
+// kept its full extent. Now a box is narrowed against the constraints before
+// anything is sampled in it — bisect a dimension, discard a half that is
+// *refuted*, keep the other — so the search splits fewer boxes on problems whose
+// optimum sits on a constraint boundary.
+//
+// The obligation that can fail is a narrowing that throws away a feasible point:
+// that would turn a proof into a slightly-wrong answer, which is the one outcome
+// this file exists to prevent. So the property is checked directly: sample the
+// box densely, and every point that satisfies the constraints must still be
+// inside the narrowed box.
+
+test('certify: narrowing a box never discards a feasible point', async () => {
+  const { narrowBox, boxEnv, evalEnclosure } = await import('../src/certify.mjs');
+  const ast = parse(`
+    space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }
+    constraint c { cfg.x * cfg.x + cfg.y <= 0.6 }
+    eigenstate { space s subject to [c] minimize cfg.x as e strategy certify 0.01 mode one }`);
+  const space = ast.decls.find((d) => d.kind === 'Space');
+  const body = ast.decls.find((d) => d.kind === 'Constraint').body;
+  const dims = space.dims.map((d) => ({ name: d.name, kind: 'real', lo: d.bounds.lo.value, hi: d.bounds.hi.value }));
+  const dimsForEnv = space.dims;
+
+  const refutable = (box) => {
+    const env = boxEnv(dimsForEnv, box);
+    return body.some((line) => {
+      const v = evalEnclosure(line, env);
+      return v.t === 'bool' && v.v === false;
+    });
+  };
+  const satisfiedAt = (x, y) => {
+    const env = boxEnv(dimsForEnv, [
+      { kind: 'real', lo: x, hi: x },
+      { kind: 'real', lo: y, hi: y },
+    ]);
+    return body.every((line) => {
+      const v = evalEnclosure(line, env);
+      return v.t === 'bool' && v.v === true;
+    });
+  };
+  const inside = (box, x, y) => x >= box[0].lo && x <= box[0].hi && y >= box[1].lo && y <= box[1].hi;
+
+  const rnd = lcg(20261229);
+  let narrowedCases = 0;
+  let infeasibleCases = 0;
+  for (let t = 0; t < 120; t++) {
+    const x0 = rnd() * 0.9;
+    const y0 = rnd() * 0.9;
+    const box = [
+      { kind: 'real', lo: x0, hi: Math.min(1, x0 + rnd()) },
+      { kind: 'real', lo: y0, hi: Math.min(1, y0 + rnd()) },
+    ];
+    const res = narrowBox(box, refutable, 6);
+    if (res === null) {
+      infeasibleCases++;
+      // "Both halves refuted" is a claim of infeasibility: no sample may
+      // contradict it.
+      for (let i = 0; i <= 40; i++) {
+        for (let j = 0; j <= 40; j++) {
+          const x = box[0].lo + ((box[0].hi - box[0].lo) * i) / 40;
+          const y = box[1].lo + ((box[1].hi - box[1].lo) * j) / 40;
+          assert.equal(satisfiedAt(x, y), false, `narrowing called [${x}, ${y}] infeasible but it satisfies the constraint`);
+        }
+      }
+      continue;
+    }
+    if (res.narrowed > 0) narrowedCases++;
+    assert.ok(res.box[0].lo >= box[0].lo && res.box[0].hi <= box[0].hi);
+    assert.ok(res.box[1].lo >= box[1].lo && res.box[1].hi <= box[1].hi);
+    for (let i = 0; i <= 60; i++) {
+      for (let j = 0; j <= 60; j++) {
+        const x = box[0].lo + ((box[0].hi - box[0].lo) * i) / 60;
+        const y = box[1].lo + ((box[1].hi - box[1].lo) * j) / 60;
+        if (satisfiedAt(x, y)) {
+          assert.ok(inside(res.box, x, y), `narrowing lost the feasible point (${x}, ${y})`);
+        }
+      }
+    }
+  }
+  assert.ok(narrowedCases > 10, `expected the corpus to exercise narrowing, saw ${narrowedCases}`);
+  assert.ok(infeasibleCases > 0, 'expected at least one box fully refuted by narrowing');
+});
+
+test('certify: narrowing is used, counted, and does not change what is proven', async () => {
+  // The beam's optimum is on its constraint boundary, which is where narrowing
+  // pays: the same certificate, in fewer boxes and fewer exact evaluations.
+  const es = await run(`
+    space beam { h: real in [0.05, 0.30] w: real in [0.02, 0.15] }
+    constraint stiff_enough { cfg.h * cfg.h * cfg.h * cfg.w >= 0.0002 }
+    eigenstate {
+      space beam
+      subject to [stiff_enough]
+      minimize cfg.h * cfg.w as area
+      strategy certify 0.00001
+      mode one
+    }`);
+  assert.equal(es.certified.status, 'certified_optimal');
+  assert.ok(es.certified.narrowed > 0, 'the constraint should narrow boxes before they are sampled');
+  assert.ok(es.certified.gap <= 1e-5);
+  // The reported point is still a real evaluation, and it still satisfies the
+  // constraint that narrowed the boxes around it.
+  const { h, w } = es.eigenstates[0].config;
+  assert.ok(h * h * h * w >= 0.0002);
+
+  // A search with no constraints has nothing to propagate, and says so (0
+  // narrowings) rather than spending enclosure work to learn nothing.
+  const bare = await run(`
+    space s { x: real in [0.0, 1.0] }
+    eigenstate { space s minimize (cfg.x - 0.25) * (cfg.x - 0.25) as err strategy certify 0.0001 mode one }`);
+  assert.equal(bare.certified.narrowed, 0);
+});

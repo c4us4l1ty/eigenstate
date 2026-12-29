@@ -631,6 +631,13 @@ eigenstate {
   lower bound, and the report carries the **gap** between that bound and the
   incumbent: `certified_gap`. The claim is then "nothing beats this by more than
   `<gap>`", which is worse than the tolerance and is reported as such.
+- Constraints also **narrow** a box before anything is sampled in it: each
+  dimension is bisected and a half whose constraints are definitely false is
+  discarded (up to six halvings per dimension), so the work goes into the part of
+  the box that could still contain the answer. A half is dropped only on the same
+  evidence that prunes a box, so no feasible configuration is lost. The report
+  counts these as `narrowed`, separately from `pruned_infeasible` (boxes killed
+  outright).
 - `proven_infeasible` / `no_feasible_point_found` distinguish "the constraints
   admit nothing anywhere" (a proof) from "the budget ran out before finding
   anything" (not a proof). Collapsing those two into one empty result would be
@@ -1043,7 +1050,8 @@ or `certified_gap` for branch and bound — the only one of the three that is a
 statement about configurations the search did not evaluate); `sample` is
 `{"k":…}` for a subsample, `{"tolerance":…, "budget":…}` for a certified search
 and `null` otherwise; `certified` carries the run's proof (status, proven gap,
-box and evaluation counts) and is `null` for the sampling strategies;
+box, split, evaluation and narrowing counts, plus the claim sentence) and is
+absent for the sampling strategies;
 `considered` is how many points the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
 records which backend, which ESIR version, which resolution, profile and source
 produced the record; `lineage` records what the result is a *function of* — the

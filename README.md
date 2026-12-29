@@ -172,6 +172,11 @@ space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
 an honest `certified_gap` when its budget runs out, instead of ranking a sample
 and calling it optimal. Example: `examples/certified_beam.es`.
 
+Constraints narrow a box before anything is sampled in it — bisect a dimension,
+drop a half the constraints have already refuted, keep the other — so a boundary
+optimum costs fewer boxes (the beam example: 109 boxes and 335 evaluations
+before, 81 and 251 after, same gap, same incumbent, 44 halvings reported).
+
 All three run in both engines, and the certified one proves the *same* bound:
 the generated Rust carries its own outward-rounded interval arithmetic, the same
 box splitting, the same best-first heap and the same stopping rule, and

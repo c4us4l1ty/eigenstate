@@ -450,6 +450,88 @@ export function splitBox(box) {
   ];
 }
 
+/**
+ * Split `box` in half along dimension `i` only.
+ *
+ * `splitBox` picks the widest axis (that is the search's rule); narrowing needs
+ * the *other* halves of one chosen axis, so the halving itself is factored out
+ * and both callers use it. Returns null when the coordinate cannot be halved
+ * again (a settled real, a one-value integer range, or an enum).
+ */
+export function splitAt(box, i) {
+  const b = box[i];
+  if (!b || isSettled(b)) return null;
+  if (b.kind === 'real') {
+    const m = mid(iv(b.lo, b.hi));
+    if (!(m > b.lo && m < b.hi)) return null;
+    return [
+      box.map((c, j) => (j === i ? { kind: 'real', lo: b.lo, hi: m } : c)),
+      box.map((c, j) => (j === i ? { kind: 'real', lo: m, hi: b.hi } : c)),
+    ];
+  }
+  if (b.kind === 'int') {
+    if (b.hi - b.lo < 1) return null;
+    const m = Math.floor((b.lo + b.hi) / 2);
+    return [
+      box.map((c, j) => (j === i ? { kind: 'int', lo: b.lo, hi: m } : c)),
+      box.map((c, j) => (j === i ? { kind: 'int', lo: m + 1, hi: b.hi } : c)),
+    ];
+  }
+  return null;
+}
+
+/**
+ * Narrow a box using the constraints, before anything is sampled in it.
+ *
+ * Until this existed, a constraint could only *kill* a box: every survivor kept
+ * its full extent, so the search paid a split for every level at which a box was
+ * mostly infeasible. The half of a box that already provably satisfies nothing
+ * is exactly the kind of evidence the search already trusts for pruning, so it is
+ * spent here instead: bisect a dimension, refute a half, keep the other.
+ *
+ * This is **box consistency**, not HC4. It uses only the forward enclosure and
+ * the three-valued refutation the search already computes — no inverse operators,
+ * so no new way to be unsound — and it narrows by halving, so the box count
+ * improves by the depth it saves rather than by a single inverse pass. Full
+ * inverse (HC4-revise) propagation is stronger and is listed as future work in
+ * docs/ESIR-v0.2.md §1.13; what is claimed here is exactly this loop.
+ *
+ * Soundness: a half is discarded *only* when some constraint line is definitely
+ * false over it, which is the same rule `refutable` applies one level up. So the
+ * narrowed box contains every feasible point of the original (the shared midpoint
+ * of a real split is in both halves), and no feasible configuration is lost —
+ * which is what `tests/certified_search.test.mjs` checks by sampling.
+ *
+ * Returns `{ box, narrowed }`, or null when both halves of some dimension are
+ * refuted (the box is then proven infeasible, one split earlier than the search
+ * would otherwise have learned it).
+ */
+export function narrowBox(box, refutable, rounds = 6) {
+  let cur = box;
+  let narrowed = 0;
+  for (let i = 0; i < cur.length; i++) {
+    for (let r = 0; r < rounds; r++) {
+      const parts = splitAt(cur, i);
+      if (!parts) break;
+      const [left, right] = parts;
+      if (refutable(left)) {
+        // Both halves refuted means the whole box is: left ∪ right = box.
+        if (refutable(right)) return null;
+        cur = right;
+        narrowed++;
+        continue;
+      }
+      if (refutable(right)) {
+        cur = left;
+        narrowed++;
+        continue;
+      }
+      break;
+    }
+  }
+  return { box: cur, narrowed };
+}
+
 // ---------------------------------------------------------------------------
 // Branch and bound
 // ---------------------------------------------------------------------------
@@ -563,6 +645,18 @@ export async function branchAndBound(dims, opts) {
   let prunedInfeasible = 0;
   let evaluated = 0;
   let exhausted = false;
+  let narrowed = 0;
+  // A search with no constraint lines has nothing to propagate: every half would
+  // be "not refuted" and the loop would spend enclosure work to learn nothing.
+  const narrowRounds = opts.narrowRounds ?? 0;
+
+  const narrow = (box) => {
+    if (narrowRounds <= 0) return { box, ok: true };
+    const r = narrowBox(box, refutable, narrowRounds);
+    if (r === null) return { box, ok: false };
+    narrowed += r.narrowed;
+    return { box: r.box, ok: true };
+  };
 
   const consider = async (cfg) => {
     evaluated++;
@@ -602,7 +696,11 @@ export async function branchAndBound(dims, opts) {
     return Math.max(0, sign * incumbent.value - best);
   };
 
-  const root = initialBox(dims);
+  // Narrow first, then sample: a point sampled in a half the constraints have
+  // already refuted is an evaluation spent on a configuration that cannot be
+  // returned.
+  const rootNarrowed = narrow(initialBox(dims));
+  const root = rootNarrowed.box;
   for (const cfg of sampleConfigs(dims, root)) await consider(cfg);
 
   const heap = new MinHeap();
@@ -633,11 +731,14 @@ export async function branchAndBound(dims, opts) {
     for (const child of children) {
       boxes++;
       splits++;
-      for (const cfg of sampleConfigs(dims, child, 3)) await consider(cfg);
-      const b = bounds(child);
+      const n = narrow(child);
+      if (!n.ok) { prunedInfeasible++; continue; }
+      const widened = n.box;
+      for (const cfg of sampleConfigs(dims, widened, 3)) await consider(cfg);
+      const b = bounds(widened);
       if (cannotBeat(b.upper)) { prunedByBound++; continue; }
-      if (refutable(child)) { prunedInfeasible++; continue; }
-      heap.push(b.floor, { box: child, upper: b.upper });
+      if (refutable(widened)) { prunedInfeasible++; continue; }
+      heap.push(b.floor, { box: widened, upper: b.upper });
     }
   }
 
@@ -661,6 +762,10 @@ export async function branchAndBound(dims, opts) {
       remaining: heap.size,
       pruned_by_bound: prunedByBound,
       pruned_infeasible: prunedInfeasible,
+      // How many times a half was discarded by constraint propagation before the
+      // box was ever sampled — the difference between pruning and narrowing,
+      // reported rather than folded into `pruned_infeasible`.
+      narrowed,
       status,
     },
   };

@@ -244,6 +244,13 @@ any toolchain — is the part of a proof it cannot carry: a discrete dimension
 (there is no variant set in the emitted enclosure), a second objective, a user
 function inside the objective, and a builtin outside the enclosure set.
 
+Constraints narrow a box before anything is sampled in it: each dimension is
+bisected and a half whose constraints are definitely false is dropped (box
+consistency, up to six halvings per dimension), which is why a boundary-
+constrained optimum costs fewer boxes than it used to. The report counts those
+halvings as \`narrowed\`, separately from \`pruned_infeasible\`. Inverse (HC4)
+propagation is not implemented and is not claimed.
+
 The enclosures cover + - * / sqrt pow exp log sin cos; floor and ceil are step
 functions with no interval image that is not the whole line, so a certified
 search refuses a program that needs them.`,
