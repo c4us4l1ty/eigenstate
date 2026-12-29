@@ -1,5 +1,13 @@
 # Eigenstate Completion Roadmap
 
+> **Reconciliation (2026-12-29, per `docs/ARCHITECTURE-v1.md` Appendix A):**
+> this is the v0 orbit-lab staged plan, retained as history. Planning authority
+> for the repository moved to `docs/ARCHITECTURE-v1.md` — its §15 maps the
+> M0–M7 gates to what exists today, and its §3 separates the evidence regimes.
+> The M0/M1 "DONE" markers below are **v0 orbit-lab gates**, not the v1 gates;
+> read this document for the v0 gate definitions and evidence, and do not
+> extend it.
+
 **Status:** staged plan · **Current implementation:** orbit-lab v0 proof-of-concept · **No calendar estimates**
 
 This roadmap defines what “complete” means for Eigenstate without confusing a useful programming language with the separate 2501 `.es` implementation track. It is a sequence of evidence gates: a later stage starts only when the earlier one has demonstrated enough value to justify its cost.

@@ -1,5 +1,12 @@
 # Eigenstate — Vision & Architecture (authoritative)
 
+> **Reconciliation (2026-12-29, per `docs/ARCHITECTURE-v1.md` Appendix A):**
+> the vision's intent is unchanged; the engineering specification that answers
+> it is `docs/ARCHITECTURE-v1.md` (sharpened thesis §0, evidence regimes §3,
+> introduction order §8, roadmap §15). Where the two differ on engineering
+> commitments, ARCHITECTURE-v1's frozen decisions (§14) govern; the vision
+> remains the statement of *what we are building and why*.
+
 > **Definition of what we are building:**
 > *A general-purpose computational language in which meaning, correctness,
 > resources, implementation, and optimization are jointly represented and

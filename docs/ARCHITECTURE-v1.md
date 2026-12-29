@@ -19,9 +19,18 @@ the disagreement is named in §2 rather than silently dropped.
 
 ## 0. Thesis, sharpened
 
+> **EIGENSTATE — Computation without fixed representations.**
+> *A computational substrate in which meaning, laws, resources, evidence and
+> execution are unified. Programs are not merely instructions to be executed;
+> they are computational structures that can be analyzed, realized, measured,
+> transformed and improved. The objective is not simply to make existing
+> computation faster — it is to expand the boundary of what can be practically
+> computed.* (the brief's central thesis, verbatim)
+
 > **Eigenstate is a computational substrate in which a program is a checked
 > semantics plus a search over the realizations that preserve it, and every
 > result carries the lineage and the guarantee under which it was produced.**
+> (that thesis, sharpened into two testable clauses)
 
 Two clauses do the work, and they are what distinguish this from "a language
 with an optimizer":
@@ -37,8 +46,10 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout: `npm ci && npm test` → **317/317 pass** (274 before the
-budget, law and contract suites and their examples);
+Measured on this checkout (re-run 2026-12-29): `npm ci && npm test` → **408/408
+pass** (274 before the budget, law and contract suites and their examples; 317
+when this specification was first written — the count moves with the suites, and
+README.md is kept in step);
 `node bench/crucible_orbital.mjs` → **PASS** with memo parity; native compile +
 run of `examples/orbital_design.es` produces evidence identical to the
 interpreter's.
@@ -578,6 +589,11 @@ deliberately built *before* any autonomous variation.
 | Open-ended evolution runtime | I7 promotion, capability isolation, and a novelty measure with a fixed evaluation rule |
 | Package manager, LSP, formatter, debugger | stable grammar and support matrix |
 | Full knowledge lattice (I6) | one workload (2501) proves each variant is needed |
+| Information-directed scheduling (expected value `E[ΔI(c)] / (αT+βM+γE)`) | calibrated cost models (I5) and an uncertainty measure (I6) exist on one workload, so numerator and denominator are measured, not guessed |
+| Counterexample-guided candidate refinement (CEGIS loop) | a candidate representation with a witness exists (I4), so an `ES0406` refutation can become a constraint that narrows the next candidate space |
+| Law authority classification (assumption / specification / static theorem / runtime invariant / empirical / approximation / heuristic) | the status lattice, numeric contract and evidence classes are documented as their projection, and a workload needs a distinction the lattice lacks |
+| Declared resource profiles (`resource_profile` syntax) | the measurement driver (M2) exists, so a declared profile has something to be calibrated against |
+| Discrete-event and graph-oriented execution | a workload (hua/odderon event-driven, Holonomy dependency networks) shows a measured bottleneck that a specialized executor addresses |
 
 ## 10. Execution architecture
 

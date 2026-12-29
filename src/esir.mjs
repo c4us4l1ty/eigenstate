@@ -9,9 +9,10 @@
 // Two rules from the spec are enforced here, not documented and forgotten:
 //
 //   S1. Every declaration carries a status from the lattice below, and the
-//       status is printed by `eigenstate check`, so a reader can see that
-//       `contract`/`store`/`capability` are `registered` rather than checked —
-//       and that `quantity`, `budget` and `law` are not.
+//       status is printed by `eigenstate check`, so a reader can see which
+//       kinds are enforced and which remain `registered`. The printed status
+//       is the contract — do not restate a per-kind enumeration here; it moves
+//       as kinds flip.
 //   S2. Construction is total on declarations and statements: an unmapped
 //       kind throws. A construct cannot be silently dropped on the way into
 //       the IR (the failure mode that let `admit` reach the Rust backend as
