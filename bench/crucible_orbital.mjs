@@ -4,7 +4,8 @@
 //   1. the reference interpreter (src/program.mjs, resolution 16);
 //   2. the Eigenstate-compiled native binary (same source, Rust backend);
 //   3. a hand-written optimized Rust counterpart
-//      (examples/orbital_rust_counterpart.rs, same rustc + opt-level).
+//      (bench/orbital_rust_counterpart.rs, same rustc + opt-level;
+//      kept out of examples/ so Cargo does not autodiscover it as a target).
 //
 // It also probes the search space the headline result does not show: with
 // mode switched to `all`, the smallest RK4 step count that satisfies the
@@ -96,7 +97,7 @@ let nativeMs = null;
 
 // --- 3. hand-written Rust counterpart ---------------------------------------
 console.log('\n[3/3] hand-written Rust counterpart ...');
-const counterpartSrc = readFileSync(join(ROOT, 'examples/orbital_rust_counterpart.rs'), 'utf8');
+const counterpartSrc = readFileSync(join(ROOT, 'bench/orbital_rust_counterpart.rs'), 'utf8');
 const counterpart = compileNative(counterpartSrc, { out: join(workDir, 'orbital_counterpart') });
 let counterpartResult = null;
 {

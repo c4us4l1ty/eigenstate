@@ -76,7 +76,7 @@ test('native: orbital result matches the hand-written Rust counterpart', async (
   const built = compileEs(src, { resolution: 16, name: 'orbital16' });
   const native = jsonLine(runBinary(built.binary));
 
-  const counterpartSrc = readFileSync(new URL('../examples/orbital_rust_counterpart.rs', import.meta.url), 'utf8');
+  const counterpartSrc = readFileSync(new URL('../bench/orbital_rust_counterpart.rs', import.meta.url), 'utf8');
   const counterpart = compileNative(counterpartSrc, { out: join(workDir, 'orbital_counterpart') });
   const rs = JSON.parse(runBinary(counterpart.binary).trim());
 

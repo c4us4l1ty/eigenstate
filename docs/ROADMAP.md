@@ -176,7 +176,7 @@ Rust-only workflow lacks.
 - `examples/orbital_design.es` — analytic Kepler vs. fixed-step RK4
   written in Eigenstate itself, dimensionally typed throughout, with
   energy-drift (≤1e-9) and trajectory-agreement (≤1e-3 km) constraints
-  and a least-work objective. `examples/orbital_rust_counterpart.rs` is
+  and a least-work objective. `bench/orbital_rust_counterpart.rs` is
   the hand-written control; `examples/orbital_wrong_units.es` is the
   refused dimensional-error variant.
 - `bench/crucible_orbital.mjs` (`npm run crucible`) — interpreter vs.

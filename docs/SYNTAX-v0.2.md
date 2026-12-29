@@ -217,5 +217,5 @@ them with the interpreter's report is exactly what
 two propagators written in Eigenstate, a 2×17 configuration space at
 default resolution, fidelity constraints, and a least-work search. Its
 dimensionally-broken sibling `examples/orbital_wrong_units.es` must fail
-`eigenstate check`. `examples/orbital_rust_counterpart.rs` is the
+`eigenstate check`. `bench/orbital_rust_counterpart.rs` is the
 hand-written control for parity.
