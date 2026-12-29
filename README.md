@@ -106,7 +106,7 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity (408 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix (417 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents

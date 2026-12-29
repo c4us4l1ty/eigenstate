@@ -361,9 +361,16 @@ export async function evalStmt(node, env, services, rt) {
       return null;
     }
 
+    case 'race':
     case 'Race':
+      // The parser produces the lowercase spellings; the capitalized ones are
+      // checker tolerance. These cases only ever fired for hand-built ASTs
+      // until the support-matrix work caught the casing drift — a checker-
+      // admitted race/par statement used to crash here as "Cannot execute
+      // statement kind 'race'" while every backend refused it by name.
       return await runRace(node.branches, env, services, rt);
 
+    case 'par':
     case 'Par':
       return await runPar(node.branches, env, services, rt);
 

@@ -940,6 +940,11 @@ Limits, stated plainly:
 
 ## 6. Native backend: supported subset
 
+> `docs/SUPPORT-MATRIX.md` is the generated per-backend disposition of every
+> construct the front end can produce, and CI asserts it equals what
+> `src/esir.mjs` records — this section is the prose tour, the matrix is the
+> machine-checked table.
+
 `eigenstate compile` lowers, via `src/codegen/rust.mjs` + `rustc`:
 
 - `fn`/`task` with `int`/`real`/`bool`/`string`/enum/record types,

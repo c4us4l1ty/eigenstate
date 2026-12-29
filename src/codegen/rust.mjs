@@ -21,7 +21,7 @@
 
 import { assertChecked } from '../check.mjs';
 import { dimSamples } from './sampling.mjs';
-import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
+import { ESIR_VERSION, buildEsir } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
@@ -90,12 +90,11 @@ export function compileRust(ast, options = {}) {
   // is now the single source, and `tests/codegen_snapshot.test.mjs` proves the
   // generated Rust is byte-identical to the pre-IR generator.
   const ir = options.ir || buildEsir(ast, { checked: true });
-  // The supported subset is data, not a second walk: ESIR owns the table
-  // (src/esir.mjs, `BACKEND_SUPPORT`) and reports what this backend cannot
-  // lower, in first-use order. `eigenstate compile --support` prints the same
-  // decision without compiling.
-  const unsupported = (options.ir && options.ir.support.native.refused)
-    || backendRefusals(ast, 'native');
+  // The supported subset is data, not a second walk: ESIR owns the records
+  // (src/esir.mjs, `BACKEND_SUPPORT`) and `buildEsir` has already decided this
+  // program against them — with the status index, so a `registered` declaration
+  // is vetoed here exactly as `compile --support` vetoes it.
+  const unsupported = ir.support.native.refused;
   if (unsupported.length > 0) {
     throw new Error(
       'codegen: the native backend does not yet lower: ' + unsupported.join(', ') +

@@ -24,6 +24,7 @@ import { checkProgram } from '../src/check.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
 import { compileNative, detectRustc } from '../src/codegen/native.mjs';
 import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
+import { renderSupportMatrix } from '../src/support-matrix.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
 import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
 import { guide, guideIndex } from '../src/guide.mjs';
@@ -45,6 +46,7 @@ function main(argv) {
     case 'solve': return solveCmd(rest);
     case 'compile': return compileCmd(rest);
     case 'esir': return esirCmd(rest);
+    case 'support-matrix': return supportMatrixCmd(rest);
     case 'lineage': return lineageCmd(rest);
     case 'doctor': return doctorCmd(rest);
     case 'guide': return guideCmd(rest);
@@ -81,6 +83,10 @@ Usage:
   eigenstate esir <file.es> [--json]
      Check, then print the ESIR semantic graph: transforms, dependencies,
      effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
+  eigenstate support-matrix
+     Print docs/SUPPORT-MATRIX.md — the generated per-backend disposition of
+     every grammar construct, from GRAMMAR_KINDS and BACKEND_SUPPORT. CI
+     asserts the committed file is current.
   eigenstate doctor [--json]
      Report the environment and the exact capability matrix: interpreter,
      native toolchain, what the backend lowers/refuses, and the fast test loop.
@@ -415,6 +421,13 @@ async function esirCmd(args) {
   } else {
     console.log(describeEsir(ir));
   }
+}
+
+// M0 slice c: the support matrix is generated, committed, and CI-checked.
+// `node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md` refreshes
+// it; tests/support_matrix.test.mjs fails when the committed file is stale.
+function supportMatrixCmd() {
+  console.log(renderSupportMatrix());
 }
 
 async function lineageCmd(args) {

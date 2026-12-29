@@ -234,6 +234,18 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
           name: node.name,
           ...(node.expr ? { e: expr(node.expr) } : {}),
         };
+      case 'race': case 'par':
+      case 'Race': case 'Par':
+        // Concurrency branches are expressions (`parseConcurrency` pushes
+        // `parseExpr` results); the parser produces the lowercase spellings
+        // and the checker tolerates the capitalized ones, so both normalize
+        // to one IR shape. These lower into the IR — it describes the whole
+        // language, not one backend's subset — and every backend refuses them
+        // by name (`BACKEND_SUPPORT`): no engine runs a branch today.
+        return {
+          k: node.kind.toLowerCase(),
+          branches: (node.branches || []).map((b) => expr(b)),
+        };
       default:
         throw new Error(`IR: cannot lower statement kind '${node.kind}'`);
     }

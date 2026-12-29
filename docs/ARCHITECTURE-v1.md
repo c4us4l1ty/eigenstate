@@ -46,7 +46,7 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout (re-run 2026-12-29): `npm ci && npm test` → **408/408
+Measured on this checkout (re-run 2026-12-29): `npm ci && npm test` → **417/417
 pass** (274 before the budget, law and contract suites and their examples; 317
 when this specification was first written — the count moves with the suites, and
 README.md is kept in step);
@@ -720,7 +720,7 @@ no resource measurements), M3 not started, M4 partial (`quantity`, `budget` and
 
 | Gate | Exit evidence | First three slices (PR-sized) |
 |---|---|---|
-| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) IR serializer + golden file; (b) refusals derived from status; (c) support-matrix generator + CI equality check |
+| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`. The gate's remaining exit evidence is the `.es` reservation: the orbit-lab crate moves to `legacy/orbit-lab/` (§Appendix A) |
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) AoS/SoA codegen dimension; (c) differential shapes for arrays |
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) measurement driver (T, RSS, B); (b) strip/LTO/abort profile + budgets; (c) calibrated cost model replacing `calibration: none` on the orbital example |
 | **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |

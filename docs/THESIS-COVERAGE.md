@@ -21,7 +21,7 @@ identifying precisely what to retain, replace, introduce and defer."*
 | Command | Result |
 |---|---|
 | `npm ci --ignore-scripts` | 2 packages (`@rustbin` rustc 1.88.0 + rust-std), 0 vulnerabilities |
-| `npm test` (full suite, native parity included) | **408/408 pass** in ~78 s |
+| `npm test` (full suite, native parity included) | **417/417 pass** in ~90 s |
 | `npm run test:fast` (no toolchain path) | **311/311 pass** in ~10 s |
 | `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines); native 4.28 ms incl. process startup vs interpreter 2238.8 ms; propagator executions 120 → 18 with `@derive Memo` (6.7× less work, interpreter A/B) |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |
@@ -157,7 +157,7 @@ carried by ARCHITECTURE-v1 §0/§3/§16:
 | 12.1 retain list | done | Appendix A (file-by-file verdicts) | — |
 | 12.2 dual-language problem: one canonical `.es` grammar | **not done** — the one structural Replace decision not yet executed | `Cargo.toml` (`eigenstate-orbit-lab`) still sits at the repo root; README still introduces "two executable tracks that share the `.es` extension but are different dialects"; Appendix A verdict: freeze and move to `legacy/orbit-lab/`, keep CI | the move + README rewrite + `.es` reservation (M0 exit criterion) |
 | 12.2 inert declarations must not grow | done | all six kinds enforced: `quantity` (type-checked constants), `budget` (counted identically in both engines, one sentence, `tests/budgets.test.mjs` ES0403), `law` (ES0404), `contract` (ES0405), `store` (byte-identical logs both engines, `tests/persistence.test.mjs`), `scope` (grant is load-bearing, `statically_checked`); `capability`/`cost` inert *for codegen* with the status printed | — |
-| 12.2 interpreter/native divergence → formal support matrix | mostly done | `BACKEND_SUPPORT` is data, consumed by the codegen so message and documented subset cannot drift; `compile --support` answers without a toolchain; conformance suite enforces refusal-by-name | docs-table == code-table CI equality not yet asserted (M0 slice c residual); refusals still a kind table, not status-derived (M0 slice b) |
+| 12.2 interpreter/native divergence → formal support matrix | done | `BACKEND_SUPPORT` records declare what each backend lowers/inerts/unreaches and refuse the rest by name, with a fail-closed default refusal for any unclassified kind and the probation rule vetoing a `registered` declaration (M0 slice b); `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, `tests/support_matrix.test.mjs` asserts the committed file equals the regeneration (CI equality, M0 slice c), and forbids dead keys; `compile --support` answers without a toolchain; conformance suite enforces refusal-by-name | status-derived refusals are live; per-module graph still blocked on imports existing |
 | 12.2 independent machine-code backend, Rust demoted to bootstrap | deferred correctly | §9 trigger: support matrix generated from IR (done) + footprint profiles measured (open) + a `Backend` interface exercised by a second in-tree backend (the C backend exists; the interface extraction itself is pending) | interface extraction |
 | 12.2 semantic foundation: ESIR independent of AST and backend, versioned, canonical, serializable | done | construction totality (S2) enforced — an unmapped kind throws; backends consume the IR alone (byte-identical output with the AST stripped, `tests/esir_expr.test.mjs`); serializer + lineage digests; golden snapshots | status-derived refusals; per-module graph (blocked on imports existing) |
 
@@ -166,7 +166,7 @@ carried by ARCHITECTURE-v1 §0/§3/§16:
 | Thesis element | Status | Evidence |
 |---|---|---|
 | Roadmap with exit criteria, no skipped gates, no syntax-without-enforcement | done as mapping | ARCHITECTURE-v1 §15: gate table with exit evidence and first three slices per gate; two roadmap rules stated explicitly |
-| M0 semantics frozen | partial | serializer + golden files (done); refusals-from-status (open); support-matrix CI equality (open); `.es` single grammar (open — see 1.13) |
+| M0 semantics frozen | nearly done | serializer + golden files (done); refusals-from-status (done — positive capability records, fail-closed default, probation rule, dead-key test); support-matrix generator + CI equality on `docs/SUPPORT-MATRIX.md` (done); `.es` single grammar remains the one open item (see 1.13) |
 | M1 realization core | partial | arrays/indexing in IR and both engines with parity (**done**, `tests/arrays.test.mjs`); AoS/SoA layout dimension (open) |
 | M2 resource-aware execution | not started | measurement driver, footprint profiles, calibrated cost model (`calibration: none` today) |
 | M3 universal incremental | not started | I2 slices 1–3 |
@@ -219,6 +219,8 @@ decisions already presuppose.
 | ARCHITECTURE-v1 §1 claimed "317/317 pass" — stale (suite grew to 408; README already said 408) | §1 re-measured today: **408/408**, with the history kept ("274 before the budget, law and contract suites; 317 when this specification was first written") |
 | `src/esir.mjs` header comment enumerated `contract`/`store` as `registered` — stale since those kinds flipped to enforced | comment now points at the printed status instead of restating a per-kind enumeration that moves |
 | `docs/ROADMAP.md` and `docs/VISION.md` carried no reconciliation pointer (Appendix A verdict: "retain; reconcile with §3 and §15") | both now open with a reconciliation block: ROADMAP marked as the v0 orbit-lab plan (its DONE markers are v0 gates, not v1 gates), VISION marked authoritative for intent with ARCHITECTURE-v1 §14 governing engineering commitments |
+| The backend refusal tables carried two **dead rows**: `Derive` (a `@derive` is a declaration property, never a node kind) and capitalized `Race`/`Par` keys (the parser produces lowercase kinds) — so a checker-admitted `race`/`par` statement crashed IR construction (`no mapping for statement kind 'race'`) instead of being refused by name, while SYNTAX §6 already claimed it was refused | fixed in the M0(b) work: the IR maps race/par (`src/esir-expr.mjs`), both backends refuse them by name, the reference interpreter now executes what it admits (`runRace`/`runPar` existed but were case-unreachable), and `tests/support_matrix.test.mjs` forbids dead keys |
+| Refusal membership was a private negative table, not a per-backend capability record with a completeness guarantee | M0(b): positive `lowersKinds`/`inertKinds`/`unreachedKinds` per backend, fail-closed default refusal for unclassified kinds, the probation rule reading the S1 status lattice, and `docs/SUPPORT-MATRIX.md` generated + CI-equality-checked (M0(c)) |
 
 ## 4. Remaining work — the long-horizon queue
 
@@ -226,11 +228,12 @@ Priority order; each item is PR-sized unless marked *project*. §15's rules
 apply: a gate opens only when its exit evidence is in the repository, and no
 gate is skipped by adding syntax.
 
-1. **M0 residuals** (the "semantics frozen" gate): (a) refusals derived from
-   node status rather than the kind table; (b) CI assertion that the docs
-   support table equals the code table; (c) `.es` reserved for one grammar —
-   move the orbit-lab crate to `legacy/orbit-lab/` (CI kept), rewrite the README
-   section. Item (c) is the only unexecuted structural Replace decision.
+1. **M0 residual** (the "semantics frozen" gate): `.es` reserved for one
+   grammar — move the orbit-lab crate to `legacy/orbit-lab/` (CI kept), rewrite
+   the README section. This is the only unexecuted structural Replace decision;
+   the other M0 slices (status-derived refusals, fail-closed classification,
+   support-matrix generator + CI equality) are done and tested
+   (`tests/support_matrix.test.mjs`).
 2. **M2 slices**: measurement driver (T, RSS, B under §12's four definitions);
    strip/LTO/abort footprint profiles; calibrated cost model replacing
    `calibration: none` on the orbital example.
