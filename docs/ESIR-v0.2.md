@@ -1165,7 +1165,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **417/417 tests**, 200 fuzz
+Measured on this machine at the time of writing: **420/420 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

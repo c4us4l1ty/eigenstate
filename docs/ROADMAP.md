@@ -209,9 +209,11 @@ re-running propagations across constraint/objective/evidence checks);
 multi-objective Pareto with separate objectives and target profiles;
 MLIR/LLVM lowering investigation (Eigenstate keeps its own semantic IR
 first — the checked, annotated AST is that seed); GPU/WASM targets.
-The v0.1 orbit-lab track is unchanged by this work; its Rust 1.83 CI
-gate remains the authority for that dialect. This sandbox has no Cargo
-toolchain, so `cargo test` was not re-run here.
+The v0.1 orbit-lab crate itself is unchanged by this work; its Rust 1.83 CI
+gate remains the authority for that dialect. The npm `@rustbin` Cargo 1.88.0
+toolchain was also used here for `cargo test --locked` (22 tests passed).
+`bin/cargo.mjs` exposes that resolver for legacy commands, and the browser
+evaluator uses the same resolver in `src/codegen/native.mjs`.
 
 ### 2026-12-29 (later) — Incremental gate: `@derive Memo` pure-function memoization
 

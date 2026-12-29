@@ -10,12 +10,14 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
-import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+import { cargoEnvironment, compileNative, detectCargo, detectRustc } from '../src/codegen/native.mjs';
 
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const workDir = mkdtempSync(join(tmpdir(), 'es-parity-test-'));
 const toolchain = detectRustc();
 
@@ -40,6 +42,26 @@ function runBinary(binary) {
 test('native toolchain is discoverable (system rustc or @rustbin)', () => {
   assert.ok(toolchain, 'no rustc found: install Rust or run `npm install` for @rustbin');
   assert.match(toolchain.version, /rustc/);
+});
+
+test('Cargo wrapper falls back to @rustbin without a PATH toolchain', () => {
+  assert.ok(toolchain, 'no rustc found: install Rust or run `npm install` for @rustbin');
+  assert.ok(detectCargo(), 'no Cargo found: install Rust or run `npm install` for @rustbin');
+  const result = spawnSync(process.execPath, [join(ROOT, 'bin', 'cargo.mjs'), '--version'], {
+    cwd: ROOT,
+    env: { ...process.env, PATH: '/nonexistent', CARGO: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /cargo/);
+
+  const env = cargoEnvironment(toolchain);
+  assert.equal(env.RUSTC, toolchain.rustc);
+  if (toolchain.via === '@rustbin') {
+    assert.ok(env.RUSTDOC, 'npm rustdoc must be explicit for Cargo build scripts');
+    assert.match(env.RUSTFLAGS, /--sysroot /);
+    assert.match(env.RUSTFLAGS, /-L /);
+  }
 });
 
 test('native: design_space search matches the interpreter exactly', async () => {

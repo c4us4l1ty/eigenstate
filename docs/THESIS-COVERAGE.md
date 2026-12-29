@@ -20,9 +20,10 @@ identifying precisely what to retain, replace, introduce and defer."*
 
 | Command | Result |
 |---|---|
-| `npm ci --ignore-scripts` | 2 packages (`@rustbin` rustc 1.88.0 + rust-std), 0 vulnerabilities |
-| `npm test` (full suite, native parity included) | **417/417 pass** in ~90 s |
-| `npm run test:fast` (no toolchain path) | **311/311 pass** in ~10 s |
+| `npm ci --ignore-scripts` | 3 packages (`@rustbin` Cargo 1.88.0 + rustc 1.88.0 + rust-std), 0 vulnerabilities |
+| `npm test` (full suite, native parity included) | **420/420 pass** in ~70 s |
+| `npm run test:fast` (no toolchain path) | **322/322 pass** in ~18 s |
+| `npm run --silent cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml` | **22/22 pass** using npm `@rustbin` Cargo 1.88.0 |
 | `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines); native 4.28 ms incl. process startup vs interpreter 2238.8 ms; propagator executions 120 → 18 with `@derive Memo` (6.7× less work, interpreter A/B) |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |
 | CI (`.github/workflows/eigenstate.yml`) | Rust 1.83 fmt/clippy/`cargo test` + report-provenance assertions; Node 22 `npm ci && npm test`; dimension-refusal and orbital compile-and-run checks; Rust-only-baseline comparison |

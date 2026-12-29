@@ -14,7 +14,7 @@
 //
 // Note on dialects: the v0.1 orbit-lab files (legacy/orbit-lab/examples/)
 // use a line-oriented grammar evaluated by the frozen Rust crate in
-// legacy/orbit-lab/ (`cargo run`, CI-tested there). This CLI speaks the
+// legacy/orbit-lab/ (`npm run cargo`, CI-tested there). This CLI speaks the
 // general v0.2 language — `.es` is reserved for it. Feeding a v0.1 file here
 // produces a targeted diagnostic instead of a parse error.
 
@@ -104,8 +104,10 @@ whether the native backend lowers the program.
      (docs/SYNTAX-v0.2.md §4.10). Without it the log lives for one run.
 
 The line-oriented v0.1 orbit-lab dialect is frozen under legacy/orbit-lab/
-(its examples moved with the crate). From that directory: cargo test --locked,
-cargo run --locked -- examples/kepler_period.es. This CLI refuses the dialect
+(its examples moved with the crate). From the repository root, use
+npm run cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml
+or npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml
+-- legacy/orbit-lab/examples/kepler_period.es. This CLI refuses the dialect
 by name and says so.`);
 }
 
@@ -170,7 +172,7 @@ function readProgram(file) {
         severity: 'error', code: 'ES0100', category: 'parse',
         message: `${file} is in the v0.1 orbit-lab dialect (line-oriented .es); `
           + 'this CLI (run/check/solve/compile) speaks the general v0.2 language',
-        fix: `cargo run --manifest-path legacy/orbit-lab/Cargo.toml -- ${file}`, line: null, file,
+        fix: `npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- ${file}`, line: null, file,
       },
     };
   }
@@ -185,7 +187,7 @@ function loadProgram(file) {
   const read = readProgram(file);
   if (read.error) {
     console.error(formatDiagnostic(read.error, file));
-    if (read.error.fix && read.error.fix.startsWith('cargo run')) {
+    if (read.error.fix && (read.error.fix.startsWith('cargo run') || read.error.fix.startsWith('npm run cargo'))) {
       console.error('Evaluate it with the Rust orbit-lab binary instead:');
       console.error(`  ${read.error.fix}`);
     }

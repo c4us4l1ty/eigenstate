@@ -11,7 +11,8 @@ Start with the skill: [`skills/eigenstate/SKILL.md`](skills/eigenstate/SKILL.md)
 ## Environment
 
 ```sh
-npm ci                 # installs the @rustbin Rust toolchain used by the backend
+npm ci                 # installs @rustbin Cargo, rustc, and rust-std
+npm run cargo -- --version            # Cargo wrapper (system or @rustbin)
 node bin/eigenstate.mjs doctor        # what this checkout can actually do
 ```
 

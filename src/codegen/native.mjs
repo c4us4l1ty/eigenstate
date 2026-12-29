@@ -79,6 +79,50 @@ export function detectRustc() {
   return null;
 }
 
+function locateRustbinCargo() {
+  const base = join(REPO_ROOT, 'node_modules', '@rustbin');
+  if (!existsSync(base)) return null;
+  for (const entry of readdirSync(base).sort()) {
+    if (!entry.startsWith('cargo-')) continue;
+    const candidate = join(base, entry, 'cargo', 'bin', 'cargo');
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** Find Cargo on PATH/CARGO, or in the npm-distributed @rustbin packages. */
+export function detectCargo() {
+  const configured = process.env.CARGO || 'cargo';
+  const version = tryRun(configured, ['--version']);
+  if (version) {
+    return { cargo: configured, version: version.trim(), via: configured === 'cargo' ? 'PATH' : 'CARGO' };
+  }
+  const cargo = locateRustbinCargo();
+  if (!cargo) return null;
+  const v = tryRun(cargo, ['--version']);
+  return { cargo, version: v ? v.trim() : 'unknown', via: '@rustbin' };
+}
+
+/**
+ * Environment for a Cargo child process. The npm rustc and rust-std packages
+ * are separate installations, so Cargo needs the same explicit sysroot and
+ * library search path used by compileNative below.
+ */
+export function cargoEnvironment(rust = detectRustc()) {
+  const env = { ...process.env };
+  if (!rust) return env;
+  env.RUSTC = rust.rustc;
+  if (rust.via === '@rustbin') {
+    env.RUSTDOC = join(dirname(rust.rustc), 'rustdoc');
+    env.RUSTFLAGS = [
+      process.env.RUSTFLAGS,
+      rust.sysroot ? `--sysroot ${rust.sysroot}` : '',
+      rust.stdRoot ? `-L ${rust.stdRoot}` : '',
+    ].filter(Boolean).join(' ');
+  }
+  return env;
+}
+
 // rustc takes the crate name from the *file stem*, and a crate name may only
 // contain identifier characters. `--out my.tool` or `--out v1.2/bin` therefore
 // used to fail with "invalid character '.' in crate name" — the output path was

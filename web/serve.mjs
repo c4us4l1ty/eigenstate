@@ -4,6 +4,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cargoEnvironment, detectCargo, detectRustc } from '../src/codegen/native.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -46,14 +47,22 @@ async function readBody(req) {
 }
 
 async function runEvaluator(source) {
+  const cargo = detectCargo();
+  const rust = detectRustc();
+  if (!cargo || !rust) {
+    const error = new Error('No Rust/Cargo toolchain found. Run `npm install` to install the @rustbin Cargo, rustc, and rust-std packages.');
+    error.status = 503;
+    throw error;
+  }
+
   const tempPath = path.join(tmpdir(), `eigenstate-${process.pid}-${Date.now()}.es`);
   await writeFile(tempPath, source, 'utf8');
   await unlink(reportPath).catch(() => {});
 
   return new Promise((resolve) => {
-    const child = spawn('cargo', ['run', '--quiet', '--locked', '--', tempPath], {
+    const child = spawn(cargo.cargo, ['run', '--quiet', '--locked', '--', tempPath], {
       cwd: orbitLabRoot,
-      env: process.env,
+      env: cargoEnvironment(rust),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';

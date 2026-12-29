@@ -46,7 +46,7 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout (re-run 2026-12-29): `npm ci && npm test` → **417/417
+Measured on this checkout (re-run 2026-12-29): `npm ci && npm test` → **420/420
 pass** (274 before the budget, law and contract suites and their examples; 317
 when this specification was first written — the count moves with the suites, and
 README.md is kept in step);

@@ -989,7 +989,9 @@ body is emitted, so there is nothing left for a backend to lower.
 
 Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
 `@rustbin` npm packages under `node_modules` (which is why `npm install`
-fetches a Rust compiler). Binaries are built at `-C opt-level=2`.
+fetches a Rust compiler). The same packages include Cargo for the frozen
+legacy runner, available through `npm run cargo -- …`. Binaries are built at
+`-C opt-level=2`.
 `--emit-rust <path>` writes the generated Rust for inspection.
 
 ### Numerical semantics (the v0.2 baseline)

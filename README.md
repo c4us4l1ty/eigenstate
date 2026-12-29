@@ -106,8 +106,8 @@ from the same grant, and the status table prints `statically_checked` rather tha
 `capability` *grants* remain registered-only, and the status table says so.
 
 ```sh
-npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix (417 tests)
+npm install          # installs @rustbin Cargo, rustc, and rust-std
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix (420 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -261,17 +261,21 @@ line-oriented `.es` files live with the crate; the repository's canonical
 
 ### Run
 
-From the repository root:
+From the repository root, use the npm Cargo wrapper. It prefers `CARGO`/PATH
+and falls back to the `@rustbin` Cargo, rustc, and rust-std packages installed
+by `npm install`:
 
 ```sh
-cd legacy/orbit-lab
-cargo test --locked
-cargo run --locked -- examples/kepler_period.es
+npm run cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml
+npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es
 # Optional: evaluate multiple independent cases in one report
-cargo run --locked -- examples/kepler_period.es examples/low_eccentricity_return.es
+npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es legacy/orbit-lab/examples/low_eccentricity_return.es
 ```
 
-The first Cargo run fetches Helicity at the exact revision pinned in `Cargo.toml` and `Cargo.lock`. It then runs two existing implementations of the same Earth two-body propagation problem:
+With a system Rust toolchain, the equivalent commands from inside the crate are
+`cargo test --locked` and `cargo run --locked -- examples/kepler_period.es`.
+
+The first Cargo run fetches Helicity at the exact revision pinned in `legacy/orbit-lab/Cargo.toml` and `legacy/orbit-lab/Cargo.lock`. It then runs two existing implementations of the same Earth two-body propagation problem:
 
 1. Helicity's universal-variable propagator.
 2. Its adaptive Dormand–Prince integrator with `J2 = 0`.
@@ -283,16 +287,17 @@ The runner checks finite/converged output, relative energy and angular-momentum 
 `cargo run --locked --bin rust-only-baseline` runs the same reference case, solvers, limits, and correctness checks using direct Rust constants and Helicity calls, without reading `.es` or invoking the Eigenstate parser/evaluator. It writes a machine-readable report to stdout. To reproduce the checked parity comparison:
 
 ```sh
-cargo run --locked -- examples/kepler_period.es
-cargo run --quiet --locked --bin rust-only-baseline > rust-only-baseline-report.json
-python3 tests/compare_rust_baseline.py
+npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es
+npm run --silent cargo -- run --quiet --locked --manifest-path legacy/orbit-lab/Cargo.toml --bin rust-only-baseline > legacy/orbit-lab/rust-only-baseline-report.json
+python3 legacy/orbit-lab/tests/compare_rust_baseline.py
 ```
 
 The comparison checks case inputs, constraints, candidate outcomes, correctness metrics, and matching method-specific counters. This establishes parity for one narrow case only; it does not establish lower effort, better selection, or a performance advantage.
 
 ### Browser lab
 
-With Rust/Cargo available on `PATH`, start the interactive evaluator on port 8080 from the repository root:
+With the npm-installed `@rustbin` toolchain (or Rust/Cargo on `PATH`), start
+the interactive evaluator on port 8080 from the repository root:
 
 ```sh
 node web/serve.mjs

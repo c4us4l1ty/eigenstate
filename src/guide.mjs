@@ -20,10 +20,10 @@ what must be true (constraints), what may vary (a space), and what to optimise;
 the engine searches the space and returns admissible configurations with
 evidence.
 
-Two dialects share the \`.es\` extension in this checkout:
+The \`.es\` extension has two historical roles in this checkout:
 
   * the general language (v0.2) — this CLI (run/check/solve/compile/esir/lineage)
-  * the line-oriented orbit-lab pilot (v0.1) — the Rust binary, \`cargo run -- file.es\`
+  * the frozen line-oriented orbit-lab pilot (v0.1) under \`legacy/orbit-lab/\` — \`npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- file.es\`
 
 The loop you will live in:
 

@@ -17,12 +17,16 @@ for the one canonical v0.2 grammar.
   Node front end refuses the dialect by name with a pointer here
   (`ES0100`, "v0.1 orbit-lab").
 
-Run it from this directory:
+From the repository root, the npm wrapper uses the installed `@rustbin`
+Cargo/rustc/std packages (or falls back to system Cargo):
 
 ```sh
-cargo test --locked
-cargo run --locked -- examples/kepler_period.es
+npm run cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml
+npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es
 ```
+
+With system Cargo, you can instead `cd legacy/orbit-lab` and run the usual
+`cargo test --locked` and `cargo run --locked -- examples/kepler_period.es`.
 
 What it is and why it is frozen: `docs/ARCHITECTURE-v1.md` §7 (Replace row 1)
 and Appendix A. The README section at the repository root ("Frozen orbit-lab
