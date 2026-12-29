@@ -190,6 +190,32 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
 // The Rust codegen refuses on this list rather than by its own walk, so the
 // message and the documented subset cannot drift apart.
 export const BACKEND_SUPPORT = Object.freeze({
+  c: Object.freeze({
+  certifyOverIntervals: false,
+  refusedKinds: Object.freeze({
+    Fn: "fn declarations (the C backend has no statement emitter)",
+    Task: 'task declarations (the C backend has no statement emitter)',
+    Record: 'record declarations (value types are not lowered by the C backend)',
+    Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
+    Provide: 'provide', Scope: 'scope',
+    Race: 'race', Par: 'par', Service: 'service',
+    Store: 'store', Replay: 'replay',
+    Budget: "budget declarations (the C backend carries no counter)",
+    Contract: "contract declarations (the C backend checks no clauses)",
+    Derive: '@derive (the C backend emits no memoisation)',
+  }),
+  refusedBuiltins: Object.freeze({
+    len: "builtin 'len'", push: "builtin 'push'", print: "builtin 'print'",
+    round: "builtin 'round' (the C backend lowers floor and ceil only)",
+  }),
+  refusedStrategies: Object.freeze({
+    certify: "search strategy 'certify' (branch and bound, not yet in the C backend)",
+    subsample: "search strategy 'subsample' (the C backend enumerates the grid)",
+  }),
+    refusedStatements: Object.freeze({
+      Eigenstate: "'eigenstate' inside a function body (no engine runs a search statement)",
+    }),
+  }),
   native: Object.freeze({
     // AST node kind -> the name used in the refusal message
     refusedKinds: Object.freeze({
@@ -325,6 +351,11 @@ function certifyNativeBlockers(ast, node) {
   }
   return found;
 }
+
+// The second backend's subset (`src/codegen/c.mjs`). C lowers spaces,
+// constraints, laws, profiles and `grid` searches; everything else is refused
+// with its own name, in the same list, so `compile --support` answers for it
+// exactly as it does for Rust.
 
 export function backendRefusals(ast, backend = 'native') {
   const spec = BACKEND_SUPPORT[backend];
@@ -778,6 +809,10 @@ export function buildEsir(ast, options = {}) {
     // What each backend does with this program, decided from the table above
     // rather than by the backend's own walk (ESIR-v0.1 §10.3).
     support: {
+      c: {
+        refused: backendRefusals(ast, 'c'),
+        lowered: ['space', 'constraint', 'law', 'eigenstate', 'profile'],
+      },
       native: {
         refused: backendRefusals(ast, 'native'),
         lowered: ['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store'],

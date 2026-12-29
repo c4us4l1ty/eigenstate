@@ -143,3 +143,60 @@ export function compileNative(rustSrc, options = {}) {
     sourceDir: tmpDir,
   };
 }
+
+// ---------------------------------------------------------------------------
+// The C toolchain (second backend, `--backend c`)
+// ---------------------------------------------------------------------------
+//
+// A second backend is only real if its binaries can be built and diffed against
+// the interpreter, so the toolchain discovery lives here next to rustc's rather
+// than in the emitter. Nothing is installed: if there is no C compiler on the
+// machine the backend reports itself unavailable and `compile --backend c` says
+// so, exactly as the Rust path does without a Rust toolchain.
+
+/** Find a working C compiler, or null. */
+export function detectCc() {
+  for (const cc of [process.env.CC, 'cc', 'gcc', 'clang'].filter(Boolean)) {
+    const v = tryRun(cc, ['--version']);
+    if (v) return { cc, version: v.split('\n')[0].trim() };
+  }
+  return null;
+}
+
+/** Compile generated C source to a standalone binary. */
+export function compileC(cSrc, options = {}) {
+  const cwd = options.cwd ? resolve(options.cwd) : REPO_ROOT;
+  const out = options.out || 'eigenstate-cbin';
+  const outPath = isAbsolute(out) ? out : resolve(cwd, out);
+  const optLevel = options.optLevel ?? 2;
+
+  const outDir = dirname(outPath);
+  if (!existsSync(outDir)) {
+    throw new Error(`cannot write ${outPath}: the directory ${outDir} does not exist`);
+  }
+  const info = detectCc();
+  if (!info) {
+    throw new Error('No C compiler found. Install one (cc, gcc or clang), or set CC.');
+  }
+
+  const buildRoot = join(cwd, '.build');
+  mkdirSync(buildRoot, { recursive: true });
+  const tmpDir = mkdtempSync(join(buildRoot, 'es-cbuild-'));
+  const srcPath = join(tmpDir, `${sanitizeStem(out)}.c`);
+  writeFileSync(srcPath, cSrc);
+
+  // `-lm` after the source, and `-std=c99` with `_GNU_SOURCE` off: `M_PI` is
+  // available under the default dialect on glibc, but not strictly under c99, so
+  // it is requested explicitly rather than left to the platform.
+  const args = [`-std=c99`, `-D_POSIX_C_SOURCE=200809L`, `-O${optLevel}`, srcPath, '-o', outPath, '-lm'];
+  try {
+    execFileSync(info.cc, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    const stderr = e.stderr ? e.stderr.toString() : '';
+    const stdout = e.stdout ? e.stdout.toString() : '';
+    throw new Error(`${info.cc} failed (${info.cc}):\n${stderr || stdout || e.message}`);
+  }
+
+  const bytes = existsSync(outPath) ? statSync(outPath).size : 0;
+  return { binary: outPath, bytes, ccVersion: info.version, source: srcPath, sourceDir: tmpDir };
+}

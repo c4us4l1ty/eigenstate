@@ -111,6 +111,7 @@ function parseFlags(args) {
     else if (a === '--quiet') { flags.quiet = true; }
     else if (a === '--support') { flags.support = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
+    else if (a === '--emit-c') { flags.emitC = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
     else if (a === '--cache') { flags.cache = args[++i]; }
@@ -514,8 +515,8 @@ async function compileCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('compile: missing <file.es>'); process.exit(1); }
   const backend = flags.backend || 'rust';
-  if (backend !== 'rust') {
-    console.error(`compile: backend '${backend}' not yet implemented (only 'rust')`);
+  if (backend !== 'rust' && backend !== 'c') {
+    console.error(`compile: backend '${backend}' not yet implemented (only 'rust' and 'c')`);
     process.exit(1);
   }
   const ast = loadProgram(files[0]);
@@ -525,11 +526,14 @@ async function compileCmd(args) {
     // decision the compiler will act on.
     const checked = enforceCheck(ast, files[0]);
     const ir = buildEsir(checked, { source: files[0], checked: true });
-    const native = ir.support.native;
+    // The subset is per backend, and so is the answer: asking about C must not
+    // print the Rust table (nor the other way round).
+    const support = backend === 'c' ? ir.support.c : ir.support.native;
+    const native = support;
     if (flags.json) {
       console.log(JSON.stringify({
         tool: 'eigenstate', version: CLI_VERSION, esir: ir.esir, file: files[0],
-        backend: 'rust',
+        backend: backend === 'c' ? 'c' : 'rust',
         lowers: native.refused.length === 0,
         lowered: native.lowered,
         inert: native.inert,
@@ -537,7 +541,7 @@ async function compileCmd(args) {
       }, null, 1));
       return;
     }
-    console.log(`native backend (rust) on ${files[0]}:`);
+    console.log(`native backend (${backend}) on ${files[0]}:`);
     console.log(`  lowers:          ${native.lowered.join(', ')}`);
     console.log(`  inert:           ${native.inert.join(', ')}`);
     console.log(native.refused.length
@@ -546,6 +550,36 @@ async function compileCmd(args) {
     return;
   }
   const resolution = flags.resolution ?? 16;
+  if (backend === 'c') {
+    if (flags.emitRust) {
+      console.error('compile: --emit-rust writes Rust; use --emit-c with --backend c');
+      process.exit(1);
+    }
+    let cSrc;
+    try {
+      const { compileC: emitC } = await import('../src/codegen/c.mjs');
+      cSrc = emitC(ast, { resolution, source: files[0] });
+    } catch (e) {
+      console.error(`COMPILE FAILED: ${e.message}`);
+      process.exit(1);
+    }
+    if (flags.emitC) {
+      writeFileSync(flags.emitC, cSrc);
+      console.log(`Generated C source: ${flags.emitC}`);
+    }
+    const outC = flags.out || 'eigenstate-cbin';
+    try {
+      const { compileC } = await import('../src/codegen/native.mjs');
+      const result = compileC(cSrc, { out: outC });
+      console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes, resolution ${resolution})`);
+      console.log(`  cc: ${result.ccVersion}`);
+      console.log(`  generated source: ${result.source}`);
+    } catch (e) {
+      console.error(`COMPILE FAILED: ${e.message}`);
+      process.exit(1);
+    }
+    return;
+  }
   let rustSrc;
   try {
     rustSrc = compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null });
@@ -572,8 +606,11 @@ async function compileCmd(args) {
 async function doctorCmd(args) {
   const { flags } = parseFlags(args);
   const toolchain = detectRustc();
+  const { detectCc } = await import('../src/codegen/native.mjs');
+  const cc = detectCc();
   const { BACKEND_SUPPORT } = await import('../src/esir.mjs');
   const native = BACKEND_SUPPORT.native;
+  const cBackend = BACKEND_SUPPORT.c;
   const examples = existsSync(new URL('../examples', import.meta.url))
     ? readdirSync(new URL('../examples', import.meta.url)).filter((f) => f.endsWith('.es')).sort()
     : [];
@@ -595,6 +632,15 @@ async function doctorCmd(args) {
       refuses: [...Object.values(native.refusedKinds), ...Object.values(native.refusedBuiltins),
         ...Object.values(native.refusedStrategies)].sort(),
     },
+    c: {
+      available: Boolean(cc),
+      backend: 'c',
+      cc: cc ? cc.cc : null,
+      version: cc ? cc.version : null,
+      lowers: cBackend.lowered || ['space', 'constraint', 'law', 'eigenstate', 'profile'],
+      refuses: [...Object.values(cBackend.refusedKinds), ...Object.values(cBackend.refusedBuiltins),
+        ...Object.values(cBackend.refusedStrategies)].sort(),
+    },
     loops: {
       check: 'node bin/eigenstate.mjs check <file.es> --json',
       solve: 'node bin/eigenstate.mjs solve <file.es>',
@@ -615,6 +661,7 @@ async function doctorCmd(args) {
     ? `  rustc:           ${toolchain.version} (via ${toolchain.via})`
     : `  rustc:           not found — native compile unavailable (npm ci, or install Rust)`);
   console.log(`  native backend:  ${toolchain ? 'ready' : 'unavailable'} (rust)`);
+  console.log(`  c backend:       ${cc ? `ready (${cc.cc})` : 'unavailable — install cc, gcc or clang'}`);
   console.log(`  lowers:          ${payload.native.lowers.join(', ')}`);
   console.log(`  refuses by name: ${payload.native.refuses.join(', ')}`);
   console.log(`  fast loop:       npm run test:fast`);

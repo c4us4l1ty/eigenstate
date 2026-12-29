@@ -991,6 +991,9 @@ by name until one enclosure implementation is shared, because two libms would
 mean two different "proven" gaps); constraints now narrow boxes as well as
 pruning them (box consistency, both engines, reported as `narrowed`) — HC4
 inverse propagation is the next step on that axis, not a gap in the claim; (b) a
-backend that is not Rust, now that the IR is
-actually sufficient — MLIR/LLVM investigation comes after that, not before, since
-a downstream backend cannot compensate for a missing semantic layer.
+backend that is not Rust, now that the IR is actually sufficient — **the first
+one exists**: `src/codegen/c.mjs` emits C99 for the grid path from `ir.module`
+alone and refuses the rest by name, with `tests/backend_conformance.test.mjs` as
+the kit a third backend must pass. MLIR/LLVM investigation comes after that, not
+before, since a downstream backend cannot compensate for a missing semantic
+layer.
