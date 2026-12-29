@@ -135,6 +135,20 @@ Statements: `let` (optionally annotated) · assignment · element assignment
 Builtins: `abs min max floor ceil round sqrt pow sin cos exp log print`
 (interpreter-only: `len push`). `PI` is built in.
 
+**Budgets** bound how many configurations a program evaluates, counted across
+all its searches by both engines:
+
+```
+budget work = 64
+```
+
+A limit of N evaluates exactly N configurations; the next one stops the run
+with `budget 'work': configuration limit 64 reached (the program would evaluate
+configuration 65)` — the same sentence in the interpreter and the binary. The
+limit must be a positive integer literal, the program must declare a search for
+it to bound, and `certify` cannot be combined with a budget (it evaluates boxes,
+not configurations) — all three are `ES0403`.
+
 **Quantities** name a dimension once and declare checked constants of it:
 
 ```
@@ -210,9 +224,10 @@ floor ceil` are not enclosable yet.
 `strategy certify`. Arrays and indexing are *not* on this list: they lower.
 The declarations below are not refused — they are accepted and inert.
 `contract`, `capability`, `budget`, `law`, `quantity`,
-`cost` are accepted and **inert** in both engines; `quantity` is checked as a
-declaration and inert for codegen (a fact is a literal before lowering).
-`scope` is refused at check time.
+`cost` are accepted and **inert** in both engines. `quantity` is checked as a
+declaration and inert for codegen (a fact is a literal before lowering);
+`budget` is neither inert nor refused — it lowers to a counter in the search
+loop and is `runtime_checked`. `scope` is refused at check time.
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

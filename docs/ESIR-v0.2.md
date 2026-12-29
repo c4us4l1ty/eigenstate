@@ -25,8 +25,9 @@ deterministic IR:
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
-| `module.inert` | declarations with **no executable semantics** (`law`, `contract`, `budget`, `capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen) |
+| `module.inert` | declarations with **no executable semantics** (`law`, `contract`, `capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — and `budget` in §1.18 — lowered to a counter) |
 | `module.quantities` | each `quantity`: name, dimension, unit, resolved type, checked constants with their values, status (§1.17) |
+| `module.budgets` | each `budget`: name, limit, status; the binding one bounds every search in the program (§1.18) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -423,6 +424,34 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
 
+### 1.18 Budgets: a resource bound the IR states and both engines count
+
+`budget name = N` was the third declaration in the "registered and ignored"
+list. It is now a bound: the program may evaluate at most `N` configurations,
+counted across all of its searches.
+
+- **One rule, three readers.** `src/budget.mjs` owns both the selection rule
+  (the binding budget is the smallest limit, ties by name) and the sentence
+  produced when it is crossed. The interpreter's search loop, the generated-Rust
+  search loop and the IR all call it — the engines cannot disagree about which
+  budget was hit or what to say.
+- **The counter is in the loop, in the same place.** Both engines increment
+  before a configuration is read; with a limit of `N` exactly `N` configurations
+  are evaluated, and the (N+1)-th stops the run with
+  `budget 'work': configuration limit N reached (the program would evaluate
+  configuration N+1)`.
+- **`module.budgets[]`** records `{name, limit, status}`, the status table
+  reports `budget:<name>` = `runtime_checked`, and the obligation record is
+  `resource_bound` with `both_engines` as the discharger.
+- **What it cannot bind is refused, not reinterpreted.** `certify` evaluates
+  boxes, so a budget beside it is `ES0403`; a budget in a program with no search
+  is `ES0403`; a limit that is not a positive integer literal is `ES0403`.
+
+Two refinements fell out of writing it down. An exhausted budget ends the run
+in both engines (the interpreter reports the crossing once and stops, matching
+the binary's exit), and `run --quiet` now prints the run's errors to stderr
+instead of exiting 1 silently.
+
 ### 1.17 Quantities: a type alias the IR can certify
 
 `quantity` used to be listed among the inert declarations: parsed, registered,
@@ -445,8 +474,8 @@ never checked. It is now the first kind to leave that list under I1.
 
 What a quantity does *not* do is worth stating, because the natural next guess
 is wrong: it adds no arithmetic (units already carry dimensions), it is not a
-value, and it carries no tolerance. `law` and `budget` remain registered — the
-next slices of I1.
+value, and it carries no tolerance. `budget` has since joined it as an enforced
+declaration (§1.18); `law` is the remaining register-only kind in I1.
 
 ### 1.16 Arrays: the first container, and what it changed in the IR
 

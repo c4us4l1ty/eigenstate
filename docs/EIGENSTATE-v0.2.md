@@ -151,8 +151,11 @@ primitive.
     silently allowed.
 
 13. **`budget` — resource bounds (2501).**
-    A statement may build/pass a bounded number of values; past the bound the
-    run stops with an error rather than aborting.
+    A program may evaluate a bounded number of configurations, counted across
+    all its searches; past the bound the run stops with a named error rather
+    than aborting, and both engines report the crossing in the same sentence.
+    (Implemented: `budget name = N` — see `docs/SYNTAX-v0.2.md` §4.7 and
+    `docs/ESIR-v0.2.md` §1.18.)
 
 14. **`law` / `fit` — derived-not-authored, with a search over forms (odderon/2501).**
     Declare a law family and fit it to observations under a gate; the search

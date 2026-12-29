@@ -430,9 +430,10 @@ from the checked AST. That now exists, together with gates 2, 3, 4 and 6.
   that would have caught `admit` reaching the Rust backend as a comment.
 - **Status printing (S1).** `eigenstate check` prints a status per declaration
   and a summary line; `eigenstate esir [--json]` prints the whole graph. `law`,
-  `contract`, `budget`, `capability`, `quantity`, `store`, `scope` print
-  `registered` and each produces a `declared_semantics` obligation with
-  `discharger: "none"`.
+  `contract`, `capability`, `store` print `registered` and each produces a
+  `declared_semantics` obligation with `discharger: "none"`; `quantity`
+  (`statically_checked`) and `budget` (`runtime_checked`, both engines) no
+  longer do.
 - **Evidence classification and provenance.** Both engines now emit
   `classification` per eigenstate (`runtime_check`) and, per search,
   `strategy` (`exhaustive_enumeration`), `guarantee`

@@ -140,6 +140,10 @@ export function checkProgram(ast) {
     // signature may use a quantity declared later in the file.
     quantities: new Map(), // name -> { name, dimName, dim, unit, decl }
     consts: new Map(),     // fact name -> { value, dim, unit, quantity }
+    // `budget name = N`: a program-wide bound on how many configurations the
+    // searches of this program may evaluate. Enforced by both engines with the
+    // same message (src/solver.mjs, src/codegen/rust.mjs).
+    budgets: new Map(),    // name -> { name, limit, decl }
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
     costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
@@ -255,6 +259,16 @@ export function checkProgram(ast) {
             err(`cfg field '${dim.name}' has conflicting types across spaces (${typeToString(ctx.cfgFields.get(dim.name))} vs ${typeToString(dim._type)}); a field name must have the same type in every space`);
           }
         }
+        break;
+      }
+      case 'Budget': {
+        dupTop('budget', decl.name);
+        const limit = foldConstant(decl.limit);
+        if (limit === null || !Number.isInteger(limit) || limit < 1) {
+          err(`budget '${decl.name}': the limit must be a positive integer literal, got '${decl.limit ? describeExpr(decl.limit) : 'nothing'}'`);
+          break;
+        }
+        ctx.budgets.set(decl.name, { name: decl.name, limit, decl });
         break;
       }
       case 'Quantity': {
@@ -1716,6 +1730,14 @@ export function checkProgram(ast) {
     // program: `grid` is optimal over the enumerated grid, `subsample` is the
     // best of k seeded points with no claim about the rest.
     decl.strategy = resolveStrategy(decl);
+    // A configuration budget counts sampled configurations. `certify` does not
+    // sample: it evaluates boxes of the space under interval enclosures, so a
+    // count of configurations would be a number about a different thing.
+    if (decl.strategy && decl.strategy.name === 'certify' && ctx.budgets.size > 0) {
+      const b = [...ctx.budgets.keys()].sort().join(', ');
+      err(`search over space '${decl.space}' uses 'certify': budget ${b} counts sampled configurations, `
+        + 'and a certified search evaluates boxes of the space instead — drop the budget or the strategy');
+    }
     // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a declared model,
     // not a measurement. Resolve the referenced model, or leave the objective
     // explicitly uncalibrated so no report can imply a measurement.
@@ -1915,10 +1937,10 @@ export function checkProgram(ast) {
         for (const rec of decl.records || []) rec.expr = checkExpr(rec.expr, new Map());
         break;
       }
-      case 'Budget': {
-        if (decl.limit) decl.limit = checkExpr(decl.limit, new Map(), true);
+      case 'Budget':
+        // Validated in the pre-pass (a budget is a number, and a search must be
+        // able to see it); there is no body to check.
         break;
-      }
       case 'Scope': {
         // A scope is parsed, capability-annotated and type-checked, but no
         // engine executes one: the interpreter used to fail at *runtime* with
@@ -1933,6 +1955,16 @@ export function checkProgram(ast) {
       }
       default:
         break; // Space, Record already handled; Capability carries no checkable exprs
+    }
+  }
+
+  // A budget bounds configurations, and only a search evaluates configurations.
+  // A declaration with nothing to bound is refused rather than accepted and
+  // forgotten — that is exactly the "registered, never enforced" shape this
+  // slice removes.
+  if (ctx.budgets.size > 0 && !ast.decls.some((d) => d.kind === 'Eigenstate')) {
+    for (const name of [...ctx.budgets.keys()].sort()) {
+      err(`budget '${name}': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search`);
     }
   }
 

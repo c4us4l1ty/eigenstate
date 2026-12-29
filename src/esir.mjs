@@ -391,7 +391,7 @@ export function buildEsir(ast, options = {}) {
   // `scope` is deliberately absent: the checker refuses a scope block, so it
   // cannot appear in a program that reaches this point.
   const inert = ast.decls
-    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Store'].includes(d.kind))
+    .filter((d) => ['Contract', 'Law', 'Capability', 'Store'].includes(d.kind))
     .map((d) => ({
       kind: d.kind.toLowerCase(),
       name: d.name || null,
@@ -420,6 +420,16 @@ export function buildEsir(ast, options = {}) {
         type: typeToEsir(t),
       };
     }),
+  }));
+
+  // A budget is enforced at run time by both engines (a counter in the search
+  // loop, src/budget.mjs owns the rule and the sentence). The IR records the
+  // declared limits and which one binds, so `compile --support` and `esir`
+  // answer "what bounds this program" without running it.
+  const budgetNodes = ast.decls.filter((d) => d.kind === 'Budget').map((d) => ({
+    name: d.name,
+    limit: foldLimit(d.limit),
+    status: checked ? STATUS.RUNTIME_CHECKED : STATUS.UNCHECKED,
   }));
 
   // A quantity is a type alias plus constants, so the IR carries the
@@ -454,7 +464,10 @@ export function buildEsir(ast, options = {}) {
     fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type), value: f._value ?? null })),
   }));
 
-  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, services: serviceNodes, quantities: quantityNodes, checked });
+  const obligations = buildObligations({
+    transforms, constraintNodes, searchNodes, inert,
+    services: serviceNodes, quantities: quantityNodes, budgets: budgetNodes, checked,
+  });
 
   // Declaration status index (rule S1): one entry per named declaration.
   const status = {};
@@ -470,6 +483,7 @@ export function buildEsir(ast, options = {}) {
   for (const q of ast.decls.filter((d) => d.kind === 'Quantity')) {
     status[`quantity:${q.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   }
+  for (const b of budgetNodes) status[`budget:${b.name}`] = b.status;
 
   const ir = {
     esir: ESIR_VERSION,
@@ -478,6 +492,7 @@ export function buildEsir(ast, options = {}) {
     module: {
       records: recordNodes,
       quantities: quantityNodes,
+      budgets: budgetNodes,
       spaces: spaceNodes,
       profiles: profileNodes,
       transforms,
@@ -492,11 +507,11 @@ export function buildEsir(ast, options = {}) {
     support: {
       native: {
         refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array'],
+        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
         // `quantity` is inert for *codegen* (a fact is a literal by the time a
         // body is emitted) but statically checked as a declaration; the status
         // record says which.
-        inert: ['contract', 'capability', 'budget', 'law', 'quantity', 'cost'],
+        inert: ['contract', 'capability', 'law', 'quantity', 'cost'],
       },
     },
     dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
@@ -530,7 +545,7 @@ function foldLimit(node) {
   return foldConstant(node);
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -550,6 +565,10 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
       add('effects', t.name, STATUS.RUNTIME_CHECKED, 'interpreter',
         `effects: ${t.effects.join(', ')}; the native backend refuses them by name`);
     }
+  }
+  for (const b of budgets) {
+    add('resource_bound', b.name, b.status, 'both_engines',
+      `at most ${b.limit} configurations may be evaluated across this program's searches; the interpreter counts and the emitted binary counts, with the same typed error when the bound is crossed`);
   }
   for (const q of quantities) {
     add('quantity', q.name, q.status, 'type_checker',

@@ -92,16 +92,26 @@ test('esir: cfg and profile reads are attributed to the constraint', () => {
   assert.equal(c.status, STATUS.RUNTIME_CHECKED);
 });
 
-test('esir: inert declarations are registered, never claimed as checked', () => {
+test('esir: a budget is enforced at run time, not registered', () => {
   const ir = esirOf(`
-    law conservation { energy = mu_earth tolerance 1e-9 }
     budget small = 5
     space s { x: int in [1, 2] }
     eigenstate { space s minimize cfg.x as o mode one }
     fn main { print "m" }
   `);
+  assert.equal(ir.status['budget:small'], STATUS.RUNTIME_CHECKED);
+  assert.ok(!ir.module.inert.some((i) => i.kind === 'budget'), 'a budget lowers to a counter');
+  assert.deepEqual(ir.module.budgets, [{ name: 'small', limit: 5, status: STATUS.RUNTIME_CHECKED }]);
+});
+
+test('esir: inert declarations are registered, never claimed as checked', () => {
+  const ir = esirOf(`
+    law conservation { energy = mu_earth tolerance 1e-9 }
+    space s { x: int in [1, 2] }
+    eigenstate { space s minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
   assert.equal(ir.status['law:conservation'], STATUS.REGISTERED);
-  assert.equal(ir.status['budget:small'], STATUS.REGISTERED);
   const ob = ir.obligations.find((o) => o.kind === 'declared_semantics' && /conservation/.test(o.subject));
   assert.ok(ob, 'a law must produce a declared_semantics obligation');
   assert.equal(ob.status, STATUS.REGISTERED);

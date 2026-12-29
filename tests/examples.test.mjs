@@ -32,6 +32,8 @@ const EXPECTED = {
   'burn_schedule.es': { ok: true, lowers: true },
   // Named quantities: a checked dimension alias plus checked constants (I1).
   'named_quantities.es': { ok: true, lowers: true },
+  // A declared budget: counted by both engines, crossed with one sentence (I1).
+  'budgeted_search.es': { ok: true, lowers: true },
   'certified_beam.es': { ok: true, lowers: false, refuses: /certify/ },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },

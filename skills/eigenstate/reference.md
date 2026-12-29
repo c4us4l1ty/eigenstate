@@ -16,7 +16,9 @@ Companion to `SKILL.md`. Normative sources: `docs/SYNTAX-v0.2.md`,
 | `fn` / `task` | checker + both engines | `statically_checked` |
 | `service` | interpreter only (native refuses) | `runtime_checked` |
 | `capability` | name is authority for `requires`; grants recorded, not enforced | `registered` |
-| `contract`, `quantity`, `law`, `store`, `budget` | parsed and recorded; nothing executes them | `registered` |
+| `quantity` | checked dimension alias with checked constants; no code | `statically_checked` |
+| `budget` | a configuration bound both engines count, one sentence when crossed | `runtime_checked` |
+| `contract`, `law`, `store` | parsed and recorded; nothing executes them | `registered` |
 | `scope` | **refused at check time** | — |
 | `@derive Memo` | purity-checked; memoizes in both engines | — |
 

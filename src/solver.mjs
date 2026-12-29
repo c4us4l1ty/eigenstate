@@ -13,6 +13,7 @@ import {
 } from './certify.mjs';
 import { ESIR_VERSION } from './esir.mjs';
 import { foldConstant } from './fold.mjs';
+import { effectiveBudget, budgetMessage } from './budget.mjs';
 
 // ---------------------------------------------------------------------------
 // Dimension sampling / enumeration
@@ -517,9 +518,27 @@ export async function solveEigenstate(decl, rt, options = {}) {
     const sampleIndices = strategy.name === 'subsample' ? subsampleIndices(grid.total, strategy.k) : null;
     consideredCount = sampleIndices ? sampleIndices.length : grid.total;
 
+    // A `budget` bounds how many configurations this *program* may evaluate,
+    // across every search, and both engines count in the same loop order. The
+    // counter increments before evaluation, so with a limit of N exactly N
+    // configurations are evaluated and the (N+1)-th is where the error names
+    // itself. src/codegen/rust.mjs emits the identical check and sentence.
+    const budget = effectiveBudget(rt && rt.budgets);
+
     // 2. filter by constraints -> admissible set (with enumeration indices, so
     //    diagnostics can name the exact configuration that failed)
     for (let pos = 0; pos < consideredCount; pos++) {
+      if (budget) {
+        rt.budgetUsed = (rt.budgetUsed || 0) + 1;
+        if (rt.budgetUsed > budget.limit) {
+          const e = new RuntimeError(budgetMessage(budget.name, budget.limit, rt.budgetUsed));
+          // An exhausted budget ends the run, in this engine and in the
+          // compiled one: continuing would only re-report the same crossing
+          // from every later search, and the native backend exits at the first.
+          e.budget = true;
+          throw e;
+        }
+      }
       // `index` is always the position in the *enumerated space*, not in the
       // sample, so diagnostics name the configuration rather than the draw.
       const i = sampleIndices ? sampleIndices[pos] : pos;

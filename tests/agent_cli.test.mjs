@@ -173,6 +173,8 @@ test('agent: diagnostic codes are stable, documented and used consistently', () 
   assert.equal(codeFor("quantity 'v': exactly one 'dimension' is required, found 2 — a quantity names one dimension"), 'ES0307');
   assert.equal(codeFor("quantity 'v' fact 'f': needs a unit — a quantity's constant is a dimensioned value"), 'ES0307');
   assert.equal(codeFor("parameter 'x' of 'f': 'v' is a quantity; write 'real<v>'"), 'ES0301');
+  assert.equal(codeFor("budget 'w': the limit must be a positive integer literal, got '0'"), 'ES0403');
+  assert.equal(codeFor("budget 'w': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search"), 'ES0403');
   assert.equal(codeFor("scope 's': no engine executes a scope block; capabilities are recorded, not enforced — remove the scope or run its body directly"), 'ES0601');
   assert.match(codeFor('something else entirely'), /^ES\d{4}$/);
 

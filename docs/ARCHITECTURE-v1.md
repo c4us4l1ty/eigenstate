@@ -37,8 +37,8 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout: `npm ci && npm test` → **274/274 pass** (257 before the
-quantity suite and its example);
+Measured on this checkout: `npm ci && npm test` → **287/287 pass** (274 before the
+budget suite and its example);
 `node bench/crucible_orbital.mjs` → **PASS** with memo parity; native compile +
 run of `examples/orbital_design.es` produces evidence identical to the
 interpreter's.
@@ -49,6 +49,7 @@ interpreter's.
 | ESIR: structure, effects, obligations, support contract, expressions/statements | `src/esir.mjs`, `src/esir-expr.mjs` | compile-from-IR with the AST emptied yields byte-identical Rust |
 | Fixed arrays `[T; N]` in the IR and both engines | `src/check.mjs`, `src/esir-expr.mjs`, `src/codegen/rust.mjs`, `tests/arrays.test.mjs` | literal length and element type checked; constant out-of-range index refused; dynamic out-of-range panic and interpreter error share one sentence; value semantics identical (copy on bind, call, return) |
 | `quantity` as a checked dimension alias + checked constants | `src/check.mjs`, `src/esir.mjs`, `tests/quantities.test.mjs` | unknown/dimensionless unit, a fact of the wrong dimension or without a unit refused (`ES0304`/`ES0307`/`ES0302`); `real<q>` converts like `real<unit>`; `check --json` reports `statically_checked`; the constant is a literal in the generated Rust |
+| `budget` as a bound both engines count | `src/budget.mjs`, `src/solver.mjs`, `src/codegen/rust.mjs`, `tests/budgets.test.mjs` | limit == work passes; one past it stops the run with the same sentence in the interpreter and the binary; the count is program-wide across searches; `certify` beside a budget is refused |
 | Status lattice per declaration | `src/check.mjs`, ESIR status map | `statically_checked` / `runtime_checked` / `registered` printed by `check` |
 | Design-space search: `grid`, `subsample k`, `certify tol` | `src/solver.mjs`, `src/certify.mjs`, `src/interval.mjs` | guarantee derived from strategy; `certify` reports a proven or honest gap |
 | Pareto, profiles, cost models with `calibration` | `src/solver.mjs`, `examples/pareto_thermal.es` | 17-point front; `calibration: "none"` emitted |
@@ -61,9 +62,9 @@ interpreter's.
 What does **not** exist, and must not be described as existing: an independent
 machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
 dynamic or jagged arrays, generics, modules, or a standard library;
-concurrency (`race`/`par` are interpreter-only); enforcement of
-`law`, `contract`, `budget`, `quantity`, `store`, `scope`; candidate
-promotion or rollback; branch-and-bound outside the interpreter; calibrated
+concurrency (`race`/`par` are interpreter-only); enforcement of `law`,
+`contract`, `store`, `scope` (`quantity` and `budget` are enforced — a checked
+type alias and a counted configuration bound); candidate promotion or rollback; branch-and-bound outside the interpreter; calibrated
 energy or time cost models; proof discharge.
 
 ---
@@ -277,9 +278,13 @@ comes after I3; `store`/`scope` need the persistence and isolation layers.
   (`src/units.mjs`), (b) become a type constructor `real<q>` usable in
   signatures, and (c) refuse use with an unknown unit factor (already the
   unit rule).
-- `budget { nodes: N }` must be enforced in **both** engines: the interpreter
-  counts allocations against the bound; the native backend emits a counter
-  check; exceeding it is a typed error, not a crash.
+- `budget name = N` is enforced in **both** engines: the interpreter and the
+  generated Rust count the configurations the program evaluates, from the same
+  helper (`src/budget.mjs`) and at the same point in the loop, so exceeding it
+  is a typed error with one sentence in both — not a crash, and not a truncated
+  answer. (Shipped as a configuration bound rather than an allocation bound: it
+  is the quantity a search actually controls, and it is checkable in
+  `check --json` before the program runs.)
 - `law` gets a minimal enforceable form: `law L { quantity q; invariant over
   (s: T, s2: T) { <predicate> } }` which (a) is dimension-checked, (b)
   generates a `constraint` for any search that names it, and (c) generates a
@@ -291,10 +296,11 @@ comes after I3; `store`/`scope` need the persistence and isolation layers.
 checker, and whose acceptance is provable from ESIR status. No kind remains
 `registered` for more than one minor version.
 
-**State:** `quantity` is done (tests/quantities.test.mjs, `ES0307`, status
-`statically_checked`, `module.quantities[]` in the IR). Next: `budget` (a bound
-both engines count against and report), then `law` (an invariant that becomes a
-search constraint plus a recorded obligation).
+**State:** `quantity` and `budget` are done — `tests/quantities.test.mjs`
+(`ES0307`, `statically_checked`, `module.quantities[]`) and `tests/budgets.test.mjs`
+(`ES0403`, `runtime_checked`, `module.budgets[]`, one sentence in both engines,
+`src/budget.mjs` owns the rule). Next: `law` (an invariant that becomes a search
+constraint plus a recorded obligation).
 
 **Risk:** law semantics can silently overfit one example. Mitigation: a law
 is only admitted for a search if its invariant is *evaluated* by the search
@@ -588,8 +594,8 @@ Pre-registered expectations (falsifiable):
 Current state maps to: M0 largely done (semantics, checker, IR skeleton),
 M1 partially (native backend via rustc; fixed arrays and indexing delivered,
 layout-as-a-space-dimension still open), M2 partial (uncalibrated cost models,
-no resource measurements), M3 not started, M4 partial (`quantity` enforced;
-`budget` and `law` next), M5 partial
+no resource measurements), M3 not started, M4 partial (`quantity` and `budget`
+enforced; `law` next), M5 partial
 (parameter/algorithm variation only), M6/M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
@@ -598,7 +604,7 @@ no resource measurements), M3 not started, M4 partial (`quantity` enforced;
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) AoS/SoA codegen dimension; (c) differential shapes for arrays |
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) measurement driver (T, RSS, B); (b) strip/LTO/abort profile + budgets; (c) calibrated cost model replacing `calibration: none` on the orbital example |
 | **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |
-| **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) `budget` in both engines; (c) law → generated constraint + obligation |
+| **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) law → generated constraint + obligation |
 | **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) witness schema; (b) promotion gate (I7); (c) first structural candidate (spatial partition) |
 | **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver |
 | **M7 — Open-ended evolution** | sustained novelty under fixed rules; **no completion date promised** | capability-isolated organism execution; novelty measure; environment mutation |

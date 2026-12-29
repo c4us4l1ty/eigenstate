@@ -26,7 +26,9 @@ A v0.2 program is a sequence of declarations:
   `svc.method(args)` (see §4.6); the native backend refuses it by name;
 - `quantity` — names one dimension and its canonical unit, and declares
   checked constants of it (§3, *Named quantities*); usable as `real<q>`;
-- `contract`, `law`, `store`, `budget` —
+- `budget` — a program-wide bound on configurations evaluated, counted by both
+  engines with one sentence when crossed (§4.7);
+- `contract`, `law`, `store` —
   registration-level declarations with no executable effect yet (§6);
 - `capability` — registered, with one load-bearing part: its name is the
   authority a `requires` clause names (§4.6b), checked at every gated call
@@ -428,8 +430,8 @@ claims that the count is a time.
 | Status | Meaning |
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
-| `runtime_checked` | a predicate evaluated per sampled point; `constraint`, `eigenstate` |
-| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity` left this row: it is a checked type alias with checked constants (see below). |
+| `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint` and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
+| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity` left this row: it is a checked type alias with checked constants (see below). |
 
 `registered` is a statement about the implementation, not a promise. A `law`
 in a program today documents intent; it does not constrain the search, and the
@@ -645,6 +647,48 @@ enclosure bounds the *real-arithmetic* value of the objective, and the
 accumulated rounding of a floating-point evaluation chain is not bounded by this
 version.
 
+### 4.7 Budgets: a bound both engines count
+
+```
+budget work = 64
+```
+
+A budget bounds how many **configurations this program evaluates**, counted
+across every search in the program, in the order the searches run.
+
+- **The limit is a positive integer literal** (`ES0403` otherwise). A budget is
+  a number the author states, not an expression re-derived per run.
+- **It must have something to bound.** A program with a budget and no
+  `eigenstate` declaration is refused (`ES0403`) rather than accepted and
+  forgotten — that is the shape this declaration had before it was enforced.
+- **It counts configurations, not boxes.** `certify` evaluates boxes of the
+  space under interval enclosures, so a budget beside `certify` is refused
+  (`ES0403`): the same number would mean two different things.
+- **It is enforced identically in both engines.** The counter increments before
+  a configuration is evaluated, so a limit of `N` evaluates exactly `N`
+  configurations; the (N+1)-th stops the run with
+  `budget 'work': configuration limit 64 reached (the program would evaluate
+  configuration 65)`. The interpreter raises it as a `RuntimeError`, the
+  compiled binary emits it as the search's error record and exits 1; the
+  sentence is byte-identical (`src/budget.mjs` owns it).
+- **An exhausted budget ends the run.** Later searches would fail at their
+  first configuration with the same message; the interpreter stops after
+  reporting the crossing once, which is what the binary does.
+- **Several budgets**: they all count the same thing, so the binding one is the
+  smallest limit (ties broken by name), which makes the reported message a
+  function of the declarations rather than of their order.
+- **Reuse spends nothing.** A search whose result is reused from the result
+  cache (`--cache`) evaluates no configurations, so it spends no budget: the
+  bound counts work actually done, and the evidence record already says which
+  searches were `computed`. A program bounded at N can therefore still exceed N
+  configurations across several *uncached* runs, one run at a time.
+- **Status.** `check --json` reports `runtime_checked`; ESIR carries
+  `module.budgets[]` and a `resource_bound` obligation naming both engines as
+  the discharger.
+
+What a budget is not: a timeout, a memory limit, or a heuristic that returns
+partial results. Crossing it is an error, not a smaller answer.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -682,9 +726,9 @@ Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
   inside a branch is visible afterwards; use-before-`let` is an error.
-- `contract` clauses, `law` forms, and `budget` limits are checked in an
-  opaque mode where free identifiers are tolerated — they are declarations of
-  intent, not yet enforced obligations. `quantity` is no longer in that list:
+- `contract` clauses and `law` forms are checked in an opaque mode where free
+  identifiers are tolerated — they are declarations of intent, not yet enforced
+  obligations. `quantity` and `budget` are no longer in that list:
   its dimension is validated against the unit table and its facts are checked
   constants (§3).
 - Fixed arrays are checked and lowered (§3); what is outside the typed core
@@ -724,9 +768,10 @@ Refused by name at compile time (never silently dropped): `admit`,
 with no meaning (`named` types other than records/enums). Indexing is no longer
 refused; what the checker refuses instead is an array the backend cannot copy
 element-wise (§3).
-Inert declarations (`contract`, `capability`, `budget`, `law`) are accepted
-and ignored — they register intent in the interpreter and have no executable
-effect in either engine's main path. `quantity` is inert **for codegen only**:
+Inert declarations (`contract`, `capability`, `law`) are accepted and ignored —
+they register intent in the interpreter and have no executable effect in either
+engine's main path. A `budget` is not inert: it lowers to a counter in the
+search loop (§4.7). `quantity` is inert **for codegen only**:
 the checker resolves it, and a fact is a literal by the time a body is
 emitted, so there is nothing left for a backend to lower.
 

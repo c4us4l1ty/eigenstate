@@ -18,6 +18,7 @@
 
 import { assertChecked } from '../check.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
+import { effectiveBudget } from '../budget.mjs';
 
 const RUST_KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern',
@@ -440,6 +441,17 @@ export function compileRust(ast, options = {}) {
   // message the user could act on). Emitted unconditionally because `%`
   // appears in ordinary programs, not only in searches.
   lines.push('fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }');
+  // A `budget` is a counter the program carries: both engines increment before
+  // evaluating a configuration and stop with the same sentence. Emitted only
+  // when the program declares a budget, so every other prelude is unchanged.
+  const budget = effectiveBudget(module.budgets);
+  if (budget) {
+    lines.push('thread_local! { static EIG_BUDGET_USED: std::cell::Cell<u64> = std::cell::Cell::new(0); }');
+    lines.push('fn eig_budget_take() -> u64 { EIG_BUDGET_USED.with(|c| { c.set(c.get() + 1); c.get() }) }');
+    lines.push(`fn eig_budget_message(used: u64) -> String { format!("budget '{}': configuration limit {} reached (the program would evaluate configuration {})", "${escString(budget.name)}", ${budget.limit}u64, used) }`);
+    lines.push('');
+  }
+
   // Bounds checks with the interpreter's exact wording. Rust's own panic is
   // equally fatal but says something different, and a divergence in an error
   // message is still a divergence. Emitted only for programs that index, so
@@ -546,6 +558,13 @@ export function compileRust(ast, options = {}) {
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
     lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
     lines.push(`    for &cfgi in idx.iter() {`);
+    if (budget) {
+      // Before the configuration is read, exactly where the interpreter counts.
+      lines.push('        let __es_used = eig_budget_take();');
+      lines.push(`        if __es_used > ${budget.limit}u64 {`);
+      lines.push('            return (total, considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)));');
+      lines.push('        }');
+    }
     lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(&grid, cfgi);`);
     for (const cname of decl.constraints) {
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);

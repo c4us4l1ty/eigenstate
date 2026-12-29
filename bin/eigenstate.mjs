@@ -223,7 +223,13 @@ async function runCmd(args) {
     // binary's (tests/differential.test.mjs).
     printReport(report);
   }
-  if (report.errors.length > 0) process.exit(1);
+  if (report.errors.length > 0) {
+    // A failure must be visible even in `--quiet`: exiting 1 with nothing on
+    // stderr is the least debuggable outcome there is. The report still prints
+    // the same errors once when it is not quiet.
+    if (flags.quiet) for (const e of report.errors) console.error(e);
+    process.exit(1);
+  }
 }
 
 async function checkCmd(args) {
