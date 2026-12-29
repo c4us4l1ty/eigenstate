@@ -79,6 +79,7 @@ function parseFlags(args) {
     const a = args[i];
     if (a === '--resolution') { flags.resolution = Number(args[++i]); }
     else if (a === '--json') { flags.json = true; }
+    else if (a === '--quiet') { flags.quiet = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
@@ -146,7 +147,10 @@ async function runCmd(args) {
   const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16, source: files[0] });
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
-  } else {
+  } else if (!flags.quiet) {
+    // `--quiet` prints only what the program itself prints, so the reference
+    // interpreter's stdout can be compared byte-for-byte with the compiled
+    // binary's (tests/differential.test.mjs).
     printReport(report);
   }
   if (report.errors.length > 0) process.exit(1);

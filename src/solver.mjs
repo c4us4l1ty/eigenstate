@@ -143,6 +143,17 @@ export async function evaluateObjectives(cfg, objectives, env, rt) {
   return out;
 }
 
+// The checker resolves `decl.cost`; the runtime registry is the fallback so an
+// unchecked AST reports the same evidence record instead of `null`.
+function resolveCostModel(decl, rt) {
+  if (decl.cost) {
+    return { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration };
+  }
+  if (!decl.costName) return null;
+  const m = rt.costs && rt.costs.get(decl.costName);
+  return m ? { name: m.name, unit: m.unit, calibration: m.calibration } : null;
+}
+
 export function objectiveName(objective, index) {
   return objective.name || (index === 0 ? 'objective' : `objective_${index + 1}`);
 }
@@ -326,8 +337,11 @@ export async function solveEigenstate(decl, rt, options = {}) {
     strategy: 'exhaustive_enumeration',
     guarantee: 'optimal_over_sampled_points',
     // C-3 (§9): the objective is a declared cost model, and its calibration
-    // is stated rather than implied.
-    cost_model: decl.cost ? { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration } : null,
+    // is stated rather than implied. The checker resolves `decl.cost`; fall
+    // back to the runtime registry so an unchecked AST reports the same record
+    // instead of silently reporting `null` (found by the widened differential
+    // generator: the two records differed only when the caller skipped `check`).
+    cost_model: resolveCostModel(decl, rt),
     provenance: {
       backend: 'interpreter',
       esir: ESIR_VERSION,
