@@ -2,7 +2,7 @@
 // Binds declarations into a Runtime, runs the main function, executes any
 // top-level `eigenstate` directives, and returns a structured report.
 
-import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal } from './runtime.mjs';
+import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal, formatValue } from './runtime.mjs';
 import { solveEigenstate } from './solver.mjs';
 import { thermoReport } from './thermo.mjs';
 
@@ -247,7 +247,7 @@ function registerBuiltins(rt) {
     log: (x) => Math.log(x),
     len: (x) => x.length,
     push: (arr, v) => { arr.push(v); return arr; },
-    print: (x) => { console.log(x); return x; },
+    print: (x) => { console.log(formatValue(x)); return x; },
   };
   for (const [name, fn] of Object.entries(builtins)) {
     rt.fns.set(name, fn);

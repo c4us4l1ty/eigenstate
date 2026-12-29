@@ -19,7 +19,7 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # interpreter + checker + native parity suites (66 tests)
+npm test             # interpreter + checker + native parity suites (99 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
@@ -40,7 +40,14 @@ constraints — the orbital example carries `workstation` and `phone`
 profiles with different fidelity bounds) and declare **multiple named
 objectives** compared by Pareto dominance rather than a collapsed score
 (`examples/pareto_thermal.es`; `mode one` with two objectives is a checker
-error — SYNTAX §4.2). What is *not* claimed: speedups over optimized Rust (both native
+error — SYNTAX §4.2). The evidence record names constraint outcomes `constraint_results`, not
+`proofs`: a predicate that returned true on a sampled configuration is a
+result for that run, not a proof. Objectives must be finite — a search whose
+objective is NaN or ±Infinity is refused with a diagnostic rather than
+reporting a winner whose score the JSON cannot represent. `docs/ESIR-v0.1.md`
+specifies the semantic IR this implementation does not yet have.
+
+What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
 local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,

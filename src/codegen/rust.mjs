@@ -178,6 +178,7 @@ export function compileRust(ast, options = {}) {
       case 'Cast': return `(${expr(node.expr)} as f64)`;
       case 'Unary': return node.op === '!' ? `!(${expr(node.operand)})` : `-(${expr(node.operand)})`;
       case 'Binary': {
+        if (node.op === '%') return `eig_mod(${expr(node.left)}, ${expr(node.right)})`;
         const op = node.op === '==' ? '==' : node.op;
         return `(${expr(node.left)} ${op} ${expr(node.right)})`;
       }
@@ -375,6 +376,14 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
+  // Integer modulo by zero is a runtime error in both engines. A literal
+  // `% 0` is refused by the checker; a computed zero reaches this guard
+  // (previously the interpreter produced NaN and Rust panicked with no
+  // message the user could act on). Emitted unconditionally because `%`
+  // appears in ordinary programs, not only in searches.
+  lines.push('fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }');
+  lines.push('');
+
   // ---- ordering + JSON helpers (shared by searches and main) ----
   if (searches.length > 0) {
     // Per-objective comparison in "better first" orientation: Less iff a
@@ -395,7 +404,10 @@ export function compileRust(ast, options = {}) {
     lines.push('}');
     // JSON numbers must be finite: non-finite f64 -> null (the same value
     // JSON.stringify produces for NaN/Infinity in the interpreter report).
-    lines.push('fn eig_json_f64(v: f64) -> String { if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+    // -0.0 normalizes to 0.0 so the JSON number matches JSON.stringify in the
+    // interpreter report (JSON.stringify(-0) is "0").
+    lines.push('fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+
     lines.push('');
   }
 
@@ -427,16 +439,28 @@ export function compileRust(ast, options = {}) {
     objectives.forEach((o, j) => {
       lines.push(`fn eig_objective_${idx}_${j}(cfg: &${structName}${profParam}) -> f64 { (${expr(o.expr)}) as f64 }`);
     });
-    lines.push(`fn eig_search_${idx}() -> (usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>) {`);
+    lines.push(`fn eig_search_${idx}() -> (usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
     lines.push(`    let all = eig_sample_${escIdent(space.name)}();`);
     lines.push(`    let total = all.len();`);
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
     lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
-    lines.push(`    for cfg0 in &all {`);
+    lines.push(`    for (cfgi, cfg0) in all.iter().enumerate() {`);
     for (const cname of decl.subjectTo) {
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
     }
-    lines.push(`        scored.push((cfg0.clone(), [${objectives.map((o, j) => `eig_objective_${idx}_${j}(cfg0${profArg})`).join(', ')}]));`);
+    lines.push(`        let values = [${objectives.map((o, j) => `eig_objective_${idx}_${j}(cfg0${profArg})`).join(', ')}];`);
+    // Non-finite objectives are refused, not ranked. The message matches the
+    // interpreter's byte for byte (src/solver.mjs) so parity is checkable.
+    if (objectives.length > 0) {
+      const objNames = objectives.map((o, j) => objName(o, j));
+      lines.push(`        for (j, v) in values.iter().enumerate() {`);
+      lines.push(`            if !v.is_finite() {`);
+      lines.push(`                let names: [&str; ${objNames.length}] = [${objNames.map((n) => `"${escString(n)}"`).join(', ')}];`);
+      lines.push(`                return (total, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)));`);
+      lines.push(`            }`);
+      lines.push(`        }`);
+    }
+    lines.push(`        scored.push((cfg0.clone(), values));`);
     lines.push(`    }`);
     lines.push(`    let admissible = scored.len();`);
     if (decl.mode === 'one') {
@@ -467,10 +491,9 @@ export function compileRust(ast, options = {}) {
       const lim = foldConstant(decl.limit);
       lines.push(`    scored.truncate(${lim}usize);`);
     }
-    lines.push(`    (total, admissible, scored)`);
+    lines.push(`    (total, admissible, scored, None)`);
     lines.push('}');
     lines.push('');
-    void objName;
   });
 
   // ---- main ----
@@ -481,8 +504,17 @@ export function compileRust(ast, options = {}) {
     const space = spaces.get(decl.space);
     const structName = `EigSpace_${escIdent(space.name)}`;
     lines.push(`    {`);
-    lines.push(`        let (total, admissible, result) = eig_search_${idx}();`);
+    lines.push(`        let (total, admissible, result, search_error) = eig_search_${idx}();`);
     if (decl.profile) lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
+    // A refused search emits one JSON record carrying the error and exits
+    // nonzero: no winner is reported for a selection that cannot be ranked.
+    // The message contains only identifier characters, spaces, digits, ';'
+    // and single quotes (built by codegen above), so it needs no JSON
+    // escaping; keeping it interpolation-only avoids a fragile replace chain.
+    lines.push(`        if let Some(e) = search_error {`);
+    lines.push(`            println!("{{\\\"space\\\":\\\"${escString(decl.space)}\\\",\\\"profile\\\":${decl.profile ? `\\\"${escString(decl.profile)}\\\"` : 'null'},\\\"mode\\\":\\\"${escString(decl.mode)}\\\",\\\"resolution\\\":${resolution},\\\"error\\\":\\\"{}\\\"}}", e);`);
+    lines.push(`            std::process::exit(1);`);
+    lines.push(`        }`);
     lines.push(`        let mut js = String::new();`);
     lines.push(`        js.push_str("{\\"space\\":\\"${escString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${escString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${escString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":");`);
     lines.push(`        js.push_str(&total.to_string());`);
@@ -515,7 +547,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`            js.push_str("\\"${escString(objName(o, j))}\\":");`);
       lines.push(`            js.push_str(&eig_json_f64(values[${j}]));`);
     });
-    lines.push(`            js.push_str("},\\"proofs\\":[");`);
+    lines.push(`            js.push_str("},\\"constraint_results\\":[");`);
     decl.subjectTo.forEach((cname, ci) => {
       if (ci > 0) lines.push(`            js.push(',');`);
       lines.push(`            js.push_str("{\\"constraint\\":\\"${escString(cname)}\\",\\"satisfied\\":");`);

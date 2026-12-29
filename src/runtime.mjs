@@ -3,6 +3,48 @@
 // concurrency, and the state model. The canonical reference for Eigenstate
 // execution semantics.
 
+// ---------------------------------------------------------------------------
+// Printed form of a value
+//
+// `print` is observable output, so it is part of execution semantics. The
+// interpreter previously used JavaScript's String(number), which disagrees
+// with Rust's `Display` for f64 in exactly the cases that survive a
+// round-trip check: exponent thresholds (JS prints 1e+21, Rust prints
+// 1000000000000000000000; JS prints 1e-7, Rust prints 0.0000001), signed
+// zero, and infinity (JS "Infinity", Rust "inf").
+//
+// formatNumber reimplements Rust's `Display` for f64: the shortest string
+// that round-trips, written positionally (never exponential), with "-0",
+// "inf", "-inf" and "NaN". Both engines now print identical finite values.
+// ---------------------------------------------------------------------------
+
+export function formatNumber(x) {
+  if (Number.isNaN(x)) return 'NaN';
+  if (x === Infinity) return 'inf';
+  if (x === -Infinity) return '-inf';
+  if (x === 0) return Object.is(x, -0) ? '-0' : '0';
+  const neg = x < 0;
+  // toExponential() with no argument yields the shortest round-trip digits.
+  const [mant, expStr] = Math.abs(x).toExponential().split('e');
+  const digits = mant.replace('.', '');
+  const exp = Number(expStr);
+  let out;
+  if (exp >= 0) {
+    out = digits.length <= exp + 1
+      ? digits + '0'.repeat(exp + 1 - digits.length)
+      : `${digits.slice(0, exp + 1)}.${digits.slice(exp + 1)}`;
+  } else {
+    out = `0.${'0'.repeat(-exp - 1)}${digits}`;
+  }
+  return neg ? `-${out}` : out;
+}
+
+export function formatValue(v) {
+  if (typeof v === 'number') return formatNumber(v);
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  return String(v);
+}
+
 export class RuntimeError extends Error {
   constructor(msg, pos) { super(msg); this.pos = pos; this.name = 'RuntimeError'; }
 }
@@ -72,7 +114,9 @@ export async function evalExpr(node, env, services, rt) {
     case 'Binary': return await evalBinary(node, env, services, rt);
     case 'Unary': {
       const v = await evalExpr(node.operand, env, services, rt);
-      return node.op === '-' ? -v : !v;
+      if (node.op !== '-') return !v;
+      // Integer negation of zero is +0 (see the arithmetic note above).
+      return (node._type?.base === 'int' && v === 0) ? 0 : -v;
     }
     case 'Field': {
       const obj = await evalExpr(node.object, env, services, rt);
@@ -115,12 +159,19 @@ async function evalBinary(node, env, services, rt) {
   }
   const l = await evalExpr(node.left, env, services, rt);
   const r = await evalExpr(node.right, env, services, rt);
+  // JavaScript has a signed zero; i64 does not. `-((0 % 7))` is -0 in JS and
+  // 0 in Rust, which made the engines print different digits for the same
+  // integer result. Integer-typed results are canonicalized so that zero is
+  // +0; real results keep the sign (both engines print "-0" for -0.0).
+  const canon = (v) => (node._type?.base === 'int' && v === 0 ? 0 : v);
   switch (node.op) {
-    case '+': return l + r;
-    case '-': return l - r;
-    case '*': return l * r;
+    case '+': return canon(l + r);
+    case '-': return canon(l - r);
+    case '*': return canon(l * r);
     case '/': return l / r;
-    case '%': return l % r;
+    case '%':
+      if (r === 0) throw new RuntimeError('integer modulo by zero');
+      return canon(l % r);
     case '==': return l == r; // eslint-disable-line eqeqeq
     case '!=': return l != r; // eslint-disable-line eqeqeq
     case '<': return l < r;
@@ -174,7 +225,7 @@ export async function evalStmt(node, env, services, rt) {
       return await evalExpr(node.expr, env, services, rt);
 
     case 'PrintStmt':
-      console.log(await evalExpr(node.expr, env, services, rt));
+      console.log(formatValue(await evalExpr(node.expr, env, services, rt)));
       return null;
 
     case 'Return':

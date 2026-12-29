@@ -138,7 +138,7 @@ test('solver: eigenstate search finds admissible configs', async () => {
   assert.equal(es.space, 's');
   assert.ok(es.admissible > 0);
   assert.equal(es.returned, 1);
-  assert.ok(es.eigenstates[0].evidence.proofs.length > 0);
+  assert.ok(es.eigenstates[0].evidence.constraint_results.length > 0);
 });
 
 test('solver: pareto front', async () => {
@@ -396,49 +396,64 @@ test('profile: no admissible candidate is returned as-is, never by weakening a c
   assert.equal(es.returned, 0);
 });
 
-// ---- non-finite objective values (NaN ranks worst, both directions) ----
+// ---- non-finite objective values are refused, not ranked (H0) ----
+//
+// NaN and +/-Infinity cannot be ordered in a way the evidence can represent,
+// and JSON has no representation for either. The previous policy (NaN ranks
+// worst, infinity may win) let a candidate be selected on a score that the
+// report serialized as null. A search whose selection is not representable is
+// now a search error naming the objective and the configuration index. The
+// message is shared byte-for-byte with the native backend so parity is
+// checkable (tests/native_parity.test.mjs).
 
-test('nan: NaN objective values rank worst under minimize (finite best wins)', async () => {
+const NONFINITE_MSG = /non-finite objective value for objective 'r' at configuration index 0; search refused/;
+
+test('nonfinite: a NaN objective refuses the search under minimize', async () => {
   const rep = await evaluateProgram(parse(`
     space s { x: real in [-1.0, 4.0] }
     constraint any { cfg.x >= -1.0 }
     eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r mode one evidence full }
     fn main { print "x" }
   `), { resolution: 8 });
-  assert.deepEqual(rep.errors, []);
-  const es = rep.eigenstates[0];
-  // sampled grid over [-1, 4] at resolution 8 starts -1, -0.375, 0.25, ...;
-  // the two negative points score NaN and must lose to the first finite one
-  assert.equal(es.eigenstates[0].config.x, 0.25);
-  assert.equal(es.eigenstates[0].objectives.r, 0.5);
+  // the first sampled point (x = -1) scores sqrt(-1) = NaN
+  assert.equal(rep.eigenstates.length, 0, 'no winner is reported for a refused search');
+  assert.equal(rep.errors.length, 1);
+  assert.match(rep.errors[0], NONFINITE_MSG);
 });
 
-test('nan: NaN objective values rank worst under maximize too', async () => {
+test('nonfinite: a NaN objective refuses the search under maximize too', async () => {
   const rep = await evaluateProgram(parse(`
     space s { x: real in [-1.0, 4.0] }
     constraint any { cfg.x >= -1.0 }
     eigenstate { space s subject to [any] maximize sqrt(cfg.x) as r mode one evidence full }
     fn main { print "x" }
   `), { resolution: 8 });
-  assert.deepEqual(rep.errors, []);
-  const es = rep.eigenstates[0];
-  assert.equal(es.eigenstates[0].config.x, 4);
-  assert.equal(es.eigenstates[0].objectives.r, 2);
+  assert.equal(rep.eigenstates.length, 0);
+  assert.match(rep.errors[0], NONFINITE_MSG);
 });
 
-test('nan: an all-NaN pareto search returns every admissible point (none dominates)', async () => {
+test('nonfinite: infinity cannot win a maximize objective', async () => {
+  // 1/(k-1) is +Infinity at k = 1. Before H0 this candidate won and the
+  // report printed "objective": null for the winner.
+  const rep = await evaluateProgram(parse(`
+    space s { k: int in [1, 2] }
+    eigenstate { space s maximize 1.0 / (cfg.k - 1) as r mode one evidence full }
+    fn main { print "x" }
+  `), { resolution: 4 });
+  assert.equal(rep.eigenstates.length, 0);
+  assert.equal(rep.errors.length, 1);
+  assert.match(rep.errors[0], NONFINITE_MSG);
+});
+
+test('nonfinite: a pareto search refuses non-finite objectives as well', async () => {
   const rep = await evaluateProgram(parse(`
     space s { x: real in [-4.0, -1.0] y: real in [0.0, 1.0] }
     constraint any { cfg.x <= -1.0 }
     eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r minimize cfg.y as m mode pareto evidence full }
     fn main { print "x" }
   `), { resolution: 4 });
-  assert.deepEqual(rep.errors, []);
-  const es = rep.eigenstates[0];
-  // y=0 row: five points, tied on r=NaN and m=0 — none dominates another
-  const rowY0 = es.eigenstates.filter((e) => e.config.y === 0);
-  assert.equal(rowY0.length, 5);
-  for (const e of es.eigenstates) assert.ok(Number.isNaN(e.objectives.r));
+  assert.equal(rep.eigenstates.length, 0);
+  assert.match(rep.errors[0], NONFINITE_MSG);
 });
 
 // ---- regression: native compile round-trip ----
@@ -464,4 +479,44 @@ test('regression: native compile produces a runnable binary', async () => {
   const { rmSync } = await import('node:fs');
   rmSync(result.binary);
   rmSync(result.source);
+});
+
+// ---- H0b: bug-hunt regressions ----
+
+test('print: floating-point output uses Rust Display semantics', async () => {
+  const { formatNumber } = await import('../src/runtime.mjs');
+  // JavaScript's String() differs from Rust's Display in exactly these cases.
+  const cases = [
+    [1, '1'], [2.5, '2.5'], [0.1 + 0.2, '0.30000000000000004'],
+    [1e21, '1000000000000000000000'], [1e-7, '0.0000001'],
+    [0.001, '0.001'], [100, '100'], [1.5e-10, '0.00000000015'],
+    [-0, '-0'], [Infinity, 'inf'], [-Infinity, '-inf'], [NaN, 'NaN'],
+    [1e308, '1' + '0'.repeat(308)],
+  ];
+  for (const [v, want] of cases) assert.equal(formatNumber(v), want, `formatNumber(${v})`);
+});
+
+test('runtime: integer modulo by zero raises instead of yielding NaN', async () => {
+  const rep = await evaluateProgram(parse(`
+    fn f(d: int) -> int { return 5 % d }
+    fn main { print f(0) }
+  `));
+  assert.equal(rep.errors.length, 1);
+  assert.match(rep.errors[0], /integer modulo by zero/);
+});
+
+test('runtime: integer zero has no signed zero (Rust i64 parity)', async () => {
+  const lines = [];
+  const orig = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  try {
+    // Check first, like the CLI: the integer/real distinction that decides
+    // whether zero keeps a sign comes from the checker's annotations.
+    const ast = parse(`fn main { print -((0 % 7) % 7) print 0.0 * -1.0 }`);
+    const { checkProgram } = await import('../src/check.mjs');
+    assert.deepEqual(checkProgram(ast).errors, []);
+    await evaluateProgram(ast);
+  } finally { console.log = orig; }
+  // i64 has no -0; a real zero does keep its sign in both engines.
+  assert.deepEqual(lines, ['0', '-0']);
 });

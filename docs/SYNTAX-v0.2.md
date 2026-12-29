@@ -42,6 +42,14 @@ Built-in functions: `abs`, `min`, `max`, `floor`, `ceil`, `round`,
 `sqrt`, `pow`, `sin`, `cos`, `exp`, `log`, `print` (checker + native),
 and `len`, `push` (interpreter only).
 
+The numeric builtins (`abs`/`min`/`max`/`floor`/`ceil`/`round`/`sqrt`/
+`pow`/`sin`/`cos`/`exp`/`log`) **fail closed**: a *known* non-numeric
+argument (string, bool, record, enum) is a checker error, and `min`/`max`
+also refuse mismatched dimensions, `sqrt` refuses odd exponents, and the
+transcendentals refuse dimensioned arguments. `min` and `max` are ordinary
+callable builtins — `min` is not a reserved word (it was, by mistake, until
+H0, which made the documented builtin unparseable while `max` worked).
+
 ## 2. Records (state abstraction, minimal form)
 
 ```text
@@ -88,7 +96,12 @@ Rules enforced by `src/check.mjs`:
 - a bare numeric literal is dimensionless but *adopts* the dimension (and,
   when integer-valued, the base) of the context expecting it — so
   `return 9800.0` satisfies `-> real<km>`, while a variable of type
-  `real<s>`_values cannot_ be passed where `real<km>` is expected.
+  `real<s>`_values cannot_ be passed where `real<km>` is expected;
+- a literal's *base* follows its spelling first: `1.0` and `1e21` are `real`
+  even though their values are integral, and an integer literal too large
+  for `i64` is `real` as well. (Typing by value made `1.0 * 1e21` emit
+  `1i64 * 1e+21f64`, and made the engines print different digits for
+  `-0.0`.)
 
 ### Numeric promotion
 
@@ -111,7 +124,11 @@ objective is checked against its own space's fields.
 defined to agree exactly:
 
 - dimensions expand in declaration order, first dimension slowest;
-- `bool` → `[false, true]`; `enum` → variants in declaration order;
+- `bool` → `[false, true]`, written `b: bool` (no bounds; `in [false, true]`
+  is accepted and ignored). Before H0b a bool dimension could not be declared
+  at all: bare it did not parse, and with bounds the checker demanded numeric
+  constants;
+- `enum` → variants in declaration order;
 - `real` in `[lo, hi]` → `resolution + 1` evenly spaced values
   `lo + (hi-lo)·i/resolution`, endpoints included, computed in f64 in the
   same operation order in both engines;
@@ -124,11 +141,11 @@ Bounds and search limits must be compile-time constants (folded by the
 checker). The default resolution is 16; it is baked into compiled
 binaries (`--resolution` at compile time) and recorded in each binary's
 JSON output. Modes: `all` (enumeration order), `one` (best objective;
-ties keep enumeration order — stable), `pareto` (with the single
-objective this language has, the non-dominated set is exactly the set of
-tied optima; multi-objective Pareto fronts are future work, not a silent
-collapse to a scalar score in disguise — there is only one objective
-expression today). `limit` truncates after reduction.
+ties keep enumeration order — stable), `pareto` (the non-dominated front;
+with a single objective it is exactly the set of tied optima — multi-objective
+Pareto is specified in §4.2 and shipped, not a scalarization in disguise).
+`limit` truncates after reduction, and modes never manufacture a winner: if
+nothing is admissible the search returns nothing.
 
 Constraints are executable checks over each configuration. Passing them
 is *evidence for this run*, not a proof about the computation.
@@ -217,15 +234,31 @@ is the first declared objective, kept for compatibility.
 In both directions, if nothing is admissible the search returns nothing:
 hard constraints are never silently weakened to manufacture a winner.
 
-Objective ranking is a total order in both engines: a NaN objective value
-(e.g. `sqrt` of a negative) ranks **worst** for its direction — under both
-`minimize` and `maximize` — and equal only to another NaN. A NaN-scored
-configuration therefore never wins while a finite-scored admissible
-candidate exists, and never dominates anything. (This was not always so:
-an audit found the interpreter's sort and Rust's `partial_cmp` disagreeing
-on NaN winners, and native JSON emitting bare `NaN`, which is not JSON.
-Non-finite objective values now serialize as `null` in native output,
-matching `JSON.stringify` in the interpreter report.)
+### Non-finite objective values are refused (H0)
+
+NaN and ±Infinity are neither rankable in a way the evidence can represent
+nor serializable in JSON. A search that would have to rank or report one is
+**refused**: it returns no winner, and both engines report the same message
+
+```text
+non-finite objective value for objective '<name>' at configuration index <N>; search refused
+```
+
+— as an entry in the interpreter's `errors` and as a single JSON record
+`{"space":…,"error":…}` with **exit status 1** in a compiled binary. This
+applies in every mode, including `all`, because the evidence record has the
+same representational problem.
+
+The rule exists because the previous policy was unsound in a way that let a
+candidate win on a score the report could not show: an accepted `Infinity`
+objective under `maximize` was serialized as `"objective":null`. Refusing is
+honest; silently ranking a value that the output cannot represent is not.
+Programs that want to *test* a partial objective must constrain its domain
+(e.g. `cfg.x >= 0` around `sqrt(cfg.x)`) or define the objective total.
+
+The internal comparator still orders NaN deterministically (worst, both
+directions) as a defensive invariant, but no search can reach it with a
+non-finite value, because the refusal happens before ranking.
 
 Worked example: `examples/pareto_thermal.es` (resistance vs material
 tradeoff; nine-point front at resolution 8).
@@ -242,6 +275,19 @@ field errors, assignments to undeclared variables, returning a value from
 a void function, and non-void functions that may complete without
 returning (basic last-statement analysis).
 
+H0b added the following, each because the native backend or the interpreter
+otherwise produced a different failure than the checker should have:
+
+- printing a record or a void call, and binding a void expression
+  (`let x = f()` where `f` returns nothing);
+- a literal zero divisor (`% 0`);
+- an integer-valued literal that adopts an `int` position but cannot fit
+  `i64`;
+- a `main` declared with parameters (the entry point is called with none);
+- any declaration or dimension whose name begins with `eig_`, the prefix the
+  native backend uses for generated helpers (`eig_mod`, `eig_cmp`,
+  `eig_sample_*`, `eig_search_*`, `eig_user_main`).
+
 Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
@@ -251,7 +297,11 @@ Limits, stated plainly:
   they are declarations of intent, not yet enforced obligations.
 - Arrays/indexing and service method values are outside the typed core
   (`index` types as opaque `any` in the checker and is refused by the
-  native backend).
+  native backend). The checker tolerates `any` where it cannot decide
+  (builtin arguments, opaque declaration bodies); it never tolerates a
+  *known* wrong type. The v0.2 grammar has no array literal or array type,
+  so no checked program can currently produce `any` in executable code —
+  the tolerance exists so adding arrays does not immediately reject them.
 
 ## 6. Native backend: supported subset
 
@@ -283,12 +333,47 @@ Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
 fetches a Rust compiler). Binaries are built at `-C opt-level=2`.
 `--emit-rust <path>` writes the generated Rust for inspection.
 
+### Numerical semantics (the v0.2 baseline)
+
+Both engines compute `real` in IEEE-754 binary64 and agree on the following;
+everything else is a documented divergence, listed below.
+
+- **Arithmetic and rounding:** IEEE-754 binary64 operations in the same order
+  in both engines. The interpreters' design-space sampler and the generated
+  Rust sampler are specified to compute values in the same operation order
+  (§4), so enumeration is identical rather than merely close.
+- **Promotion is explicit:** every `int → real` conversion the checker
+  performs becomes a `Cast` node both engines execute. There are no implicit
+  coercions downstream of the checker.
+- **Objectives must be finite.** A non-finite objective refuses the search
+  (§4.2). No ranking or serialization decision is made on NaN or ±Infinity.
+- **Serialization:** native JSON prints f64 with Rust's shortest
+  round-trip `{:?}` formatting, which parses back to the same binary64 value
+  the interpreter computed. `-0.0` serializes as `0.0`, matching
+  `JSON.stringify` in the interpreter report.
+- **Printed form:** `print` of a number is specified as Rust's `Display`
+  for f64 — shortest round-trip digits, always positional (never
+  exponential), with `-0`, `inf`, `-inf` and `NaN`. The interpreter
+  implements exactly that (`formatNumber` in `src/runtime.mjs`), so the two
+  engines agree on every finite value *and* on the non-finite spellings.
+  Printing a record or a void call is refused by the checker: there was no
+  defined textual form for them and the engines disagreed
+  (`[object Object]` vs Rust's `Debug`), so the construct was removed from
+  the subset rather than given a third meaning.
+- **Integer zero is unsigned:** JavaScript integers can be `-0`; `i64`
+  cannot. Integer-typed results canonicalize zero to `+0`, so
+  `-((0 % 7) % 7)` prints `0` in both engines. Real values keep the sign.
+- **Integer modulo by zero** is a runtime error in both engines: a literal
+  divisor `% 0` is a checker error, a computed zero raises
+  `integer modulo by zero` in the interpreter and panics with the same text
+  in a compiled binary (nonzero exit).
+
+**Divergences that remain, by design.** A program whose *result or selection*
+depends on one of these is outside the v0.2 contract; the parity suite does
+not claim otherwise:
+
 ### Known interpreter/native divergences
 
-- Float formatting: `print`/`println` of non-finite f64 differs
-  (`Infinity` vs `inf`); finite values print identically for the cases
-  exercised here. Binary JSON uses Rust `{:?}` (shortest round-trip),
-  which parses to the same f64 values the interpreter computes.
 - `min`/`max` on NaN: JavaScript propagates NaN; Rust `f64::min/max`
   returns the non-NaN operand.
 - `i64` overflow wraps in optimized builds; the interpreter computes in
@@ -302,16 +387,21 @@ interpreter's order — then prints one JSON object per line per
 `eigenstate` search:
 
 ```json
-{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"objective":5.0},"proofs":[{"constraint":"energy_fidelity","satisfied":true},{"constraint":"trajectory_fidelity","satisfied":true}]}]}
+{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"objective":5.0},"constraint_results":[{"constraint":"energy_fidelity","satisfied":true},{"constraint":"trajectory_fidelity","satisfied":true}]}]}
 ```
 
 When the program uses `@derive Memo`, one further line follows the search
 records: `{"memo":{"kepler_solve":{"hits":17,"misses":1}, ...}}` with
 per-function counts sorted by name.
 
-`objective` is always an f64 (`5.0`, the first declared objective);
+`objective` is always a finite f64 (`5.0`, the first declared objective);
 `objectives` carries the full named vector; `profile` is the profile name
-or `null`. `config` field types follow the
+or `null`. `constraint_results` — renamed from `proofs` in H0 — lists each
+declared constraint and whether its predicate returned true for this
+configuration. A `true` there is a *runtime result for this run*: not a
+proof, not an independent measurement, and not a statement about unsampled
+points. A refused search (non-finite objective, §4.2) emits
+`{"space":…,"error":…}` and exits 1 instead. `config` field types follow the
 space declaration (enum fields are strings). These records are the
 evidence a compiled program produces about its own search; comparing
 them with the interpreter's report is exactly what

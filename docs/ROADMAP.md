@@ -296,12 +296,129 @@ the only remaining probe difference is by design (the raw interpreter
 API is lenient where the checker-enforcing CLI/codegen refuse).
 
 
+### 2026-12-29 — H0: audit-driven consolidation (soundness, evidence, ESIR spec)
+
+An external architectural audit of this repository was checked claim by claim
+against the code rather than accepted. Most of its falsifiable findings
+reproduced; three were fixed in code and the rest were recorded as specified
+gaps in a new semantic-IR contract, [`ESIR-v0.1.md`](ESIR-v0.1.md).
+
+**Reproduced defects, now fixed:**
+
+- **The checker was not fail-closed on builtins.** `abs("hello")`,
+  `sqrt(true)`, `floor("x")`, `sin("x")`, `pow("x", 2)` passed
+  `eigenstate check` with no diagnostic, because `checkBuiltinCall` mapped a
+  non-numeric argument to `{base:'any'}` without calling `err()`. Those
+  programs then failed inside rustc (native) or produced NaN (interpreter).
+  Numeric builtins now refuse a *known* non-numeric argument; `any` is still
+  tolerated where the checker genuinely cannot decide (indexing, opaque
+  declaration bodies), and the tolerance is currently unreachable because the
+  grammar has no array type.
+- **`min` was unparseable.** `min` was in the lexer's reserved-word set, so
+  the documented `min(a, b)` builtin could not be called at all while
+  `max(a, b)` worked. Removed from the keyword set; the checker's `min` path
+  had been dead code for `min` for the life of the feature.
+- **A candidate could win on a score the evidence could not represent.**
+  `maximize 1.0/(cfg.k-1)` selected the `+Infinity` point and both engines
+  printed `"objective":null` for the winner. Non-finite objectives (NaN and
+  ±Infinity) now refuse the search in every mode with one message shared
+  byte-for-byte by both engines:
+  `non-finite objective value for objective '<name>' at configuration index <N>; search refused`.
+  A compiled binary emits `{"space":…,"error":…}` and exits 1.
+
+**Evidence terminology (breaking, deliberate):** the `proofs` field became
+`constraint_results` in the interpreter report, the native JSON, and the CLI.
+A predicate that returned true on a sampled configuration is a runtime result;
+`SYNTAX-v0.1.md` already said so, and the field name contradicted it. Entries
+carry `evidenceKind: "runtime_check"`.
+
+**Specification (not implementation):** `docs/ESIR-v0.1.md` defines the
+semantic IR the audit asked for — data model, transformation semantics with
+composition and declared equivalence, a three-valued type lattice with the
+fail-closed rule, evidence classification, search-strategy guarantees
+(`D_sampled` vs `D`), typed cost models, and compiler interfaces — together
+with a status table mapping every entity to what actually exists here.
+Nothing in it is claimed as built, and §13 lists what would make ESIR v0.2.
+
+**Audit findings accepted but not fixed, now stated in the docs:** dimensions
+do not convert units (`km` vs `m` shares dimension `L`; magnitude mismatch is
+undetected); the reference example's `work()` charges one Newton iteration as
+one RK4 acceleration evaluation without declaring that equivalence, so its
+selection is optimal *under an uncalibrated work model*; `trajectory_fidelity`
+is a differential test against the program's own analytic solver, not an
+independent reference; the search is exhaustive grid enumeration whose result
+is optimal over sampled points only; `steps` is a dead dimension for the
+analytic solver; Pareto selection is O(n²·m) over fully materialised
+candidates; there is no dependency graph, no cost-model typing, and no
+lineage.
+
+**Suite:** 83/83 (was 75) after replacing three NaN-ranking tests and the
+1e308 overflow test with refusal tests, and adding checker fail-closed and
+`min`/`max` coverage; Crucible PASS unchanged. The earlier journal entry
+describing "NaN ranks worst / serializes as null" is superseded by this one.
+
+### 2026-12-29 — H0b: bug hunt (differential fuzzing before merge)
+
+A hunt over the merged H0 state, using a differential harness that compiles
+random and curated programs for both engines and compares printed output,
+search evidence, exit codes and error text. Roughly 400 generated programs
+(numeric expressions and design-space searches over int/real/bool/enum
+dimensions, resolutions 1-8) plus ~70 curated edge cases. Every divergence
+below reproduced before being fixed; all are covered by regression tests.
+
+**Fixed — checker accepted, engines disagreed or rustc refused the program:**
+
+- **Bool design-space dimensions were undeclarable.** `b: bool` did not
+  parse (the grammar demanded bounds) and `b: bool in [false, true]` failed
+  the checker ("bounds must be compile-time constants"), while both samplers
+  already enumerate `[false, true]`. Bounds are now optional for `bool` and
+  ignored; the checker skips bound validation for them.
+- **Literals were typed by value, not spelling.** `1.0` and `1e21` were
+  `int`, so `1.0 * 1e21` emitted `1i64 * 1e+21f64` (rustc E0277), `-0.0`
+  became `-(0i64)` and lost its sign, and an integer literal larger than
+  `i64` printed different digits in each engine. Literal base now follows
+  spelling first, then range; adopting an `int` position still requires the
+  value to fit `i64`.
+- **Printing disagreed for any value outside JS `String()`'s habits.**
+  `print 1e21` gave `1e+21` vs `1000000000000000000000`; `1e-7` gave `1e-7`
+  vs `0.0000001`; `-0.0` gave `0` vs `-0`; infinity gave `Infinity` vs
+  `inf`. `print` is now specified as Rust's `Display` for f64 and the
+  interpreter implements it (`formatNumber`), so *all* numbers — including
+  non-finite spellings — print identically.
+- **Printing a record** produced `[object Object]` in the interpreter and
+  Rust's `Debug` form natively; **printing a void call** or binding one
+  (`let x = v()`) passed the checker and failed inside rustc. All three are
+  now checker errors.
+- **`% 0`**: a literal divisor was a rustc hard error, a computed zero was
+  `NaN` in the interpreter and an unlabelled panic natively. A literal `% 0`
+  is a checker error; a computed zero is `integer modulo by zero` at runtime
+  in both engines (the native backend now calls a guarded `eig_mod`).
+- **`main` with parameters** was accepted; the interpreter printed
+  `undefined` and the native build failed with E0061. Refused.
+- **The `eig_` prefix was not reserved.** A user function named `eig_mod`
+  collided with the new runtime helper (rustc E0428). Declarations and
+  dimensions beginning with `eig_` are now refused by name.
+- **Signed zero in integers.** `-((0 % 7) % 7)` printed `-0` in JavaScript
+  and `0` in Rust; integer-typed results canonicalize zero to `+0`. Native
+  JSON also normalizes `-0.0` to `0.0`, matching `JSON.stringify`.
+
+**Suite:** 99/99 (was 83) with new checker, interpreter and native-parity
+tests for each item; Crucible PASS unchanged; fuzz seeds 1-7 clean after the
+fixes.
+
+**Still divergent by design** (documented, unchanged): `min`/`max` with NaN
+operands, `i64` overflow in optimized builds, signed-zero memo keys, and the
+interpreter-only constructs the backend refuses by name.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
 **v0.2 track (2026-12-29):** checker + native compile gate, the
-incremental (memo) gate, and the profiles/Pareto gate all passed the same
-day (see progress journal above). Next: investigate the MLIR/LLVM
-downstream path for the semantic IR Eigenstate owns — behind its own
-evidence gate, not by backend announcement.
+incremental (memo) gate, the profiles/Pareto gate, and the H0 soundness /
+evidence consolidation all landed the same day. Next is ESIR construction
+(`ESIR-v0.1.md` §13 item 1): build `src/esir.mjs` with a total mapping from
+the checked AST and switch the Rust backend to consume ESIR nodes, with
+byte-identical output on the existing suite as the exit condition. MLIR/LLVM
+investigation comes after that, not before — a downstream backend cannot
+compensate for a missing semantic layer.

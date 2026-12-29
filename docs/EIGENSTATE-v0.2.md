@@ -45,7 +45,7 @@ correctness, ergonomics, scalability) and the two reference languages:
 
 | Dimension | Why it matters | Rattle | Blood |
 | --- | --- | --- | --- |
-| Correctness | Bugs are the dominant project cost | Contracts→proofs, verified backends | Model checking, property testing |
+| Correctness | Bugs are the dominant project cost | Contracts→obligations, verified backends | Model checking, property testing |
 | Compile speed | Edit→run latency gates iteration | 10× faster debug builds | Incremental checks (0.2 s / 3.6M LOC) |
 | Binary quality | Runtime cost of the product | Verified O3 backend | Small WASM, native |
 | Testability | Replaceable behavior, no scaffolding | — | `needs`/`provide` services |
@@ -111,7 +111,7 @@ primitive.
    `all`, `one`, `pareto`, `limit N`.
 
 4. **`evidence` — provenance on every result.**
-   Every eigenstate carries how it was derived: constraint proofs satisfied,
+   Every eigenstate carries how it was derived: constraint results satisfied,
    objective value measured, search path taken. First-class; demanded
    (`evidence full`) or minimal. This is the auditability the owner's repos
    depend on.
