@@ -49,8 +49,25 @@ export async function evalExpr(node, env, services, rt) {
     case 'Ident': {
       if (node.name === 'true') return true;
       if (node.name === 'false') return false;
-      if (node.name in env) return env[node.name];
+      if (node.name === 'PI') return Math.PI;
+      if (env && node.name in env) return env[node.name];
+      // Enum variants are literals: `cfg.kind == fast` and
+      // `if solver == analytic` denote the variant's name. Registering them
+      // on the runtime (program.mjs collects them from every space) makes
+      // them usable inside ordinary function bodies, not just constraints.
+      if (rt && rt.enumLiterals && rt.enumLiterals.has(node.name)) return node.name;
       throw new RuntimeError(`Unbound identifier '${node.name}'`);
+    }
+    case 'Cast':
+      // Checker-inserted numeric promotion (int -> real). Also the runtime
+      // home for dimension adoption no-ops: dimensions are compile-time only.
+      return Number(await evalExpr(node.expr, env, services, rt));
+    case 'RecordLit': {
+      const out = {};
+      for (const f of node.fields) {
+        out[f.name] = await evalExpr(f.expr, env, services, rt);
+      }
+      return out;
     }
     case 'Binary': return await evalBinary(node, env, services, rt);
     case 'Unary': {
@@ -290,6 +307,8 @@ export class Runtime {
     this.laws = new Map();         // law declarations
     this.stores = new Map();       // store declarations (chained logs)
     this.capabilities = new Map(); // capability declarations
+    this.records = new Map();      // record type declarations
+    this.enumLiterals = new Set(); // enum variant names usable as literals
     this.admitted = new Map();     // admitted facts / quantities
     this.refused = [];             // refused statements (negative knowledge)
     this.observations = new Map(); // observation id -> pairs
@@ -318,6 +337,9 @@ export class Runtime {
   async admit(node, env, services) {
     const value = await evalExpr(node.expr, env, services, this);
     this.admitted.set(node.name, { value, unit: node.unit, node });
+    // The admitted name is also bound in the current environment, matching
+    // the checker's model (`admit x = e` behaves like a let with evidence).
+    if (env) env[node.name] = value;
     this.recordErasure(1); // admitting a new fact erases the "unknown" state
     return value;
   }

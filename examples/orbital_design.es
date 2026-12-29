@@ -1,0 +1,218 @@
+// Eigenstate example: an orbital design space in the general (.es v0.2)
+// language — the general-language counterpart of the v0.1 orbit-lab
+// fixtures (examples/kepler_period.es). Two independent propagators for the
+// same declared two-body case are written in Eigenstate itself:
+//
+//   * analytic — Kepler's equation solved by Newton iteration, then the
+//     closed-form perifocal position/velocity;
+//   * rk4      — fixed-step classical Runge–Kutta integration of the
+//     two-body equations in the equatorial plane, with `steps` steps.
+//
+// The design space varies the solver and the RK4 step count. Hard
+// constraints are executable evidence, not proofs: specific orbital energy
+// must be conserved to 1e-9 (relative), and the final position must agree
+// with the analytic trajectory to 1e-3 km (one metre). The objective
+// minimizes a declared work model: measured Newton iterations for the
+// analytic solver, and 4 acceleration evaluations per RK4 step. The search
+// returns the least-work admissible configuration; coarse RK4 grids that
+// violate the fidelity bounds are rejected but remain counted in the
+// evidence totals.
+//
+// Dimensions are part of the types: lengths are real<km>, times real<s>,
+// velocities real<km/s>. Adding a length to a time is a compile-time error
+// in this program — the same code in untyped numerical Rust would compile
+// silently. (See examples/orbital_wrong_units.es for a refused variant.)
+//
+// Scope of this example: planar equatorial two-body motion for one fixed
+// case (a = 9800 km, e = 0.30, the v0.1 reference orbit), elapsed time
+// 0.37 of a period. It is not a general ephemeris.
+
+record OrbitState {
+    x: real<km>,
+    y: real<km>,
+    vx: real<km/s>,
+    vy: real<km/s>
+}
+
+record KeplerResult {
+    ecc_anom: real,
+    iterations: int
+}
+
+space orbital {
+    solver: enum { analytic, rk4 }
+    steps: int in [100, 4000]
+}
+
+fn mu_earth() -> real<km^3/s^2> {
+    return 398600.4418
+}
+
+fn case_a() -> real<km> {
+    return 9800.0
+}
+
+fn case_e() -> real {
+    return 0.3
+}
+
+fn period_s(a: real<km>) -> real<s> {
+    let mu = mu_earth()
+    return 2.0 * PI * sqrt(a * a * a / mu)
+}
+
+fn case_time_s() -> real<s> {
+    let t: real<s> = 0.37 * period_s(case_a())
+    return t
+}
+
+fn kepler_solve(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>) -> KeplerResult {
+    let n = sqrt(mu / (a * a * a))
+    let mean_anom = n * t
+    let ecc_anom = mean_anom
+    let iterations: int = 0
+    let done = false
+    while !done {
+        let f = ecc_anom - e * sin(ecc_anom) - mean_anom
+        let fp = 1.0 - e * cos(ecc_anom)
+        let delta = f / fp
+        ecc_anom = ecc_anom - delta
+        iterations = iterations + 1
+        if abs(delta) < 0.00000000000001 {
+            done = true
+        }
+        if iterations > 60 {
+            done = true
+        }
+    }
+    return KeplerResult { ecc_anom: ecc_anom, iterations: iterations }
+}
+
+fn analytic_state(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>) -> OrbitState {
+    let sol = kepler_solve(a, e, mu, t)
+    let ecc_anom = sol.ecc_anom
+    let r: real<km> = a * (1.0 - e * cos(ecc_anom))
+    let root_mua = sqrt(mu * a)
+    let sq = sqrt(1.0 - e * e)
+    let x: real<km> = a * (cos(ecc_anom) - e)
+    let y: real<km> = a * sq * sin(ecc_anom)
+    let vx: real<km/s> = -root_mua * sin(ecc_anom) / r
+    let vy: real<km/s> = root_mua * sq * cos(ecc_anom) / r
+    return OrbitState { x: x, y: y, vx: vx, vy: vy }
+}
+
+fn initial_state(a: real<km>, e: real, mu: real<km^3/s^2>) -> OrbitState {
+    let rp: real<km> = a * (1.0 - e)
+    let vp: real<km/s> = sqrt(mu * (2.0 / rp - 1.0 / a))
+    return OrbitState { x: rp, y: 0.0, vx: 0.0, vy: vp }
+}
+
+fn rk4_state(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>, steps: int) -> OrbitState {
+    let rp: real<km> = a * (1.0 - e)
+    let vp: real<km/s> = sqrt(mu * (2.0 / rp - 1.0 / a))
+    let x: real<km> = rp
+    let y: real<km> = 0.0
+    let vx: real<km/s> = 0.0
+    let vy: real<km/s> = vp
+    let dt: real<s> = t / steps
+    let i: int = 0
+    while i < steps {
+        let r1 = sqrt(x * x + y * y)
+        let c1 = mu / (r1 * r1 * r1)
+        let k1x: real<km/s> = vx
+        let k1y: real<km/s> = vy
+        let k1vx: real<km/s^2> = -c1 * x
+        let k1vy: real<km/s^2> = -c1 * y
+        let x2: real<km> = x + 0.5 * dt * k1x
+        let y2: real<km> = y + 0.5 * dt * k1y
+        let r2 = sqrt(x2 * x2 + y2 * y2)
+        let c2 = mu / (r2 * r2 * r2)
+        let k2x: real<km/s> = vx + 0.5 * dt * k1vx
+        let k2y: real<km/s> = vy + 0.5 * dt * k1vy
+        let k2vx: real<km/s^2> = -c2 * x2
+        let k2vy: real<km/s^2> = -c2 * y2
+        let x3: real<km> = x + 0.5 * dt * k2x
+        let y3: real<km> = y + 0.5 * dt * k2y
+        let r3 = sqrt(x3 * x3 + y3 * y3)
+        let c3 = mu / (r3 * r3 * r3)
+        let k3x: real<km/s> = vx + 0.5 * dt * k2vx
+        let k3y: real<km/s> = vy + 0.5 * dt * k2vy
+        let k3vx: real<km/s^2> = -c3 * x3
+        let k3vy: real<km/s^2> = -c3 * y3
+        let x4: real<km> = x + dt * k3x
+        let y4: real<km> = y + dt * k3y
+        let r4 = sqrt(x4 * x4 + y4 * y4)
+        let c4 = mu / (r4 * r4 * r4)
+        let k4x: real<km/s> = vx + dt * k3vx
+        let k4y: real<km/s> = vy + dt * k3vy
+        let k4vx: real<km/s^2> = -c4 * x4
+        let k4vy: real<km/s^2> = -c4 * y4
+        x = x + dt * (k1x + 2.0 * k2x + 2.0 * k3x + k4x) / 6.0
+        y = y + dt * (k1y + 2.0 * k2y + 2.0 * k3y + k4y) / 6.0
+        vx = vx + dt * (k1vx + 2.0 * k2vx + 2.0 * k3vx + k4vx) / 6.0
+        vy = vy + dt * (k1vy + 2.0 * k2vy + 2.0 * k3vy + k4vy) / 6.0
+        i = i + 1
+    }
+    return OrbitState { x: x, y: y, vx: vx, vy: vy }
+}
+
+fn energy(s: OrbitState) -> real<km^2/s^2> {
+    let mu = mu_earth()
+    let r = sqrt(s.x * s.x + s.y * s.y)
+    return (s.vx * s.vx + s.vy * s.vy) / 2.0 - mu / r
+}
+
+fn final_state(solver: solver, steps: int) -> OrbitState {
+    let a = case_a()
+    let e = case_e()
+    let mu = mu_earth()
+    let t = case_time_s()
+    if solver == analytic {
+        return analytic_state(a, e, mu, t)
+    }
+    return rk4_state(a, e, mu, t, steps)
+}
+
+fn energy_drift_relative(solver: solver, steps: int) -> real {
+    let e0 = energy(initial_state(case_a(), case_e(), mu_earth()))
+    let e1 = energy(final_state(solver, steps))
+    return abs(e1 - e0) / abs(e0)
+}
+
+fn position_agreement_km(solver: solver, steps: int) -> real<km> {
+    let fs = final_state(solver, steps)
+    let exact = analytic_state(case_a(), case_e(), mu_earth(), case_time_s())
+    let dx = fs.x - exact.x
+    let dy = fs.y - exact.y
+    return sqrt(dx * dx + dy * dy)
+}
+
+fn work(solver: solver, steps: int) -> int {
+    if solver == analytic {
+        return kepler_solve(case_a(), case_e(), mu_earth(), case_time_s()).iterations
+    }
+    return steps * 4
+}
+
+constraint energy_fidelity {
+    energy_drift_relative(cfg.solver, cfg.steps) <= 0.000000001
+}
+
+constraint trajectory_fidelity {
+    position_agreement_km(cfg.solver, cfg.steps) <= 0.001
+}
+
+eigenstate {
+    space orbital
+    subject to [energy_fidelity, trajectory_fidelity]
+    minimize work(cfg.solver, cfg.steps)
+    mode one
+    limit 1
+    evidence full
+}
+
+fn main {
+    print "orbital design space: analytic Kepler solver vs fixed-step RK4"
+    print period_s(case_a())
+    print case_time_s()
+}

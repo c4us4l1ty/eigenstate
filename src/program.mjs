@@ -24,6 +24,14 @@ export async function evaluateProgram(ast, options = {}) {
     switch (decl.kind) {
       case 'Space':
         rt.spaces.set(decl.name, decl);
+        for (const dim of decl.dims) {
+          if (dim.type && dim.type.enum) {
+            for (const v of dim.type.enum) rt.enumLiterals.add(v);
+          }
+        }
+        break;
+      case 'Record':
+        rt.records.set(decl.name, decl);
         break;
       case 'Constraint':
         rt.constraints.set(decl.name, decl);
@@ -205,6 +213,10 @@ function registerBuiltins(rt) {
     round: (x) => Math.round(x),
     sqrt: (x) => Math.sqrt(x),
     pow: (x, y) => Math.pow(x, y),
+    sin: (x) => Math.sin(x),
+    cos: (x) => Math.cos(x),
+    exp: (x) => Math.exp(x),
+    log: (x) => Math.log(x),
     len: (x) => x.length,
     push: (arr, v) => { arr.push(v); return arr; },
     print: (x) => { console.log(x); return x; },

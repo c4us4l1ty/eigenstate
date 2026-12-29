@@ -142,6 +142,74 @@ Eigenstate v1 is complete when all of these are true:
 6. **Usability:** documented CLI, installation, tests, editor support, and compatibility policy.
 7. **Safety boundary:** no active self-rewriting; future evolution proceeds through isolated, reviewed, rollback-capable candidates.
 
+## Progress journal
+
+### 2026-12-29 — Phase I checker + Phase III native-compile gate (v0.2 track)
+
+The general language (`src/*.mjs`) gained the first concrete deliverable
+demanded by the research direction: an Eigenstate-native program that
+compiles to an independently executable binary, reproduces the
+interpreter's verified result exactly, and agrees with a hand-written
+optimized Rust counterpart — while demonstrating two capabilities the
+Rust-only workflow lacks.
+
+**Built:**
+
+- `src/check.mjs` — static checker: name/arity/record resolution, numeric
+  promotion (explicit `Cast` nodes shared by both engines), and
+  dimensional types (`real<km>`, `real<km^3/s^2>`, …) enforced across
+  arithmetic, calls, assignments, and returns. Specification:
+  [`SYNTAX-v0.2.md`](SYNTAX-v0.2.md).
+- Minimal `record` types (the state abstraction's seed) in parser,
+  interpreter, checker, and codegen.
+- Real Rust codegen for the design-space core: space structs, samplers
+  that reproduce the interpreter's enumeration bit-for-bit at a given
+  resolution, constraint predicates, objective, mode reduction, limit,
+  and a JSON evidence record per search. Constructs without a lowering
+  (`admit`, `race`, services, stores, indexing, …) are refused by name
+  instead of being silently emitted as comments (the previous behavior).
+- Resolution-aware `int` sampling, shared verbatim by interpreter and
+  backend (previously `int` dimensions enumerated every integer).
+- `src/codegen/native.mjs` — prefers a system `rustc`, falls back to the
+  `@rustbin` packages, resolves `--out` against an explicit cwd, and
+  builds at opt-level 2.
+- `examples/orbital_design.es` — analytic Kepler vs. fixed-step RK4
+  written in Eigenstate itself, dimensionally typed throughout, with
+  energy-drift (≤1e-9) and trajectory-agreement (≤1e-3 km) constraints
+  and a least-work objective. `examples/orbital_rust_counterpart.rs` is
+  the hand-written control; `examples/orbital_wrong_units.es` is the
+  refused dimensional-error variant.
+- `bench/crucible_orbital.mjs` (`npm run crucible`) — interpreter vs.
+  Eigenstate binary vs. Rust counterpart on identical declared physics.
+
+**Measured evidence** (2026-12-29, Linux x86_64 sandbox, Node 22,
+rustc 1.88.0 via `@rustbin`; re-run `npm run crucible` to reproduce):
+
+- Result parity at resolution 16: all three engines select
+  `analytic`/100 steps/work 5, with identical total/admissible counts
+  (34/33; the single rejection is RK4 at 100 steps). The search probe
+  (`mode all`) shows RK4 becomes admissible at 344 sampled steps.
+- Interpreter ≈ 4.0 s vs. compiled binary ≈ 6 ms median process time
+  including startup — interpreter-bound by async evaluation, reported as
+  a local observation, not a language claim. No speedup over the Rust
+  counterpart is claimed; parity of the *selected configuration* is the
+  claim, and it holds.
+
+**Not yet done (next gates, in order):** incremental/dependency-aware
+recomputation (the strongest remaining performance hypothesis: avoid
+re-running propagations across constraint/objective/evidence checks);
+multi-objective Pareto with separate objectives and target profiles;
+MLIR/LLVM lowering investigation (Eigenstate keeps its own semantic IR
+first — the checked, annotated AST is that seed); GPU/WASM targets.
+The v0.1 orbit-lab track is unchanged by this work; its Rust 1.83 CI
+gate remains the authority for that dialect. This sandbox has no Cargo
+toolchain, so `cargo test` was not re-run here.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
+
+**v0.2 track (2026-12-29):** checker + native compile gate passed (see
+progress journal above). Next: incremental recomputation measured on the
+orbital workload, then profiles/multi-objective search — each behind its
+own evidence gate, none by syntax first.

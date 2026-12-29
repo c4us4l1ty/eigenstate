@@ -1,0 +1,117 @@
+// Native-backend parity tests: the compiled binary must reproduce the
+// interpreter's design-space search exactly (same enumeration, counts,
+// chosen configuration, and objective), and agree with the hand-written
+// Rust counterpart on the orbital workload.
+//
+// These tests need a Rust toolchain: a system rustc on PATH, or the
+// @rustbin packages from `npm install` (see src/codegen/native.mjs).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { parse } from '../src/parser.mjs';
+import { evaluateProgram } from '../src/program.mjs';
+import { compileRust } from '../src/codegen/rust.mjs';
+import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+
+const workDir = mkdtempSync(join(tmpdir(), 'es-parity-test-'));
+const toolchain = detectRustc();
+
+function jsonLine(stdout) {
+  const lines = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'));
+  assert.equal(lines.length, 1, `expected exactly one JSON record, got stdout:\n${stdout}`);
+  return JSON.parse(lines[0]);
+}
+
+function compileEs(src, { resolution = 8, name = 'prog' } = {}) {
+  const rust = compileRust(parse(src), { source: name, resolution });
+  return compileNative(rust, { out: join(workDir, name) });
+}
+
+function runBinary(binary) {
+  return execFileSync(binary, { encoding: 'utf8' });
+}
+
+test('native toolchain is discoverable (system rustc or @rustbin)', () => {
+  assert.ok(toolchain, 'no rustc found: install Rust or run `npm install` for @rustbin');
+  assert.match(toolchain.version, /rustc/);
+});
+
+test('native: design_space search matches the interpreter exactly', async () => {
+  if (!toolchain) return;
+  const src = readFileSync(new URL('../examples/design_space.es', import.meta.url), 'utf8');
+  const report = await evaluateProgram(parse(src), { resolution: 8 });
+  assert.deepEqual(report.errors, []);
+  const built = compileEs(src, { resolution: 8, name: 'design_space' });
+  const native = jsonLine(runBinary(built.binary));
+  const interp = report.eigenstates[0];
+  assert.equal(native.total, interp.total);
+  assert.equal(native.admissible, interp.admissible);
+  assert.equal(native.returned, interp.returned);
+  assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
+  assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
+  assert.ok(native.eigenstates[0].proofs.every((p) => p.satisfied));
+});
+
+test('native: orbital search matches the interpreter exactly', async () => {
+  if (!toolchain) return;
+  const src = readFileSync(new URL('../examples/orbital_design.es', import.meta.url), 'utf8');
+  const report = await evaluateProgram(parse(src), { resolution: 8 });
+  assert.deepEqual(report.errors, []);
+  const built = compileEs(src, { resolution: 8, name: 'orbital' });
+  const native = jsonLine(runBinary(built.binary));
+  const interp = report.eigenstates[0];
+  assert.equal(native.total, interp.total);
+  assert.equal(native.admissible, interp.admissible);
+  assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
+  assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
+  assert.ok(native.eigenstates[0].proofs.every((p) => p.satisfied));
+});
+
+test('native: orbital result matches the hand-written Rust counterpart', async () => {
+  if (!toolchain) return;
+  const src = readFileSync(new URL('../examples/orbital_design.es', import.meta.url), 'utf8');
+  const built = compileEs(src, { resolution: 16, name: 'orbital16' });
+  const native = jsonLine(runBinary(built.binary));
+
+  const counterpartSrc = readFileSync(new URL('../examples/orbital_rust_counterpart.rs', import.meta.url), 'utf8');
+  const counterpart = compileNative(counterpartSrc, { out: join(workDir, 'orbital_counterpart') });
+  const rs = JSON.parse(runBinary(counterpart.binary).trim());
+
+  assert.equal(native.total, rs.total);
+  assert.equal(native.admissible, rs.admissible);
+  assert.equal(native.eigenstates[0].config.solver, rs.chosen.solver);
+  assert.equal(native.eigenstates[0].config.steps, rs.chosen.steps);
+  assert.equal(native.eigenstates[0].objective, rs.chosen.work);
+});
+
+test('native: relative --out resolves against the given cwd', () => {
+  if (!toolchain) return;
+  const rust = compileRust(parse(`fn main { print 42 }`), {});
+  const dir = mkdtempSync(join(tmpdir(), 'es-rel-out-'));
+  const built = compileNative(rust, { out: 'rel_bin', cwd: dir });
+  assert.ok(built.binary.startsWith(dir), `${built.binary} should be under ${dir}`);
+  assert.ok(existsSync(built.binary));
+  assert.equal(runBinary(built.binary).trim(), '42');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('codegen: constructs without a native lowering are refused by name', () => {
+  const src = `
+    fn main {
+        let x = 1
+        admit y = 2
+    }
+  `;
+  assert.throws(() => compileRust(parse(src), {}), /does not yet lower: admit/);
+});
+
+test('codegen: dimensionally wrong programs never reach rustc', () => {
+  const src = `
+    fn f(d: real<km>, t: real<s>) -> real { return d + t }
+    fn main { print f(1.0, 2.0) }
+  `;
+  assert.throws(() => compileRust(parse(src), {}), /check failed.*dimension mismatch/s);
+});

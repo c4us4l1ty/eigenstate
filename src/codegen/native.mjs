@@ -1,90 +1,127 @@
 // Eigenstate — Native compiler driver
-// Compiles generated Rust source to a standalone binary using @rustbin/rustc
-// (the npm-distributed Rust toolchain). This is the "Rust as bootstrap, CI
-// as compiler" path: Rust compiles Eigenstate's native backend.
+// Compiles generated Rust source to a standalone binary.
+//
+// Toolchain resolution, in order:
+//   1. a system `rustc` on PATH (the normal case on a Rust machine);
+//   2. the `@rustbin` npm-distributed compiler in node_modules (the
+//      bootstrap path used in CI and in this repository's tests).
+//
+// Output paths: `--out` may be absolute or relative to `cwd` (the repo
+// root by default). Generated sources are written to a fresh temporary
+// directory under `.build/` and their paths are returned for inspection.
 
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, resolve, basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 
-// Locate the @rustbin rustc binary, its sysroot, and the rust-std lib path.
-function locateRustc() {
+function tryRun(cmd, args) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8' });
+  if (r.status === 0) return r.stdout || '';
+  return null;
+}
+
+function hostTripleOf(rustc) {
+  const v = tryRun(rustc, ['-vV']);
+  if (v) {
+    const m = v.match(/^host:\s*(\S+)/m);
+    if (m) return m[1];
+  }
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  if (process.platform === 'darwin') return `${arch}-apple-darwin`;
+  if (process.platform === 'win32') return `${arch}-pc-windows-msvc`;
+  return `${arch}-unknown-linux-gnu`;
+}
+
+function locateRustbin() {
   const base = join(REPO_ROOT, 'node_modules', '@rustbin');
   if (!existsSync(base)) return null;
-
   let rustcBin = null;
   let sysroot = null;
-  let stdRoot = null;
-
+  let stdPkgRoot = null;
   for (const entry of readdirSync(base)) {
     if (entry.startsWith('rustc-')) {
       rustcBin = join(base, entry, 'rustc', 'bin', 'rustc');
       sysroot = join(base, entry, 'rustc');
     }
-    if (entry.startsWith('rust-std-')) {
-      stdRoot = findRustStdLib(join(base, entry));
-    }
+    if (entry.startsWith('rust-std-')) stdPkgRoot = join(base, entry);
   }
-
   if (!rustcBin || !existsSync(rustcBin)) return null;
-  return { rustc: rustcBin, sysroot, stdRoot };
+  const triple = hostTripleOf(rustcBin);
+  let stdRoot = null;
+  if (stdPkgRoot) {
+    const candidates = [
+      join(stdPkgRoot, `rust-std-${triple}`, 'lib', 'rustlib', triple, 'lib'),
+      join(stdPkgRoot, 'lib', 'rustlib', triple, 'lib'),
+    ];
+    // One more level of nesting is possible depending on package layout.
+    for (const sub of readdirSync(stdPkgRoot)) {
+      candidates.push(join(stdPkgRoot, sub, 'lib', 'rustlib', triple, 'lib'));
+    }
+    stdRoot = candidates.find((c) => existsSync(c)) || null;
+  }
+  return { rustc: rustcBin, sysroot, stdRoot, via: '@rustbin' };
 }
 
-function findRustStdLib(root) {
-  if (!existsSync(root)) return null;
-  // rust-std-<ver>/rust-std-<target>/lib/rustlib/<target>/lib
-  const subdirs = readdirSync(root).filter((d) =>
-    d.startsWith('rust-std-') || (existsSync(join(root, d)) && !d.startsWith('.'))
-  );
-  for (const sub of subdirs) {
-    const libDir = join(root, sub, 'lib', 'rustlib', 'x86_64-unknown-linux-gnu', 'lib');
-    if (existsSync(libDir)) return libDir;
+export function detectRustc() {
+  const version = tryRun('rustc', ['--version']);
+  if (version) {
+    return { rustc: 'rustc', sysroot: null, stdRoot: null, via: 'PATH', version: version.trim() };
   }
-  const flat = join(root, 'lib', 'rustlib', 'x86_64-unknown-linux-gnu', 'lib');
-  if (existsSync(flat)) return flat;
+  const rb = locateRustbin();
+  if (rb) {
+    const v = tryRun(rb.rustc, ['--version']);
+    return { ...rb, version: v ? v.trim() : 'unknown' };
+  }
   return null;
 }
 
+function sanitizeStem(name) {
+  return basename(name).replace(/[^A-Za-z0-9_.-]/g, '_').replace(/\.rs$/, '') || 'eigenstate-bin';
+}
+
 export function compileNative(rustSrc, options = {}) {
+  const cwd = options.cwd ? resolve(options.cwd) : REPO_ROOT;
   const out = options.out || 'eigenstate-bin';
-  const info = locateRustc();
+  const outPath = isAbsolute(out) ? out : resolve(cwd, out);
+  const optLevel = options.optLevel ?? 2;
+
+  const info = detectRustc();
   if (!info) {
     throw new Error(
-      'No Rust toolchain found. Install it with:\n' +
-      '  npm install @rustbin/rustc-1.88.0-x86_64-unknown-linux-gnu ' +
-      '@rustbin/rust-std-1.88.0-x86_64-unknown-linux-gnu'
-    );
+      'No Rust toolchain found. Install Rust (https://rustup.rs), or run:\n' +
+      '  npm install @rustbin/rustc-1.88.0-x86_64-unknown-linux-gnu @rustbin/rust-std-1.88.0-x86_64-unknown-linux-gnu');
   }
 
-  const tmpDir = join(REPO_ROOT, '.build');
-  if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
-  const srcPath = join(tmpDir, `${out}.rs`);
+  const buildRoot = join(cwd, '.build');
+  mkdirSync(buildRoot, { recursive: true });
+  const tmpDir = mkdtempSync(join(buildRoot, 'es-build-'));
+  const srcPath = join(tmpDir, `${sanitizeStem(out)}.rs`);
   writeFileSync(srcPath, rustSrc);
 
-  const args = [`--sysroot`, info.sysroot];
-  if (info.stdRoot) args.push(`-L`, info.stdRoot);
-  args.push(srcPath, `-o`, out);
+  const args = [];
+  if (info.sysroot) args.push('--sysroot', info.sysroot);
+  if (info.stdRoot) args.push('-L', info.stdRoot);
+  args.push(`-Copt-level=${optLevel}`, '-Cdebuginfo=0', srcPath, '-o', outPath);
 
-  execFileSync(info.rustc, args, {
-    cwd: REPO_ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  const bytes = existsSync(out) ? statSync(out).size : 0;
-
-  let rustcVersion = 'unknown';
   try {
-    rustcVersion = execFileSync(info.rustc, ['--version'], { encoding: 'utf8' }).trim();
-  } catch { /* ignore */ }
+    execFileSync(info.rustc, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    const stderr = e.stderr ? e.stderr.toString() : '';
+    const stdout = e.stdout ? e.stdout.toString() : '';
+    throw new Error(`rustc failed (${info.rustc}):\n${stderr || stdout || e.message}`);
+  }
 
+  const bytes = existsSync(outPath) ? statSync(outPath).size : 0;
   return {
-    binary: resolve(REPO_ROOT, out),
+    binary: outPath,
     bytes,
-    rustcVersion,
+    rustcVersion: info.version || 'unknown',
+    toolchainVia: info.via,
     source: srcPath,
+    sourceDir: tmpDir,
   };
 }

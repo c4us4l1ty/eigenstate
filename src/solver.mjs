@@ -32,10 +32,23 @@ function sampleDim(dim, resolution) {
   switch (dim.type) {
     case 'bool': return [false, true];
     case 'int': {
+      // Resolution-aware sampling, shared verbatim with the Rust codegen
+      // (src/codegen/rust.mjs): a range with at most `resolution` integers
+      // is enumerated exactly; a larger range is sampled at `resolution`
+      // intervals (endpoints included, deduplicated), rounding half up via
+      // floor(x + 0.5) so every backend derives identical values.
       const lo = Math.ceil(evalBound(dim.bounds.lo));
       const hi = Math.floor(evalBound(dim.bounds.hi));
       const out = [];
-      for (let i = lo; i <= hi; i++) out.push(i);
+      if (hi - lo + 1 <= Math.max(1, Math.floor(resolution))) {
+        for (let i = lo; i <= hi; i++) out.push(i);
+      } else {
+        const steps = Math.max(1, Math.floor(resolution));
+        for (let i = 0; i <= steps; i++) {
+          const v = Math.floor(lo + ((hi - lo) * i) / steps + 0.5);
+          if (out.length === 0 || out[out.length - 1] !== v) out.push(v);
+        }
+      }
       return out;
     }
     case 'real': {
@@ -52,6 +65,7 @@ function sampleDim(dim, resolution) {
 
 function evalBound(node) {
   if (node.kind === 'Number') return node.value;
+  if (node.kind === 'Unary' && node.op === '-') return -evalBound(node.operand);
   if (node.kind === 'Binary') {
     const l = evalBound(node.left);
     const r = evalBound(node.right);
@@ -60,10 +74,37 @@ function evalBound(node) {
       case '-': return l - r;
       case '*': return l * r;
       case '/': return l / r;
+      case '%': return l % r;
       default: return 0;
     }
   }
   return 0;
+}
+
+// Constant-fold a bounds/limit expression. Exported for the checker, which
+// requires space bounds and search limits to be compile-time constants so
+// the interpreter and the native backend sample identical grids.
+export function foldConstant(node) {
+  if (!node) return null;
+  if (node.kind === 'Number') return node.value;
+  if (node.kind === 'Unary' && node.op === '-') {
+    const v = foldConstant(node.operand);
+    return v === null ? null : -v;
+  }
+  if (node.kind === 'Binary') {
+    const l = foldConstant(node.left);
+    const r = foldConstant(node.right);
+    if (l === null || r === null) return null;
+    switch (node.op) {
+      case '+': return l + r;
+      case '-': return l - r;
+      case '*': return l * r;
+      case '/': return r === 0 ? null : l / r;
+      case '%': return r === 0 ? null : l % r;
+      default: return null;
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
