@@ -389,6 +389,73 @@ test('services: two services may reuse a method name', () => {
   assert.deepEqual(checkProgram(ast).errors, []);
 });
 
+// ---- capabilities: gating is a static check, not a comment ----
+test('capabilities: a gated service is callable where the capability is declared', () => {
+  const ast = parse(`
+    capability net { connect(url) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    fn main { print db.get(3) }
+  `);
+  assert.deepEqual(checkProgram(ast).errors, []);
+});
+
+test('capabilities: a service requiring an undeclared capability is refused', () => {
+  const ast = parse(`
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    fn main { print db.get(3) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /service 'db' requires capability 'net', which no 'capability net' declaration provides/.test(e)),
+    errors.join(' | '));
+});
+
+test('capabilities: a narrowed body cannot reach a capability it does not hold', () => {
+  const ast = parse(`
+    capability net { connect(url) }
+    capability disk { read(path) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    fn narrowed(k: int) requires [disk] -> int { return db.get(k) }
+    fn main { print narrowed(2) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /service 'db' method 'get' requires capability 'net', which function 'narrowed' does not hold/.test(e)),
+    errors.join(' | '));
+});
+
+test('capabilities: authority cannot be handed up to a gated callee', () => {
+  // The subtle case: `main requires []` holds nothing, and `gated` declares it
+  // needs `net`. Without a precondition on the callee, entering `gated` would
+  // *create* authority the caller never had.
+  const ast = parse(`
+    capability net { connect(url) }
+    fn gated(k: int) requires [net] -> int { return k }
+    fn main requires [] { print gated(1) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /function 'gated' requires capability 'net', which function 'main' does not hold/.test(e)),
+    errors.join(' | '));
+});
+
+test('capabilities: a function cannot require what the program does not declare', () => {
+  const ast = parse(`
+    fn f(k: int) requires [net] -> int { return k }
+    fn main { print f(1) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /function 'f' requires capability 'net'.*no 'capability net' declaration/.test(e)),
+    errors.join(' | '));
+});
+
+test('capabilities: a repeated name in one requires list is refused', () => {
+  const ast = parse(`
+    capability net { connect(url) }
+    service db requires [net, net] { get(k: int) -> int { return k } }
+    fn main { print db.get(1) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /service 'db': capability 'net' is listed twice/.test(e)), errors.join(' | '));
+});
+
 test('scope: refused at check time rather than failing at runtime', () => {
   const ast = parse(`
     capability net { io }

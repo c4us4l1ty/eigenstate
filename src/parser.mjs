@@ -318,13 +318,48 @@ class Parser {
   parseService() {
     this.expectKw('service');
     const name = this.expect(TT.IDENT).value;
+    // `service db requires [net] { ... }`: capabilities a caller must hold
+    // before any method of this service is callable.
+    const capabilities = this.parseRequires();
     this.expectPunct('{');
     const methods = [];
     while (!this.at(TT.PUNCT, '}')) {
       methods.push(this.parseServiceMethod());
     }
     this.expectPunct('}');
-    return { kind: 'Service', name, methods };
+    return { kind: 'Service', name, capabilities, methods };
+  }
+
+  // ---- capability requirements -------------------------------------------------
+  /**
+   * `requires net` or `requires [net, disk]`, optionally present.
+   *
+   * Used by `service` (what a caller must hold) and by `fn`/`task` (what the
+   * body holds: an explicit list *narrows* the program's authority rather than
+   * adding to it).
+   */
+  parseRequires() {
+    // `requires` is a keyword in the lexer (contracts use it), so it arrives as
+    // KEYWORD, not IDENT. Absent returns null, which is *not* the same as an
+    // empty list: `fn f` inherits the program's authority, while
+    // `fn f requires []` explicitly holds none.
+    const t = this.cur();
+    if (!((t.type === TT.IDENT || t.type === TT.KEYWORD) && t.value === 'requires')) return null;
+    this.eat();
+    const names = [];
+    if (this.at(TT.PUNCT, '[')) {
+      this.eat();
+      while (!this.at(TT.PUNCT, ']')) {
+        names.push(this.expect(TT.IDENT).value);
+        // `optPunct` returns nothing, so the separator must be tested directly.
+        if (!this.at(TT.PUNCT, ',')) break;
+        this.eat();
+      }
+      this.expectPunct(']');
+    } else {
+      names.push(this.expect(TT.IDENT).value);
+    }
+    return names;
   }
 
   parseServiceMethod() {
@@ -546,15 +581,23 @@ class Parser {
       params = this.parseParams();
       this.expectPunct(')');
     }
+    // `requires [a, b]` is accepted on either side of the return arrow, because
+    // both read naturally: `fn f(x: int) requires [net] -> int` and
+    // `fn f(x: int) -> int requires [net]`.
+    const before = this.parseRequires();
     let ret = null;
     if (this.at(TT.PUNCT, '->')) {
       this.eat();
       ret = this.parseTypeRef();
     }
+    const after = this.parseRequires();
+    const capabilities = before === null && after === null
+      ? null
+      : [...(before || []), ...(after || [])];
     this.expectPunct('{');
     const body = this.parseBlock();
     this.expectPunct('}');
-    return { kind: isTask ? 'Task' : 'Fn', name, params, ret, body };
+    return { kind: isTask ? 'Task' : 'Fn', name, params, ret, capabilities, body };
   }
 
   parseParams() {

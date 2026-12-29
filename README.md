@@ -19,7 +19,7 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (138 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (148 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
@@ -38,6 +38,15 @@ sample of k, with `total`, `considered` and `admissible` reported separately so
 A sampled search does not build the space it samples: positions are decoded, so
 eight real dimensions at resolution 16 (17^8 ≈ 7.0e9 configurations) can be
 sampled in milliseconds by both engines.
+
+Authority is checked rather than annotated: a top-level `capability net { ... }`
+is the program's authority, `service db requires [net]` gates every method call
+on the caller holding it, and `fn audited(k: int) requires [net] -> int { ... }`
+is both what a body holds and what a caller must already have — so authority
+cannot be manufactured by a call (`requires []` holds nothing). A gated call from a body
+without the capability is refused with the fix in the message, and ESIR records
+the service's `capability_gating` obligation as discharged by the checker — or,
+for an ungated service, says plainly that it is not.
 
 `eigenstate check` prints a **status** for every declaration, and `eigenstate
 esir` prints the semantic graph: transforms with their effects and

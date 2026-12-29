@@ -117,7 +117,7 @@ test('codegen snapshot: which programs lower is pinned, not inferred', () => {
   }
 
   // The flagship must always be covered: it is the program the Crucible runs.
-  for (const required of ['orbital_design', 'design_space', 'pareto_thermal', 'cost_and_strategy']) {
+  for (const required of ['orbital_design', 'design_space', 'pareto_thermal', 'cost_and_strategy', 'capability_gate']) {
     assert.ok(lowered.includes(required), `${required} must lower and be snapshotted`);
   }
 

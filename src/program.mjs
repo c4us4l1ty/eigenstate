@@ -63,6 +63,7 @@ export async function evaluateProgram(ast, options = {}) {
         break;
       case 'Capability':
         rt.capabilities.set(decl.name, makeCapability(decl));
+        rt.rootCapabilities.add(decl.name);
         break;
       case 'Budget':
         rt.budgets.set(decl.name, decl.limit);
@@ -76,6 +77,8 @@ export async function evaluateProgram(ast, options = {}) {
         fn.params = decl.params;
         fn.body = decl.body;
         fn.kind = decl.kind;
+        // `fn f requires [net]` narrows what the body may reach (runtime.mjs).
+        fn.__capabilities = decl.capabilities || null;
         rt.fns.set(decl.name, fn);
         break;
       }
@@ -244,6 +247,12 @@ function makeDefaultService(rt, decl) {
     // Marks a plain JS method (not an Fn wrapper) so call resolution applies it
     // directly instead of treating it as an Eigenstate function.
     impl[m.name].__serviceMethod = true;
+    // Capabilities a caller must hold (ESIR-v0.2 §1.10). Attached to the method
+    // so the runtime can refuse a gated call from a body that does not hold it;
+    // `eigenstate run` checks first, but `evaluateProgram` is a public entry
+    // point, and a skip-the-checker run must not get a different answer.
+    impl[m.name].__serviceRequires = decl.capabilities || [];
+    impl[m.name].__serviceName = decl.name;
   }
   return impl;
 }

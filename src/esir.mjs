@@ -323,6 +323,9 @@ export function buildEsir(ast, options = {}) {
 
   const serviceNodes = ast.decls.filter((d) => d.kind === 'Service').map((d) => ({
     name: d.name,
+    // Capabilities a caller must hold before any method of this service is
+    // callable (ESIR-v0.2 §1.10). Empty means ungated, and the evidence says so.
+    capabilities: [...(d.capabilities || [])],
     methods: (d.methods || []).map((m) => {
       // The checker annotates a method with `_sig` (service methods are not
       // ordinary functions and never get `_type` on their parameters).
@@ -344,7 +347,18 @@ export function buildEsir(ast, options = {}) {
   // cannot appear in a program that reaches this point.
   const inert = ast.decls
     .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Quantity', 'Store'].includes(d.kind))
-    .map((d) => ({ kind: d.kind.toLowerCase(), name: d.name || null, status: STATUS.REGISTERED }));
+    .map((d) => ({
+      kind: d.kind.toLowerCase(),
+      name: d.name || null,
+      status: STATUS.REGISTERED,
+      // A capability's *name* is now load-bearing: it is the authority that a
+      // gated service requires and that `fn requires [..]` narrows. Its
+      // `grants` list is still recorded and never enforced, so the declaration
+      // stays registered rather than statically_checked.
+      note: d.kind === 'Capability'
+        ? 'the capability name gates service calls; its grants are recorded, not enforced'
+        : undefined,
+    }));
 
   const spaceNodes = spaces.map((d) => ({
     name: d.name,
@@ -477,8 +491,17 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
   for (const svc of services) {
     add('effects', svc.name, STATUS.RUNTIME_CHECKED, 'interpreter',
       `service method calls execute in the interpreter; the native backend refuses 'service' by name`);
-    add('capability_gating', svc.name, STATUS.REGISTERED, 'none',
-      'service calls are ungated: capability and scope enforcement are not implemented');
+    if (svc.capabilities.length > 0) {
+      // The obligation is discharged by the checker, not by hope: every call
+      // site is refused unless the enclosing body holds the capability, and
+      // the interpreter repeats the refusal if the checker was skipped.
+      add('capability_gating', svc.name, checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+        'checker',
+        `callers must hold [${svc.capabilities.join(', ')}]; every call site is checked and the runtime refuses a bypass`);
+    } else {
+      add('capability_gating', svc.name, STATUS.REGISTERED, 'none',
+        'declares no required capabilities: calls are ungated, and this record says so');
+    }
   }
   for (const d of inert) {
     add('declared_semantics', `${d.kind}:${d.name ?? '?'}`, STATUS.REGISTERED, 'none',

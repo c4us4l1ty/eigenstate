@@ -190,6 +190,31 @@ async function evalBinary(node, env, services, rt) {
   }
 }
 
+/**
+ * Refuse a gated service call (ESIR-v0.2 §1.10).
+ *
+ * `capability` declarations are the program's root authority; a function's
+ * `requires [..]` list narrows it. The checker refuses a gated call from a body
+ * that does not hold the capability, and this is the same refusal at runtime,
+ * so a caller that skips `checkProgram` cannot reach a service the checker
+ * would have refused.
+ */
+function checkCapabilityGate(fn, rt) {
+  const required = fn && (fn.__serviceRequires
+    || (Array.isArray(fn.__capabilities) ? fn.__capabilities : null));
+  if (!required || required.length === 0) return;
+  const held = rt ? rt.heldCapabilities() : null;
+  for (const name of required) {
+    if (!held || !held.has(name)) {
+      const what = fn.__serviceRequires ? `service '${fn.__serviceName}'` : `function '${fn.__esName}'`;
+      throw new RuntimeError(
+        `${what} requires capability '${name}', which is not held here; `
+        + `declare 'capability ${name}' and do not narrow the enclosing 'requires' list`,
+      );
+    }
+  }
+}
+
 async function evalCall(node, env, services, rt) {
   let fn;
   if (node.callee.kind === 'Ident') {
@@ -200,6 +225,7 @@ async function evalCall(node, env, services, rt) {
     const local = env && env[node.callee.name];
     if (typeof local === 'function' && local.__serviceMethod) {
       const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+      checkCapabilityGate(local, rt);
       return await local.apply(null, args);
     }
     fn = rt.lookupFn(node.callee.name);
@@ -211,11 +237,13 @@ async function evalCall(node, env, services, rt) {
       throw new RuntimeError(`'${node.callee.field}' is not callable`);
     }
     const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+    checkCapabilityGate(fn, rt);
     return fn.apply(obj, args);
   } else {
     throw new RuntimeError('Invalid call target');
   }
   const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+  checkCapabilityGate(fn, rt);
   return await rt.callFn(fn, args, env, services);
 }
 
@@ -378,6 +406,10 @@ export async function callFn(fn, args, callerEnv, services, rt) {
 async function executeEigenstateFn(fn, args, services, rt) {
   const env = {};
   fn.params.forEach((p, i) => { env[p.name] = args[i]; });
+  // A declared `requires [..]` list narrows the authority the body holds; a
+  // body without one inherits the root set (runtime.mjs heldCapabilities).
+  const narrow = fn.__capabilities && rt;
+  if (narrow) rt.heldStack.push(new Set(fn.__capabilities));
   try {
     for (const s of fn.body) {
       await evalStmt(s, env, services, rt);
@@ -386,6 +418,8 @@ async function executeEigenstateFn(fn, args, services, rt) {
   } catch (e) {
     if (e instanceof ReturnSignal) return e.value;
     throw e;
+  } finally {
+    if (narrow) rt.heldStack.pop();
   }
 }
 
@@ -436,6 +470,8 @@ export class Runtime {
     this.records = new Map();      // record type declarations
     this.profiles = new Map();     // profile name -> { name, values }
     this.enumLiterals = new Set(); // enum variant names usable as literals
+    this.rootCapabilities = new Set(); // capability declarations: the program's authority
+    this.heldStack = [];           // `fn f requires [..]` narrows while its body runs
     this.memoCache = new Map();    // @derive Memo: key -> Promise<value> (in-flight dedup)
     this.memoStats = new Map();    // @derive Memo: fn name -> { hits, misses }
     this.fnCalls = new Map();      // eigenstate fn name -> invocation count (evidence)
@@ -448,6 +484,11 @@ export class Runtime {
   }
 
   lookupFn(name) { return this.fns.get(name); }
+
+  /** Capabilities held right now: the innermost narrowing, else the root set. */
+  heldCapabilities() {
+    return this.heldStack.length > 0 ? this.heldStack[this.heldStack.length - 1] : this.rootCapabilities;
+  }
 
   callFn(fn, args, env, services) {
     return callFn(fn, args, env, services, this);
