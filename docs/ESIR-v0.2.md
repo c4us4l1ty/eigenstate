@@ -426,7 +426,7 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
 
-### 1.20 Contracts: two clauses, two obligations, one open proof
+### 1.20 Contracts: two clauses, two obligations, and a proof when one exists
 
 `contract C for f { requires <bool>, ensures <bool> }` was the fourth
 register-only declaration in I1, and its clauses were checked in an *opaque*
@@ -438,9 +438,12 @@ mode where a free identifier was tolerated — so `requires a` was accepted.
   `module.contracts[]` lists `{name, function, requires, ensures, status}`.
 - **Two obligations, one proof.** `precondition` guards the body at every call;
   `postcondition` describes every returned value; both are `runtime_checked`
-  with `both_engines` as the discharger. `proof` is `registered` with
-  discharger `none`: the clauses are checked on the arguments and results that
-  occur, and nothing proves them for all inputs.
+  with `both_engines` as the discharger. `proof` is what the static analysis
+  makes of it (§1.22): `statically_checked` with `interval_arithmetic` as the
+  discharger when the analysis settles the postcondition for every input in its
+  domain, `registered` with `none` when it does not — and then the note carries
+  the analysis's own reason. Either way the clause itself stays
+  `runtime_checked`: a proof informs a reader, it never removes a check.
 - **`status['contract:<name>']` is `runtime_checked`**, and `contract` leaves
   `module.inert`.
 - **Refused rather than recorded** (`ES0405`): no target function, an unknown
@@ -464,6 +467,82 @@ as passed and the value returned, so the interpreter now snapshots the arguments
 evaluates `ensures` against `{...args, result}`. Both engines give the same
 answer, and `tests/hunt.test.mjs` pins it.
 
+### 1.22 A prover for the fragment that can carry a proof
+
+Every contract and every law used to carry the same `proof` record: status
+`registered`, discharger `none`, note "nothing proves them for all inputs". That
+was true, and it is the gap §8 of `docs/ARCHITECTURE-v1.md` calls I3. What is
+now built is the fragment of a prover that can be trusted rather than the whole
+of one: `src/discharge.mjs`.
+
+**The enclosure is of the program, not of an idealisation.** Interval arithmetic
+that encloses an expression over the *reals* says nothing about the floats the
+binary evaluates, so a verdict taken from it would be a claim about a language
+nobody runs. Every operation here is round-to-nearest interval arithmetic and
+widens by one representable float **only when the operation actually rounds** —
+`twoSum` for addition, Dekker's `twoProd` for multiplication, and division by a
+power of two is exact while any other divisor keeps the ulp. Widening is sound
+because round-to-nearest is monotone and a float is its own rounding: if the
+exact result lies in `[s_lo, s_hi]` with float ends, the rounded result does too.
+The payoff is the boundary clause, which is how contracts are usually written:
+`ensures result <= 2.0` on `return x + 1.0` over `x ∈ [0, 1]` is decided exactly,
+because `1 + 1` is exactly `2`. A blanket ulp of slack would report `open`, and
+blanket slack is what an implementation gets if it does not test for exactness.
+
+**The second rule exists for one-sided domains.** `requires x >= 0.0` bounds `x`
+below and not above, so no magnitude is bounded and no absolute rounding error
+is a number; interval arithmetic cannot decide `result >= x` for
+`return x + 0.5`, even though the difference is `0.5` everywhere. The
+monotone-rounding rule decides it: round-to-nearest is monotone, `x + 0.5 ≥ x`
+exactly, so `fl(x + 0.5) ≥ fl(x) = x`. The rule concludes only *true* — it does
+not refute the converse, because at large magnitudes `fl(x + 0.5)` *is* `x`.
+
+**Three outcomes, and the third is the feature.**
+
+| verdict | meaning |
+|---|---|
+| `proved` | true for every input in the analysed domain, in the arithmetic the binary executes |
+| `refuted` | false for every input in the analysed domain — a clause that can never hold |
+| `open` | not settled, with the reason: a branch, a loop, a call, an array, an unbounded parameter, a truncating cast, or an enclosure that straddles the comparison |
+
+`open` is not a failure. It is the analysis declining to make a claim it cannot
+support, and every clause left `open` keeps exactly the runtime check it had.
+`refuted` is the outcome a proof attempt is best at producing — a postcondition
+no input can satisfy, or an invariant that makes a search admit nothing — and it
+is reported as the `ES0406` warning rather than left for a run to discover.
+
+**What the record carries.** `module.contracts[].proof` and
+`module.laws[].proof` hold `{kind, subject, status, method, domain, margin,
+rule, because, reason}`: the clause as the author wrote it, the domain the claim
+is quantified over, the rule that decided it (`interval_enclosure` or
+`monotone_rounding`), the margin, and — when `because` is present — the argument
+in one sentence, so a reader can disagree with it. `module.proofs` counts them;
+`check --json` carries `proofs.summary` and every record.
+
+**The honest non-claims, which are the point.**
+
+- `formally_proven` stays in the status lattice and stays **unused**. The
+  argument is a trusted small kernel, not a machine-checked derivation;
+  calling it formally proven would be exactly the overclaim this project refuses
+  everywhere else. The obligation is `statically_checked`.
+- The fragment is arithmetic: `+ - *`, division by a nonzero constant, `abs`,
+  `min`, `max`, literals, parameters, and `cfg` fields bounded by their space.
+  A branch, a loop, a call to a user function, an array, a record, a truncating
+  cast or any other builtin is refused **by name**, not approximated.
+- A proof covers the postcondition under the precondition, which is what a
+  contract means. An unsatisfiable precondition makes the implication vacuous,
+  so it is refused rather than proved from.
+- Nothing here reasons about more than one call, so `@derive Memo` purity and
+  the `store` log are untouched by it.
+
+Two defects fell out of building it. `provePostcondition` called `describeExpr`
+on a null `ensures` before checking for it, which crashed `check` on a
+`requires`-only contract (`tests/contracts.test.mjs` caught it in seconds).
+And the first version of the analysis tracked a symbolic rounding error instead
+of exactness, which made `ensures result <= 2.0` on `x + 1.0` `open` by one ulp —
+a prover that cannot decide the boundary case a contract is written against is
+not worth the name, so the kernel was rebuilt around error-free transformations.
+
 ### 1.21 A search inside a function body: refused, not skipped
 
 `fn go() { eigenstate { ... } }` parsed, checked — and then did nothing. The
@@ -484,7 +563,7 @@ enclosing function, and the status key is `search:<space>:<mode>@<fn>`), because
 `check --json` has to be useful *while* reporting the refusal, and
 `support.native.refused` lists it by name.
 
-### 1.19 Laws: a named predicate, and the obligation nobody discharges
+### 1.19 Laws: a named predicate, and a proof over the declared box
 
 `law` was the third register-only declaration in I1. Its enforceable form is one
 predicate both engines can evaluate:
@@ -501,10 +580,12 @@ law L { invariant { <boolean over cfg> } }
 - **Two obligations, deliberately unequal.** `law_invariant` is
   `runtime_checked` with `both_engines` as the discharger: the predicate is
   evaluated for every configuration each naming search visits, in the
-  interpreter and in the binary. `proof` is `registered` with discharger
-  `none`: nothing proves the invariant, so a true result covers the visited
-  configurations and no others. The proof obligation is *recorded*, which is the
-  difference between "not proved" and "not mentioned".
+  interpreter and in the binary. `proof` is the second claim, and it is a claim
+  about *every* configuration in the declared box rather than the visited ones
+  (§1.22): `statically_checked` when interval arithmetic settles the predicate
+  over the box, `registered` with a stated reason when it does not. `cfg.x >= 0`
+  over `x ∈ [0, 1]` is proved; `cfg.x >= 0.5` over the same box is not, and the
+  record says which enclosure stopped it.
 - **The evidence names its origin.** `constraint_results[]` entries carry
   `origin`, so a run record cannot be read as a `constraint` declaration when it
   was a law.
@@ -881,12 +962,15 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
 | 6. Differential testing | **Done** across thirteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, listed so it is not forgotten: proof discharging (obligations
-are recorded, never consumed by a checker), capability grants, attenuation or
-revocation (§1.11), candidate lineage/promotion (§1.15 builds *declaration*
-lineage only), and branch and bound outside the interpreter — `certify`'s
-guarantee is real but only the interpreter can produce it, which is a gap the
-next slice should close rather than a footnote.
+Also still absent, listed so it is not forgotten: a *complete* prover
+(§1.22 discharges contract postconditions and law invariants over straight-line
+arithmetic and declared boxes, and refuses everything else by name — branches,
+loops, calls, arrays and the rest of the builtin surface are not analysed, and
+nothing is machine-checked), capability grants, attenuation or revocation
+(§1.11), candidate lineage/promotion (§1.15 builds *declaration* lineage only),
+and branch and bound outside the interpreter — `certify`'s guarantee is real but
+only the interpreter can produce it, which is a gap the next slice should close
+rather than a footnote.
 
 The generator's remaining surface is named in the table above. It now emits
 records, strings, recursion, dimensional signatures and memoized chains — the

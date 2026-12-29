@@ -472,7 +472,8 @@ whether or not the caller ran `check`.
 
 **Not done, and now tabulated** in `docs/ESIR-v0.2.md` §3: the Rust backend
 still consumes the AST, not ESIR (gate 1's exit condition is unmet); only one
-search strategy exists (gate 5); obligations are recorded but never discharged;
+search strategy exists (gate 5); proof obligations are discharged for the analysed
+fragment only (§ESIR 1.22) and recorded, never consumed, outside it;
 unit conversion, lineage/incremental invalidation and non-enumerative search
 remain absent. The differential generator does not yet emit records, recursion,
 strings or dimensional arithmetic — the next gate, because the H0b hunt found

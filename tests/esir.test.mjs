@@ -120,8 +120,11 @@ test('esir: inert declarations are registered, never claimed as checked', () => 
 });
 
 test('esir: a law is a named predicate the engines discharge, with a proof left open', () => {
+  // `cfg.x <= 1` over int [1, 3] holds for some configurations and not others:
+  // a genuine open proof. (`<= 2` would be *refuted* — 3 is in the box — and
+  // the record would say so; tests/proofs.test.mjs covers that case.)
   const ir = esirOf(`
-    law bounded { invariant { cfg.x <= 2 } }
+    law bounded { invariant { cfg.x <= 1 } }
     space s { x: int in [1, 3] }
     eigenstate { space s subject to [bounded] minimize cfg.x as o mode one }
     fn main { print "m" }
@@ -140,7 +143,7 @@ test('esir: a law is a named predicate the engines discharge, with a proof left 
   const proof = ir.obligations.find((o) => o.kind === 'proof');
   assert.equal(proof.status, STATUS.REGISTERED);
   assert.equal(proof.discharger, 'none');
-  assert.match(proof.note, /not .*proof|evidence, not a universal/);
+  assert.match(proof.note, /not proved: /);
   assert.deepEqual(ir.support.native.inert.includes('law'), false);
   assert.deepEqual(ir.support.native.lowered.includes('law'), true);
 });

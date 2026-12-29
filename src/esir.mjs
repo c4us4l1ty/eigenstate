@@ -25,6 +25,7 @@
 import { unitToString } from './units.mjs';
 import { typeToEsir, makeLowering } from './esir-expr.mjs';
 import { describeExpr } from './exprtext.mjs';
+import { provePostcondition, proveInvariant } from './discharge.mjs';
 import { allSearches } from './search-index.mjs';
 import { foldConstant } from './fold.mjs';
 
@@ -286,7 +287,7 @@ export function buildEsir(ast, options = {}) {
   // A law with an invariant is a *named predicate*, so it enters the IR where a
   // predicate goes: `module.constraints`, tagged with its origin. One shape for
   // both means a backend needs no second path for laws, and `module.laws`
-  // carries what is specific to them (the proof obligation nobody discharges).
+  // carries what is specific to them (the proof record src/discharge.mjs fills).
   const laws = ast.decls.filter((d) => d.kind === 'Law' && (d.body || []).length > 0);
   const constraints = [...constraintDecls, ...laws];
   const originOf = new Map([
@@ -378,23 +379,42 @@ export function buildEsir(ast, options = {}) {
   }
   const contractNodes = transforms
     .filter((t) => t.contract)
-    .map((t) => ({
+    .map((t) => {
+      // The checker already ran the analysis (src/check.mjs stashes it on the
+      // declaration); reuse it so the warning and the IR record cannot disagree.
+      const contractDecl = ast.decls.find((k) => k.kind === 'Contract' && k.name === t.contract.name);
+      return {
       name: t.contract.name,
       function: t.name,
       requires: t.contract.requiresText,
       ensures: t.contract.ensuresText,
       status: STATUS.RUNTIME_CHECKED,
-    }));
+      // What the static analysis could settle, and — when it could not — the
+      // reason in the author's terms (src/discharge.mjs). The runtime check is
+      // recorded above regardless: a proof never removes a check.
+      proof: contractDecl._proof ?? provePostcondition(
+        fns.find((f) => f.name === t.name),
+        contractDecl,
+      ),
+      };
+    });
 
-  const lawNodes = laws.map((d) => ({
-    name: d.name,
-    origin: 'law',
-    // The predicate as the author wrote it, and as the IR evaluates it (it is
-    // also present in `module.constraints` under the same name).
-    invariant: describeExpr(d.invariant),
-    namedBy: [...new Set(namedBy.get(d.name) || [])],
-    status: STATUS.RUNTIME_CHECKED,
-  }));
+  const lawNodes = laws.map((d) => {
+    const names = [...new Set(namedBy.get(d.name) || [])];
+    return {
+      name: d.name,
+      origin: 'law',
+      // The predicate as the author wrote it, and as the IR evaluates it (it is
+      // also present in `module.constraints` under the same name).
+      invariant: describeExpr(d.invariant),
+      namedBy: names,
+      status: STATUS.RUNTIME_CHECKED,
+      // A law's domain is the declared box of the space it is checked in, so
+      // this is a statement about *every* configuration in that box once the
+      // analysis settles it — not about the sampled ones.
+      proof: d._proof ?? proveInvariant(d, names.map((n) => spaces.find((sp) => sp.name === n)).filter(Boolean)),
+    };
+  });
 
   const searchNodes = searches.map((d, si) => {
     const objectives = (d.objectives || (d.objective ? [d.objective] : [])).map((o, i) => ({
@@ -591,6 +611,10 @@ export function buildEsir(ast, options = {}) {
       searches: searchNodes,
       costModels,
       inert,
+      // Counted once, for the report and for an agent that wants a one-line
+      // answer to "did anything get proved here". The per-clause records are in
+      // module.contracts[].proof and module.laws[].proof.
+      proofs: summarizeProofs([...contractNodes.map((c) => c.proof), ...lawNodes.map((l) => l.proof)]),
     },
     // What each backend does with this program, decided from the table above
     // rather than by the backend's own walk (ESIR-v0.1 §10.3).
@@ -635,6 +659,27 @@ function foldLimit(node) {
   return foldConstant(node);
 }
 
+/**
+ * The sentence a `proof` obligation carries.
+ *
+ * The fallback matters: when the analysis is silent the note must still say
+ * what is true — that the only thing enforcing the clause is the runtime check.
+ */
+function proofNote(proof, fallback) {
+  if (!proof) return fallback;
+  if (proof.status === 'proved') {
+    const margin = typeof proof.margin === 'number' ? `, with a margin of ${proof.margin}` : '';
+    const because = proof.because ? `, because ${proof.because}` : '';
+    return `'${proof.subject}' is proved for every input in the analysed domain (${proof.domain})${margin}${because}; `
+      + 'the runtime check stays in both engines, because only the analysed fragment is covered';
+  }
+  if (proof.status === 'refuted') {
+    return `'${proof.subject}' is false for every input in the analysed domain (${proof.domain}); the clause can never hold, `
+      + 'and the runtime check refuses every call that reaches it';
+  }
+  return `not proved: ${proof.reason}; the runtime check in both engines is what enforces it`;
+}
+
 function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], contracts = [], checked }) {
   const out = [];
   let n = 0;
@@ -666,8 +711,8 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
   }
   for (const c of constraintNodes) {
     // A law-derived predicate is discharged by the engines (both evaluate it),
-    // not by the search alone — and it carries a second, undischarged
-    // obligation: nothing proves it.
+    // not by the search alone. Its second obligation — the proof — is filled in
+    // from the law's own record below.
     if (c.origin === 'law') continue;
     add('constraint_predicate', c.name, STATUS.RUNTIME_CHECKED, 'search',
       'evaluated per sampled configuration; a true result is evidence for that run, not a proof');
@@ -683,15 +728,22 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
       add('postcondition', c.name, c.status, 'both_engines',
         `'${c.ensures}' is checked on every value '${c.function}' returns, by the interpreter and by the emitted binary`);
     }
-    add('proof', c.name, STATUS.REGISTERED, 'none',
-      'the clauses are checked at run time on the arguments and results that occur; nothing proves them for all inputs');
+    // The discharge record (src/discharge.mjs) decides this one. `registered`
+    // is what it says when the analysis could not settle the clause, and the
+    // note then carries the analysis's own reason.
+    add('proof', c.name,
+      c.proof && c.proof.status !== 'open' ? STATUS.STATICALLY_CHECKED : STATUS.REGISTERED,
+      c.proof && c.proof.status !== 'open' ? 'interval_arithmetic' : 'none',
+      proofNote(c.proof, 'the clauses are checked at run time on the arguments and results that occur; nothing proves them for all inputs'));
   }
   for (const l of laws) {
     add('law_invariant', l.name, l.status, 'both_engines',
       `'${l.invariant}' is evaluated for every configuration each search over [${l.namedBy.join(', ')}] visits, `
       + 'in the interpreter and in the emitted binary; a true result covers those configurations and no others');
-    add('proof', l.name, STATUS.REGISTERED, 'none',
-      'no engine proves the invariant: it is checked per evaluated configuration, so it is evidence, not a universal statement');
+    add('proof', l.name,
+      l.proof && l.proof.status !== 'open' ? STATUS.STATICALLY_CHECKED : STATUS.REGISTERED,
+      l.proof && l.proof.status !== 'open' ? 'interval_arithmetic' : 'none',
+      proofNote(l.proof, 'no engine proves the invariant: it is checked per evaluated configuration, so it is evidence, not a universal statement'));
   }
   for (const s of searchNodes) {
     add('finite_objective', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
@@ -729,6 +781,17 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
 // Rendering
 // ---------------------------------------------------------------------------
 
+/** Count the discharge records by verdict. */
+function summarizeProofs(records) {
+  const out = { proved: 0, refuted: 0, open: 0, total: 0 };
+  for (const r of records) {
+    if (!r) continue;
+    out.total += 1;
+    if (Object.hasOwn(out, r.status)) out[r.status] += 1;
+  }
+  return out;
+}
+
 export function serializeEsir(ir) {
   return JSON.stringify(ir, null, 2);
 }
@@ -764,6 +827,13 @@ export function describeEsir(ir) {
   const byStatus = new Map();
   for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);
   lines.push('  obligations: ' + [...byStatus.entries()].map(([k, v]) => `${v} ${k}`).join(', '));
+  if (m.proofs && m.proofs.total > 0) {
+    const parts = [];
+    if (m.proofs.proved) parts.push(`${m.proofs.proved} proved`);
+    if (m.proofs.refuted) parts.push(`${m.proofs.refuted} refuted`);
+    if (m.proofs.open) parts.push(`${m.proofs.open} open`);
+    lines.push(`  proofs: ${parts.join(', ')} (src/discharge.mjs; the runtime check stays)`);
+  }
   const refused = ir.support.native.refused;
   lines.push(refused.length
     ? `  native backend: refuses by name — ${refused.join(', ')}`

@@ -319,6 +319,37 @@ what a *runtime* check can enforce; the static discharge that needs a prover is
 still I3, and §8's ordering note is what that costs: `contract` is enforced at
 run time today, not proved.
 
+### I3, in the fragment that carries a proof
+
+I3 is "a prover". What shipped is `src/discharge.mjs`, and the honest way to
+describe it is by what it decides and what it refuses
+(`docs/ESIR-v0.2.md` §1.22):
+
+- **Decided:** a contract postcondition over a straight-line body and a law
+  invariant over a declared box, when the clause is arithmetic (`+ - *`,
+  division by a nonzero constant, `abs`, `min`, `max`) over parameters bounded
+  by `requires` and `cfg` fields bounded by their space.
+- **How:** round-to-nearest interval arithmetic that widens a result only when
+  the operation actually rounds (`twoSum`, Dekker's `twoProd`), so the enclosure
+  is of the floats the binary evaluates and an exact boundary is decided; plus a
+  monotone-rounding rule for one-sided domains, where no magnitude is bounded.
+- **Refused by name:** branches, loops, calls to user functions, arrays, records,
+  truncating casts, every other builtin, unbounded parameters and unsatisfiable
+  preconditions. `open` carries the reason; the runtime check stays.
+- **Refuted, and reported:** a clause or invariant false for the whole analysed
+  domain is `ES0406`, because "this can never hold" is the most useful thing a
+  proof attempt produces.
+
+The obligations move from `registered`/`none` to `statically_checked`/
+`interval_arithmetic` — **not** to `formally_proven`. The lattice entry stays
+unused: the argument is a trusted kernel, not a machine-checked derivation, and
+this project does not spend a status it has not earned.
+
+What remains of I3 is the part that needs more than arithmetic: path-sensitive
+reasoning (so a branched body can be proved), a call graph (so a proved callee
+can discharge a caller), and a machine-checked kernel (so `formally_proven`
+could be claimed). Each of those is a project, not a slice.
+
 `store` and `scope` are the two remaining kinds, and both are blocked by layers
 rather than by effort — which is exactly what this section's ordering rationale
 predicted. `store` already has real interpreter semantics (`src/program.mjs`
@@ -671,7 +702,8 @@ withdrawn, not reworded):
 
 **Principal risks and their mitigations:** the graph becoming an interpreter
 (§10 rule); proof obligations accumulating without a prover (I1 keeps them
-recorded, never discharged by implication); representation search overfitting
+recorded, discharged statically only where the fragment of §8 I3 reaches);
+representation search overfitting
 (witness + differential domain testing); scope explosion (defer table + gate
 evidence rule); the temptation to publish regime A results as regime B/C
 claims (§3 separation rule).

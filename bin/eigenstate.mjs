@@ -293,6 +293,27 @@ async function checkCmd(args) {
   console.log(`  ESIR v${ir.esir}: ${ir.summary.transforms} transform(s), ` +
     `${ir.dependencies.length} dependency edge(s), obligations: ` +
     Object.entries(byStatus).map(([k, v]) => `${v} ${k}`).join(', '));
+  // What the static analysis settled, and what it refused to claim. Printed
+  // next to the obligation counts because it is the answer to the question the
+  // counts raise: "how many of these proofs are open?"
+  const proofs = ir.module.proofs;
+  if (proofs && proofs.total > 0) {
+    const parts = [];
+    if (proofs.proved) parts.push(`${proofs.proved} proved`);
+    if (proofs.refuted) parts.push(`${proofs.refuted} refuted`);
+    if (proofs.open) parts.push(`${proofs.open} open`);
+    console.log(`  proofs: ${parts.join(', ')} (interval arithmetic; the runtime check stays)`);
+    for (const c of ir.module.contracts) {
+      if (c.proof && c.proof.status !== 'open') {
+        console.log(`    contract '${c.name}': '${c.proof.subject}' ${c.proof.status} — ${c.proof.domain}`);
+      }
+    }
+    for (const l of ir.module.laws) {
+      if (l.proof && l.proof.status !== 'open') {
+        console.log(`    law '${l.name}': '${l.proof.subject}' ${l.proof.status} — ${l.proof.domain}`);
+      }
+    }
+  }
   if (ir.module.inert.length) {
     console.log(`  registered but unenforced: ` +
       ir.module.inert.map((i) => `${i.kind}${i.name ? ' ' + i.name : ''}`).join(', '));
@@ -336,6 +357,17 @@ function checkPayload(file, ast, ir, diagnostics, warnings, exit) {
     warnings,
     declarations: statusRows(ir, ast),
     obligations: ir ? countBy(ir.obligations.map((o) => o.status)) : {},
+    // The discharge records themselves, not only the count: an agent asking
+    // "was anything proved, and what stopped the rest" needs the reasons.
+    proofs: ir
+      ? {
+        summary: ir.module.proofs,
+        records: [
+          ...ir.module.contracts.map((c) => ({ kind: 'contract', name: c.name, function: c.function, ...c.proof })),
+          ...ir.module.laws.map((l) => ({ kind: 'law', name: l.name, ...l.proof })),
+        ],
+      }
+      : null,
     native: native
       ? {
         backend: 'native',

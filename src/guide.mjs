@@ -83,7 +83,14 @@ store (registered, not enforced) · budget (a program-wide bound on
 configurations both engines count) · law (a named predicate both engines
 evaluate for every configuration a search visits) · and contract (requires/
 ensures on one named function, checked at every call and return).
+
 \`@derive Memo\` prefixes a function.
+
+A contract postcondition and a law invariant also get a static attempt: over
+straight-line arithmetic and declared boxes, \`check\` says \`proved\` (for every
+input, in the arithmetic the binary runs) or \`refuted\` (for every input, so the
+clause can never hold) or \`open\` with the reason. Proved clauses keep their
+runtime check; nothing here is machine-checked.
 
 A search is a declaration, not a statement: \`fn go() { eigenstate { ... } }\` is
 refused (no engine runs a search statement, and it has no value an expression
@@ -310,6 +317,8 @@ this lower, and what would be refused" from the IR, with no Rust toolchain.`,
     diagnostics: [{ severity, code, category, message, fix, line, declaration }],
     declarations: [{ kind, name, status, line }],
     obligations: { <status>: count },
+    proofs: { summary: { proved, refuted, open, total },
+              records: [{ kind, name, subject, status, method, domain, rule, reason }] },
     native: { backend, lowers, refused: [...], inert: [...] } | null,
     summary: { declarations, transforms, dependencies } }
 
@@ -320,12 +329,14 @@ Codes (docs/DIAGNOSTICS.md is normative):
   ES0204  wrong argument count             ES0205  duplicate/missing name or field
   ES0301  type error                       ES0302  dimension mismatch
   ES0303  same dimension, different units   ES0304  unknown unit factor
-  ES0306  array length/type/index           ES0307  quantity declaration
-  ES0303  same dimension, different units  ES0304  unit with no known factor
-  ES0305  conversion into an int truncates ES0401  design-space constant invalid
-  ES0402  strategy or mode unusable        ES0501  @derive Memo on an impure fn
-  ES0502  capability required, not held    ES0601  no engine executes it
-  ES0701  reserved eig_ prefix             ES0900  other
+  ES0305  conversion into an int truncates ES0306  array length/type/index
+  ES0307  quantity declaration             ES0401  design-space constant invalid
+  ES0402  strategy or mode unusable        ES0403  budget invalid or nothing to bound
+  ES0404  law has nothing to check         ES0405  contract names no function
+  ES0406  clause false for the whole domain (warning, not an error)
+  ES0501  @derive Memo on an impure fn     ES0502  capability required, not held
+  ES0601  no engine executes it            ES0701  reserved eig_ prefix
+  ES0900  other
 
 Example: real<km> + real<m> is ES0303 with the fix
 'let b_in_km: real<km> = b'; real<km> + real<s> is ES0302, because no unit

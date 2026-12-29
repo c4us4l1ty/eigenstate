@@ -18,7 +18,7 @@ Companion to `SKILL.md`. Normative sources: `docs/SYNTAX-v0.2.md`,
 | `capability` | name is authority for `requires`; grants recorded, not enforced | `registered` |
 | `quantity` | checked dimension alias with checked constants; no code | `statically_checked` |
 | `budget` | a configuration bound both engines count, one sentence when crossed | `runtime_checked` |
-| `law` | a named predicate both engines evaluate per configuration; proof never discharged | `runtime_checked` + open `proof` |
+| `law` | a named predicate both engines evaluate per configuration; `proof` is settled statically over the declared box when the analysis can, and `open` with a reason when it cannot | `runtime_checked` + `proof` (`statically_checked` or `registered`) |
 | `contract` | requires/ensures on one named function, checked at every call and return | `runtime_checked` + open `proof` |
 | `store` | parsed and recorded; nothing executes it | `registered` |
 | `scope` | **refused at check time** | — |

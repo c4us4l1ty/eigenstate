@@ -236,9 +236,14 @@ test('law: ESIR records the invariant, its status, and the proof it does not dis
   assert.deepEqual(predicate.predicates.map((p) => p.text), ['cfg.x <= 0.5']);
   const inv = ir.obligations.find((o) => o.kind === 'law_invariant');
   assert.deepEqual([inv.status, inv.discharger], ['runtime_checked', 'both_engines']);
+  // `cfg.x <= 0.5` over [0, 1] is true for some configurations and false for
+  // others, so no proof exists to have — and the record says why rather than
+  // claiming a discharge (docs/ESIR-v0.2.md §1.22).
   const proof = ir.obligations.find((o) => o.kind === 'proof');
   assert.deepEqual([proof.status, proof.discharger], ['registered', 'none']);
-  assert.match(proof.note, /evidence, not a universal statement/);
+  assert.match(proof.note, /not proved: /);
+  assert.match(proof.note, /not enough to decide/);
+  assert.equal(ir.module.laws[0].proof.status, 'open');
   assert.deepEqual(ir.module.inert, [], 'a law is enforced, so nothing is inert here');
   assert.deepEqual(ir.support.native.refused, []);
   assert.match(describeEsir(ir), /1 law\(s\)/);

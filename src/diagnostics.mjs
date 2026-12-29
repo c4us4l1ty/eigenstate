@@ -44,6 +44,9 @@ export const CODES = Object.freeze({
   ES0403: { category: 'resource', summary: 'a budget declaration is invalid, or has nothing it can bound' },
   ES0404: { category: 'laws', summary: 'a law has no invariant both engines can check, or no search names it' },
   ES0405: { category: 'contracts', summary: 'a contract names no function, an unknown one, or a second contract for the same function' },
+  // proofs (a warning, not a refusal: the analysis covers a fragment, and the
+  // runtime check still enforces the clause)
+  ES0406: { category: 'proofs', summary: 'a clause or invariant is false for every input in the analysed domain' },
   // purity and authority
   ES0501: { category: 'purity', summary: '@derive Memo on an impure function' },
   ES0502: { category: 'authority', summary: 'capability required but not held, or capability not declared' },
