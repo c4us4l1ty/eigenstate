@@ -65,6 +65,48 @@ function sampleDim(dim, resolution) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Search strategies
+// ---------------------------------------------------------------------------
+//
+// `grid` evaluates every point of the enumerated space. `subsample` evaluates
+// k distinct points of it, chosen by Floyd's algorithm over a splitmix64
+// stream with a fixed seed, so the choice is a deterministic function of
+// (total, k) and is bit-identical in the Rust backend — the engine parity the
+// evidence record depends on.
+export const SUBSAMPLE_SEED = 0x9E3779B97F4A7C15n;
+
+const U64 = (1n << 64n) - 1n;
+
+function splitmix64(state) {
+  state = (state + 0x9E3779B97F4A7C15n) & U64;
+  let z = state;
+  z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & U64;
+  z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & U64;
+  return { state, value: z ^ (z >> 31n) };
+}
+
+/**
+ * k distinct indices in [0, total), sorted ascending.
+ *
+ * Floyd's algorithm: k draws from a shrinking pool, no `total`-sized array, so
+ * the cost is O(k) memory and time. The result is sorted, so the order in
+ * which the set was built cannot leak into the search order.
+ */
+export function subsampleIndices(total, k, seed = SUBSAMPLE_SEED) {
+  if (!Number.isFinite(k) || k < 1) throw new RuntimeError(`subsample: k must be a positive integer, got ${k}`);
+  if (k >= total) return Array.from({ length: total }, (_, i) => i);
+  let state = seed;
+  const chosen = new Set();
+  for (let j = total - k; j < total; j++) {
+    const { state: next, value } = splitmix64(state);
+    state = next;
+    const t = Number(value % BigInt(j + 1));
+    chosen.add(chosen.has(t) ? j : t);
+  }
+  return [...chosen].sort((a, b) => a - b);
+}
+
 function evalBound(node) {
   if (node.kind === 'Number') return node.value;
   if (node.kind === 'Unary' && node.op === '-') return -evalBound(node.operand);
@@ -235,8 +277,14 @@ export async function solveEigenstate(decl, rt, options = {}) {
     profileValues = prof.values;
   }
 
-  // 1. enumerate the design space
+  // 1. enumerate the design space, then decide which points this strategy
+  //    actually evaluates. `total` is always the size of the enumerated space;
+  //    `considered` is what the strategy looked at, and the two differ exactly
+  //    when the strategy is not exhaustive.
   const all = enumerateSpace(space, resolution);
+  const strategy = decl.strategy || { name: 'grid', k: null };
+  const sampleIndices = strategy.name === 'subsample' ? subsampleIndices(all.length, strategy.k) : null;
+  const consideredCount = sampleIndices ? sampleIndices.length : all.length;
 
   // Collect enum variant names so constraints can reference them as literals
   // (e.g. `cfg.kind == fast`).
@@ -251,7 +299,10 @@ export async function solveEigenstate(decl, rt, options = {}) {
   // 2. filter by constraints -> admissible set (with enumeration indices, so
   //    diagnostics can name the exact configuration that failed)
   const admissible = [];
-  for (let i = 0; i < all.length; i++) {
+  for (let pos = 0; pos < consideredCount; pos++) {
+    // `index` is always the position in the *enumerated space*, not in the
+    // sample, so diagnostics name the configuration rather than the draw.
+    const i = sampleIndices ? sampleIndices[pos] : pos;
     if (await isAdmissible(all[i], decl.subjectTo, env, rt)) {
       admissible.push({ cfg: all[i], index: i });
     }
@@ -320,7 +371,8 @@ export async function solveEigenstate(decl, rt, options = {}) {
     objective: e.values.length > 0 ? e.values[0] : 0,
     objectives: Object.fromEntries(
       objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
-    evidence: await buildEvidence(e, decl, objectives, rt, env, i, all.length, admissible.length),
+    evidence: await buildEvidence(e, decl, objectives, rt, env, i,
+      { total: all.length, considered: consideredCount, admissible: admissible.length, strategy }),
     // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
     // returned true here is a runtime result for this run. Never "proven".
     classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
@@ -331,11 +383,15 @@ export async function solveEigenstate(decl, rt, options = {}) {
     profile: decl.profile || null,
     mode: decl.mode,
     total: all.length,
+    considered: consideredCount,
     admissible: admissible.length,
     returned: eigenstates.length,
     // S-1 (§8): name the strategy and the guarantee it actually provides.
-    strategy: 'exhaustive_enumeration',
-    guarantee: 'optimal_over_sampled_points',
+    // `grid` evaluates the whole enumerated space: optimal over it.
+    // `subsample` evaluates k points: best of those k, and no claim beyond.
+    strategy: strategy.name,
+    guarantee: strategy.name === 'subsample' ? 'best_of_k_sampled_points' : 'optimal_over_sampled_points',
+    sample: strategy.name === 'subsample' ? { k: strategy.k } : null,
     // C-3 (§9): the objective is a declared cost model, and its calibration
     // is stated rather than implied. The checker resolves `decl.cost`; fall
     // back to the runtime registry so an unchecked AST reports the same record
@@ -360,7 +416,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
 // an independent measurement, and not a statement about unsampled points.
 // The field was renamed in H0 because the old name asserted an epistemic
 // status the engine does not establish (see docs/ESIR-v0.1.md §7).
-async function buildEvidence(e, decl, objectives, rt, env, index, total, admissibleCount) {
+async function buildEvidence(e, decl, objectives, rt, env, index, counts) {
   const constraintResults = [];
   for (const name of decl.subjectTo) {
     const c = rt.constraints.get(name);
@@ -378,9 +434,10 @@ async function buildEvidence(e, decl, objectives, rt, env, index, total, admissi
     });
   }
   return {
-    strategy: `enumerate-filter-${decl.mode}`,
-    spaceSize: total,
-    admissibleCount,
+    strategy: `${counts.strategy.name}-filter-${decl.mode}`,
+    spaceSize: counts.total,
+    consideredCount: counts.considered,
+    admissibleCount: counts.admissible,
     rank: index,
     objective: objectives.length > 0 ? { dir: objectives[0].dir, value: e.values[0] } : null,
     objectives: objectives.map((o, j) => ({ name: objectiveName(o, j), dir: o.dir, value: e.values[j] })),

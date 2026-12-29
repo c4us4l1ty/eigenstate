@@ -414,6 +414,11 @@ export function compileRust(ast, options = {}) {
   }
 
   // ---- searches ----
+  // The subsampling helpers are emitted once, only when some search asks for
+  // them, so a program that never subsamples carries no dead code.
+  if (searches.some((d) => (d.strategy || {}).name === 'subsample')) {
+    for (const line of subsampleHelpers()) lines.push(line);
+  }
   searches.forEach((decl, idx) => {
     const space = spaces.get(decl.space);
     if (!space) throw new Error(`codegen: unknown space '${decl.space}'`);
@@ -450,12 +455,20 @@ export function compileRust(ast, options = {}) {
     objectives.forEach((o, j) => {
       lines.push(`fn eig_objective_${idx}_${j}(cfg: &${structName}${profParam}) -> f64 { (${expr(o.expr)}) as f64 }`);
     });
-    lines.push(`fn eig_search_${idx}() -> (usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
+    lines.push(`fn eig_search_${idx}() -> (usize, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
     lines.push(`    let all = eig_sample_${escIdent(space.name)}();`);
     lines.push(`    let total = all.len();`);
+    const strat = decl.strategy || { name: 'grid', k: null };
+    if (strat.name === 'subsample') {
+      lines.push(`    let idx: Vec<usize> = eig_subsample_indices(total, ${strat.k});`);
+    } else {
+      lines.push(`    let idx: Vec<usize> = (0..total).collect();`);
+    }
+    lines.push(`    let considered = idx.len();`);
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
     lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
-    lines.push(`    for (cfgi, cfg0) in all.iter().enumerate() {`);
+    lines.push(`    for &cfgi in idx.iter() {`);
+    lines.push(`        let cfg0 = &all[cfgi];`);
     for (const cname of decl.subjectTo) {
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
     }
@@ -467,7 +480,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`        for (j, v) in values.iter().enumerate() {`);
       lines.push(`            if !v.is_finite() {`);
       lines.push(`                let names: [&str; ${objNames.length}] = [${objNames.map((n) => `"${escString(n)}"`).join(', ')}];`);
-      lines.push(`                return (total, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)));`);
+      lines.push(`                return (total, considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)));`);
       lines.push(`            }`);
       lines.push(`        }`);
     }
@@ -502,7 +515,7 @@ export function compileRust(ast, options = {}) {
       const lim = foldConstant(decl.limit);
       lines.push(`    scored.truncate(${lim}usize);`);
     }
-    lines.push(`    (total, admissible, scored, None)`);
+    lines.push(`    (total, considered, admissible, scored, None)`);
     lines.push('}');
     lines.push('');
   });
@@ -515,7 +528,7 @@ export function compileRust(ast, options = {}) {
     const space = spaces.get(decl.space);
     const structName = `EigSpace_${escIdent(space.name)}`;
     lines.push(`    {`);
-    lines.push(`        let (total, admissible, result, search_error) = eig_search_${idx}();`);
+    lines.push(`        let (total, considered, admissible, result, search_error) = eig_search_${idx}();`);
     if (decl.profile) lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
     // A refused search emits one JSON record carrying the error and exits
     // nonzero: no winner is reported for a selection that cannot be ranked.
@@ -529,6 +542,8 @@ export function compileRust(ast, options = {}) {
     lines.push(`        let mut js = String::new();`);
     lines.push(`        js.push_str("{\\"space\\":\\"${escString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${escString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${escString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":");`);
     lines.push(`        js.push_str(&total.to_string());`);
+    lines.push(`        js.push_str(",\\"considered\\":");`);
+    lines.push(`        js.push_str(&considered.to_string());`);
     lines.push(`        js.push_str(",\\"admissible\\":");`);
     lines.push(`        js.push_str(&admissible.to_string());`);
     lines.push(`        js.push_str(",\\"returned\\":");`);
@@ -537,9 +552,11 @@ export function compileRust(ast, options = {}) {
     // the strategy and what it guarantees, the declared cost model and its
     // calibration, and the provenance of this run. Built as JSON here and
     // injected as one escaped literal so no hand-written escaping can drift.
+    const strat = decl.strategy || { name: 'grid', k: null };
     const metaJson = JSON.stringify({
-      strategy: 'exhaustive_enumeration',
-      guarantee: 'optimal_over_sampled_points',
+      strategy: strat.name,
+      guarantee: strat.name === 'subsample' ? 'best_of_k_sampled_points' : 'optimal_over_sampled_points',
+      sample: strat.name === 'subsample' ? { k: strat.k } : null,
       cost_model: decl.cost
         ? { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration }
         : null,
@@ -616,6 +633,33 @@ export function compileRust(ast, options = {}) {
   lines.push('}');
   lines.push('');
   return lines.join('\n');
+}
+
+// Seeded subsampling helper. The algorithm and the seed are shared with
+// src/solver.mjs (Floyd's algorithm over a splitmix64 stream), because the two
+// engines must choose the same k configurations or the evidence records differ.
+function subsampleHelpers() {
+  return [
+    'fn eig_splitmix64(state: &mut u64) -> u64 {',
+    '    *state = state.wrapping_add(0x9E3779B97F4A7C15);',
+    '    let mut z = *state;',
+    '    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);',
+    '    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);',
+    '    z ^ (z >> 31)',
+    '}',
+    '',
+    'fn eig_subsample_indices(total: usize, k: usize) -> Vec<usize> {',
+    '    if k == 0 || k >= total { return (0..total).collect(); }',
+    '    let mut state: u64 = 0x9E3779B97F4A7C15;',
+    '    let mut chosen: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();',
+    '    for j in (total - k)..total {',
+    '        let t = (eig_splitmix64(&mut state) % ((j + 1) as u64)) as usize;',
+    '        chosen.insert(if chosen.contains(&t) { j } else { t });',
+    '    }',
+    '    chosen.into_iter().collect()',
+    '}',
+    '',
+  ];
 }
 
 function defaultLiteral(t) {

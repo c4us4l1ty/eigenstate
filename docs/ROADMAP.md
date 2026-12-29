@@ -477,6 +477,42 @@ remain absent. The differential generator does not yet emit records, recursion,
 strings or dimensional arithmetic — the next gate, because the H0b hunt found
 three bugs in exactly that region.
 
+### 2026-12-29 — second search strategy: named, seeded, and reflected in the guarantee
+
+`docs/ESIR-v0.1.md` §8 (S-1..S-3) asked for a strategy interface and "at least
+one strategy that is not grid enumeration". Both now exist.
+
+**Surface:** `strategy grid` (default) or `strategy subsample <k>` inside an
+`eigenstate` block. The checker refuses an unknown name, a `subsample` without
+a positive integer literal count, and a `grid` with a count — the sample size
+decides what the evidence means, so it is folded at check time.
+
+**Semantics:** `subsample` selects k distinct indices of the enumerated space
+by Floyd's algorithm over a splitmix64 stream with a fixed seed. The same
+algorithm and seed are implemented in `src/solver.mjs` and
+`src/codegen/rust.mjs`, so the engines examine the same k configurations; the
+differential suite asserts identical `considered`, identical `sample`, and
+identical chosen configurations.
+
+**Evidence:** `strategy` is the strategy's name. `guarantee` is derived from it
+and never asserted by the program: `optimal_over_sampled_points` for a full
+grid, `best_of_k_sampled_points` for a sample of k. A new `considered` field
+separates "points the space contains" from "points the strategy looked at", and
+`sample: {k}` records the budget. `eigenstate esir` prints both with the
+guarantee.
+
+**Tests:** 122/122 (was 118). New: strategy validation (four refusal cases),
+determinism and distinctness of the draw, ESIR strategy/budget/obligation
+wording, and a tenth generator shape (`strategy`) that runs both strategies
+through the engine comparison. Fuzz seeds 1-200 with the new shape: 0
+divergences. Crucible PASS unchanged.
+
+**Not claimed:** `subsample` still materialises the whole enumerated space
+before drawing from it, so its memory is O(total); it is a cheaper *evaluation*
+budget, not a cheaper enumeration. And no strategy yet offers a guarantee
+stronger than the grid's — there is no branch-and-bound, no interval arithmetic,
+no adaptive refinement.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -484,11 +520,12 @@ three bugs in exactly that region.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) extend the generator to enums, services,
-effects (`admit`/`observe`/`fit`/`replay`) and memoized functions — the shapes
-still unexercised; (b) make the Rust backend consume ESIR nodes rather than the
-AST, with byte-identical output as the exit condition (`ESIR-v0.1.md` §13
-item 1); (c) a second search strategy with its guarantee stated, so `strategy`
-is not a field with one value forever. MLIR/LLVM
+Next, in dependency order: (a) extend the generator to enums, services and
+effects (`admit`/`observe`/`fit`/`replay`) — the shapes still unexercised, and
+the region where a construct's *absence* in one engine is currently only
+documented; (b) make the Rust backend consume ESIR nodes rather than the AST,
+with byte-identical output as the exit condition (`ESIR-v0.1.md` §13 item 1);
+(c) a strategy that does not materialise the enumerated space, so `subsample`
+stops being O(total) in memory. MLIR/LLVM
 investigation comes after that, not before — a downstream backend cannot
 compensate for a missing semantic layer.

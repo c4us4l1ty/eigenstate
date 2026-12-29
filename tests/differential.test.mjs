@@ -80,7 +80,7 @@ test('differential: generated programs behave as the shape declares', () => {
     }
     assert.deepEqual(errors, [], `seed ${seed} (${shape}): generated program did not check\n${src}\n${errors.join('\n')}`);
     const ir = buildEsir(ast, { checked: true, source: `seed:${seed}` });
-    assert.equal(ir.module.searches.length, shape === 'search' ? 1 : 0);
+    assert.equal(ir.module.searches.length, (shape === 'search' || shape === 'strategy') ? 1 : 0);
   }
 });
 
@@ -114,10 +114,10 @@ test('differential: interpreter and native agree, or the native gap is stated', 
       const compiled = spawnSync(process.execPath, [CLI, 'compile', file, '--out', bin], { encoding: 'utf8' });
       assert.equal(compiled.status, 0, `seed ${seed} (${shape}): compile failed\n${compiled.stderr}\n${src}`);
 
-      if (shape === 'search') {
+      if (shape === 'search' || shape === 'strategy') {
         await compareSearch(seed, src, file, bin);
       } else if (shape === 'memo') {
-        compareMemo(seed, src, file, bin);
+        await compareMemo(seed, src, file, bin);
       } else {
         compareStdout(seed, shape, file, bin);
       }
@@ -155,6 +155,8 @@ async function compareSearch(seed, src, file, bin) {
   assert.equal(nat.admissible, es.admissible, `seed ${seed}: admissible`);
   assert.equal(nat.returned, es.returned, `seed ${seed}: returned`);
   assert.equal(nat.strategy, es.strategy, `seed ${seed}: strategy`);
+  assert.equal(nat.considered, es.considered, `seed ${seed}: considered`);
+  assert.deepEqual(nat.sample, es.sample, `seed ${seed}: sample budget`);
   assert.equal(nat.guarantee, es.guarantee, `seed ${seed}: guarantee`);
   assert.deepEqual(nat.cost_model, es.cost_model, `seed ${seed}: cost model`);
   assert.equal(nat.provenance.esir, es.provenance.esir, `seed ${seed}: esir version`);

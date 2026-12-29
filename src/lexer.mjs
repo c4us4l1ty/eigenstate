@@ -27,7 +27,7 @@ const KEYWORDS = new Set([
   // made the documented `min(a, b)` builtin unparseable (a KEYWORD cannot
   // start a call) while `max(a, b)` worked — an asymmetry no test caught.
   // Search modes are `minimize`/`maximize`; neither needs `min` reserved.
-  'subject', 'to', 'full', 'cost',
+  'subject', 'to', 'full', 'cost', 'strategy',
   // state & transformation
   'state', 'transform', 'law', 'invariant', 'observe', 'variation',
   'fidelity', 'profile', 'evolve', 'replay',
