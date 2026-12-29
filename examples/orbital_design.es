@@ -9,14 +9,34 @@
 //     two-body equations in the equatorial plane, with `steps` steps.
 //
 // The design space varies the solver and the RK4 step count. Hard
-// constraints are executable evidence, not proofs: specific orbital energy
-// must be conserved to 1e-9 (relative), and the final position must agree
-// with the analytic trajectory to 1e-3 km (one metre). The objective
-// minimizes a declared work model: measured Newton iterations for the
-// analytic solver, and 4 acceleration evaluations per RK4 step. The search
-// returns the least-work admissible configuration; coarse RK4 grids that
-// violate the fidelity bounds are rejected but remain counted in the
-// evidence totals.
+// constraints are executable evidence, not proofs (the report calls them
+// `constraint_results`): specific orbital energy must be conserved to 1e-9
+// (relative), and the final position must agree with the analytic trajectory
+// to 1e-3 km (one metre). The objective minimizes a declared work model:
+// measured Newton iterations for the analytic solver, and 4 acceleration
+// evaluations per RK4 step. The search returns the least-work admissible
+// configuration; coarse RK4 grids that violate the fidelity bounds are
+// rejected but remain counted in the evidence totals.
+//
+// Two honest limits of that objective, stated because they matter more than
+// the number it produces (docs/ESIR-v0.1.md §9 C-3):
+//   * The work model charges 1 unit per Newton iteration and 4 per RK4 step.
+//     It therefore asserts "one Newton iteration ≈ one acceleration
+//     evaluation". That equivalence is NOT established: a Newton iteration
+//     includes transcendental evaluations and a division, and no calibration
+//     against measured time or energy is performed here. The winner is the
+//     least-work configuration *under this declared, uncalibrated model* —
+//     not a demonstration that the analytic solver is cheaper in wall time.
+//   * `steps` is enumerated for the analytic solver, which does not use it.
+//     The 17 analytic configurations are the same computation; the reported
+//     `steps = 100` is an artefact of enumeration order, not a decision.
+//     (Conditional design spaces are specified in ESIR-v0.1 §8.3, not built.)
+//
+// `trajectory_fidelity` compares RK4 against this program's own analytic
+// solver: a differential test, useful and weak. It is not an independent
+// physical reference — if analytic_state were wrong, the constraint would
+// still pass. Energy conservation is likewise an invariant check, not a
+// proof that the trajectory is correct.
 //
 // Dimensions are part of the types: lengths are real<km>, times real<s>,
 // velocities real<km/s>. Adding a length to a time is a compile-time error

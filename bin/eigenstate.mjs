@@ -179,7 +179,7 @@ async function solveCmd(args) {
         const cfg = JSON.stringify(e.config);
         const obj = e.objective !== undefined ? ` objective=${e.objective}` : '';
         console.log(`  [${e.index}] ${cfg}${obj}`);
-        console.log(`      evidence: ${e.evidence.strategy}, rank ${e.evidence.rank}, proofs: ${e.evidence.proofs.length}`);
+        console.log(`      evidence: ${e.evidence.strategy}, rank ${e.evidence.rank}, constraint results: ${e.evidence.constraint_results.length}`);
       }
     }
     if (report.eigenstates.length === 0) console.log('(no eigenstate directives found)');

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
@@ -55,7 +55,7 @@ test('native: design_space search matches the interpreter exactly', async () => 
   assert.equal(native.returned, interp.returned);
   assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
   assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
-  assert.ok(native.eigenstates[0].proofs.every((p) => p.satisfied));
+  assert.ok(native.eigenstates[0].constraint_results.every((p) => p.satisfied));
 });
 
 test('native: orbital search matches the interpreter exactly', async () => {
@@ -70,7 +70,7 @@ test('native: orbital search matches the interpreter exactly', async () => {
   assert.equal(native.admissible, interp.admissible);
   assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
   assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
-  assert.ok(native.eigenstates[0].proofs.every((p) => p.satisfied));
+  assert.ok(native.eigenstates[0].constraint_results.every((p) => p.satisfied));
 });
 
 test('native: orbital result matches the hand-written Rust counterpart', async () => {
@@ -217,65 +217,68 @@ test('native+pareto: interpreter and native produce the identical front', async 
   for (const objs of interpFront) assert.deepEqual(Object.keys(objs).sort(), ['material', 'resistance']);
 });
 
-// ---- Non-finite objective values: NaN ranks worst in both engines;
-//      native JSON must stay valid (non-finite -> null) ----
+// ---- Non-finite objective values: both engines refuse them (H0) ----
+//
+// NaN and +/-Infinity cannot be ranked or serialized. Each engine refuses the
+// search and reports the same message; the native binary exits nonzero and
+// emits a JSON error record instead of a winner with a null score.
 
-const NAN_MIN_SRC = `
+const NONFINITE_SRC = `
 space s { x: real in [-1.0, 4.0] }
 constraint any { cfg.x >= -1.0 }
 eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r mode one evidence full }
 fn main { print "x" }
 `;
-const NAN_MAX_SRC = NAN_MIN_SRC.replace('minimize', 'maximize');
 
-test('native+nan: minimize with NaN scores picks the finite best, valid JSON', async () => {
-  const interp = (await evaluateProgram(parse(NAN_MIN_SRC), { resolution: 8 })).eigenstates[0];
-  const result = compileEs(NAN_MIN_SRC, { resolution: 8, name: 'nan_min' });
-  const parsed = jsonLine(runBinary(result.binary)); // JSON.parse inside: invalid JSON would throw
-  assert.equal(parsed.admissible, interp.admissible);
-  assert.deepEqual(parsed.eigenstates[0].config, interp.eigenstates[0].config);
-  assert.equal(parsed.eigenstates[0].config.x, 0.25);
-  assert.equal(parsed.eigenstates[0].objectives.r, 0.5);
+function runBinaryAllowFailure(binary) {
+  const r = spawnSync(binary, { encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+}
+
+function errorRecord(stdout) {
+  const parsed = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  const failed = parsed.filter((r) => r.error);
+  assert.equal(failed.length, 1, `expected exactly one error JSON record, got stdout:\n${stdout}`);
+  return failed[0];
+}
+
+test('native+nonfinite: NaN objective refuses the search with the interpreter message', async () => {
+  const interp = await evaluateProgram(parse(NONFINITE_SRC), { resolution: 8 });
+  assert.equal(interp.eigenstates.length, 0);
+  const result = compileEs(NONFINITE_SRC, { resolution: 8, name: 'nonfinite_nan' });
+  const run = runBinaryAllowFailure(result.binary);
+  assert.equal(run.status, 1, 'a refused search must exit nonzero');
+  const rec = errorRecord(run.stdout);
+  assert.equal(rec.space, 's');
+  const expected = /non-finite objective value for objective 'r' at configuration index 0; search refused/;
+  assert.match(rec.error, expected);
+  assert.match(interp.errors[0], expected);
+  assert.equal(rec.error, interp.errors[0].replace(/^Eigenstate 's': /, ''),
+    'both engines must report the identical refusal message');
 });
 
-test('native+nan: maximize with NaN scores picks the finite best (not a NaN point)', async () => {
-  const interp = (await evaluateProgram(parse(NAN_MAX_SRC), { resolution: 8 })).eigenstates[0];
-  const result = compileEs(NAN_MAX_SRC, { resolution: 8, name: 'nan_max' });
-  const parsed = jsonLine(runBinary(result.binary));
-  assert.deepEqual(parsed.eigenstates[0].config, interp.eigenstates[0].config);
-  assert.equal(parsed.eigenstates[0].config.x, 4);
-  assert.equal(parsed.eigenstates[0].objectives.r, 2);
-});
-
-test('native+nan: mixed-direction pareto front with NaN on the minimize axis matches the interpreter', async () => {
+test('native+nonfinite: infinity cannot win a maximize objective', async () => {
   const src = `
-space s { x: real in [-1.0, 4.0] y: real in [0.0, 2.0] }
-constraint any { cfg.x >= -1.0 }
-eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r maximize cfg.y as m mode pareto evidence full }
+space s { k: int in [1, 2] }
+eigenstate { space s maximize 1.0 / (cfg.k - 1) as r mode one evidence full }
 fn main { print "x" }
 `;
-  const interp = (await evaluateProgram(parse(src), { resolution: 4 })).eigenstates[0];
-  const result = compileEs(src, { resolution: 4, name: 'nan_pareto' });
-  const parsed = jsonLine(runBinary(result.binary));
-  assert.equal(parsed.returned, interp.returned);
-  const key = (cfg, objs) => JSON.stringify(cfg) + '|' + JSON.stringify(objs);
-  const a = interp.eigenstates.map((e) => key(e.config, e.objectives)).sort();
-  const b = parsed.eigenstates.map((e) => key(e.config, e.objectives)).sort();
-  assert.deepEqual(a, b); // NaN objectives serialize as null on both engines
+  const interp = await evaluateProgram(parse(src), { resolution: 4 });
+  assert.equal(interp.eigenstates.length, 0);
+  const result = compileEs(src, { resolution: 4, name: 'nonfinite_inf' });
+  const run = runBinaryAllowFailure(result.binary);
+  assert.equal(run.status, 1);
+  const rec = errorRecord(run.stdout);
+  assert.equal(rec.error, interp.errors[0].replace(/^Eigenstate 's': /, ''));
 });
 
-test('native+inf: overflowing objective (huge literal) compiles and matches', async () => {
-  const src = `
-space s { x: real in [0.0, 4.0] }
-constraint any { cfg.x >= 0 }
-eigenstate { space s subject to [any] minimize cfg.x * 1e308 as big mode one evidence full }
-fn main { print "x" }
-`;
-  const interp = (await evaluateProgram(parse(src), { resolution: 8 })).eigenstates[0];
-  const result = compileEs(src, { resolution: 8, name: 'inf_objective' });
-  const parsed = jsonLine(runBinary(result.binary));
-  assert.deepEqual(parsed.eigenstates[0].config, interp.eigenstates[0].config);
-  assert.equal(parsed.eigenstates[0].config.x, 0);
-  assert.equal(parsed.eigenstates[0].objectives.big, 0);
+test('native: evidence uses constraint_results, never proofs', async () => {
+  const src = readFileSync(new URL('../examples/design_space.es', import.meta.url), 'utf8');
+  const built = compileEs(src, { resolution: 8, name: 'evidence_keys' });
+  const native = jsonLine(runBinary(built.binary));
+  assert.ok(Array.isArray(native.eigenstates[0].constraint_results));
+  assert.equal(native.eigenstates[0].proofs, undefined,
+    'the field was renamed: a runtime predicate result is not a proof');
 });
+
 

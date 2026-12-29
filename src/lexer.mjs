@@ -23,7 +23,11 @@ const KEYWORDS = new Set([
   // design-space core
   'space', 'constraint', 'eigenstate', 'evidence', 'objective',
   'minimize', 'maximize', 'mode', 'all', 'one', 'pareto', 'limit',
-  'subject', 'to', 'full', 'min',
+  // NOTE: `min` is deliberately absent. It used to be reserved here, which
+  // made the documented `min(a, b)` builtin unparseable (a KEYWORD cannot
+  // start a call) while `max(a, b)` worked — an asymmetry no test caught.
+  // Search modes are `minimize`/`maximize`; neither needs `min` reserved.
+  'subject', 'to', 'full',
   // state & transformation
   'state', 'transform', 'law', 'invariant', 'observe', 'variation',
   'fidelity', 'profile', 'evolve', 'replay',

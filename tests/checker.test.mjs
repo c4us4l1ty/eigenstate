@@ -254,3 +254,60 @@ test('checker: same cfg field name with different types across spaces is refused
   `));
   assert.match(errors.join('\n'), /conflicting types across spaces/);
 });
+
+// ---- H0: builtins fail closed ----
+//
+// Before H0 every builtin's non-numeric fallback returned `{base:'any'}`
+// without a diagnostic, so these programs passed `eigenstate check` and only
+// failed later inside rustc (or produced NaN in the interpreter). The checker
+// is the gate, so a known wrong argument type must be an error here.
+
+test('checker: abs of a string is refused', () => {
+  bad(`fn main { print abs("hello") }`, /builtin 'abs': expected a numeric argument, got string/);
+});
+
+test('checker: sqrt of a bool is refused', () => {
+  bad(`fn main { print sqrt(true) }`, /builtin 'sqrt': expected a numeric argument, got bool/);
+});
+
+test('checker: floor/ceil/round of a string are refused', () => {
+  for (const name of ['floor', 'ceil', 'round']) {
+    bad(`fn main { print ${name}("x") }`, new RegExp(`builtin '${name}': expected a numeric argument`));
+  }
+});
+
+test('checker: sin/cos/exp/log of a string are refused', () => {
+  for (const name of ['sin', 'cos', 'exp', 'log']) {
+    bad(`fn main { print ${name}("x") }`, new RegExp(`builtin '${name}': expected a numeric argument`));
+  }
+});
+
+test('checker: pow with a non-numeric base is refused', () => {
+  bad(`fn main { print pow("x", 2) }`, /builtin 'pow': expected a numeric argument, got string/);
+});
+
+test('checker: min/max of two strings are refused', () => {
+  bad(`fn main { print min("a", "b") }`, /builtin 'min': expected a numeric argument, got string/);
+  bad(`fn main { print max("a", "b") }`, /builtin 'max': expected a numeric argument, got string/);
+});
+
+test('checker: min and max are callable builtins (min used to be a reserved word)', () => {
+  ok(`fn main { print min(1, 2) + max(1, 2) }`);
+  ok(`
+    fn f(a: real<km>, b: real<km>) -> real<km> { return min(a, b) }
+    fn main { print f(1.0, 2.0) }
+  `);
+});
+
+test('checker: min refuses mismatched dimensions', () => {
+  bad(`
+    fn f(a: real<km>, b: real<s>) -> real { return min(a, b) }
+    fn main { print f(1.0, 2.0) }
+  `, /builtin 'min': dimension mismatch/);
+});
+
+// Note: `numericArgOf` tolerates an argument typed `any` (constructs outside
+// the typed core, SYNTAX-v0.2 §5) because the checker cannot decide it.
+// Indexing is the only producer of `any`, and the v0.2 grammar has no array
+// literal or array type, so no checked program can reach that branch today;
+// the tolerance exists so adding arrays does not immediately reject them.

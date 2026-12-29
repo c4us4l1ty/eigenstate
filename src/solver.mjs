@@ -235,19 +235,43 @@ export async function solveEigenstate(decl, rt, options = {}) {
   }
   if (profileValues) env.profile = profileValues;
 
-  // 2. filter by constraints -> admissible set
+  // 2. filter by constraints -> admissible set (with enumeration indices, so
+  //    diagnostics can name the exact configuration that failed)
   const admissible = [];
-  for (const cfg of all) {
-    if (await isAdmissible(cfg, decl.subjectTo, env, rt)) admissible.push(cfg);
+  for (let i = 0; i < all.length; i++) {
+    if (await isAdmissible(all[i], decl.subjectTo, env, rt)) {
+      admissible.push({ cfg: all[i], index: i });
+    }
   }
 
   // 3. compute objective values (vector per configuration)
   const scored = [];
-  for (const cfg of admissible) {
+  for (const a of admissible) {
     const values = objectives.length > 0
-      ? await evaluateObjectives(cfg, objectives, env, rt)
+      ? await evaluateObjectives(a.cfg, objectives, env, rt)
       : [];
-    scored.push({ cfg, values });
+    scored.push({ cfg: a.cfg, values, index: a.index });
+  }
+
+  // 3b. Non-finite objective values are refused, not ranked.
+  //
+  // NaN and ±Infinity are not orderable in a way the evidence can represent:
+  // JSON has no NaN/Infinity, so the previous policy let a candidate win on
+  // a value that serialized as `null` (an accepted `Infinity` score was
+  // printed as `"objective":null`). A search whose selection is not
+  // representable is a search error, not a winner. This applies in every
+  // mode, including `all`, because the evidence record has the same problem.
+  for (const s of scored) {
+    for (let j = 0; j < s.values.length; j++) {
+      if (!Number.isFinite(s.values[j])) {
+        const name = objectiveName(objectives[j], j);
+        // The message is byte-identical in the native backend
+        // (src/codegen/rust.mjs), so parity tests can compare it exactly.
+        throw new RuntimeError(
+          `non-finite objective value for objective '${name}' at configuration index ${s.index}; search refused`,
+        );
+      }
+    }
   }
 
   // 4. reduce by mode
@@ -297,8 +321,15 @@ export async function solveEigenstate(decl, rt, options = {}) {
   };
 }
 
+// Evidence record for one returned candidate.
+//
+// `constraint_results` — not `proofs`. A boolean predicate that returned true
+// on the sampled configuration is a *result for this run*: not a proof, not
+// an independent measurement, and not a statement about unsampled points.
+// The field was renamed in H0 because the old name asserted an epistemic
+// status the engine does not establish (see docs/ESIR-v0.1.md §7).
 async function buildEvidence(e, decl, objectives, rt, env, index, total, admissibleCount) {
-  const proofs = [];
+  const constraintResults = [];
   for (const name of decl.subjectTo) {
     const c = rt.constraints.get(name);
     if (!c) continue;
@@ -307,7 +338,12 @@ async function buildEvidence(e, decl, objectives, rt, env, index, total, admissi
       const v = await evalExpr(expr, ce, rt.services, rt);
       return { check: describeExpr(expr), satisfied: truthy(v), value: v };
     }));
-    proofs.push({ constraint: name, checks, allSatisfied: checks.every((r) => r.satisfied) });
+    constraintResults.push({
+      constraint: name,
+      checks,
+      allSatisfied: checks.every((r) => r.satisfied),
+      evidenceKind: 'runtime_check',
+    });
   }
   return {
     strategy: `enumerate-filter-${decl.mode}`,
@@ -316,7 +352,7 @@ async function buildEvidence(e, decl, objectives, rt, env, index, total, admissi
     rank: index,
     objective: objectives.length > 0 ? { dir: objectives[0].dir, value: e.values[0] } : null,
     objectives: objectives.map((o, j) => ({ name: objectiveName(o, j), dir: o.dir, value: e.values[j] })),
-    proofs,
+    constraint_results: constraintResults,
     granularity: decl.evidence,
   };
 }

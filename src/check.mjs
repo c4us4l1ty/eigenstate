@@ -697,6 +697,29 @@ export function checkProgram(ast) {
     return node;
   }
 
+  // Fail-closed numeric argument typing for builtins (H0).
+  //
+  // Before this, every builtin's fallback branch assigned `{base:'any'}`
+  // without a diagnostic, so `abs("hello")`, `sqrt(true)`, `floor("x")`,
+  // `sin("x")` and `pow("x", 2)` passed `eigenstate check` with no error and
+  // only failed later inside rustc (or produced NaN in the interpreter).
+  //
+  // A *known* non-numeric argument is now an error. Two cases stay
+  // tolerated, both deliberate and documented (SYNTAX-v0.2 §5):
+  //   * `any` — indexing and other constructs outside the typed core;
+  //   * opaque mode — contract/law/budget bodies, which are declarations of
+  //     intent and tolerate free identifiers.
+  // Returns the argument type when numeric, else null.
+  function numericArgOf(node, builtin) {
+    const t = node ? node._type : null;
+    if (!t || t.base === 'any') return null;
+    if (!isNumeric(t)) {
+      err(`builtin '${builtin}': expected a numeric argument, got ${typeToString(t)}`);
+      return null;
+    }
+    return t;
+  }
+
   function checkBuiltinCall(node, name, env, opaque) {
     const arity = (want) => {
       if (node.args.length !== want) err(`call to builtin '${name}': expected ${want} argument(s), got ${node.args.length}`);
@@ -705,15 +728,18 @@ export function checkProgram(ast) {
       case 'abs': {
         arity(1);
         node.args = node.args.map((a) => checkExpr(a, env, opaque));
-        const t = node.args[0]?._type;
-        node._type = t && isNumeric(t) ? t : T_ANY_DIFF();
+        const t = numericArgOf(node.args[0], name);
+        if (t) node._type = { base: t.base, dim: cloneDim(t.dim) };
+        else node._type = T_ANY_DIFF();
         return node;
       }
       case 'min': case 'max': {
         arity(2);
         let l = node.args[0] ? checkExpr(node.args[0], env, opaque) : null;
         let r = node.args[1] ? checkExpr(node.args[1], env, opaque) : null;
-        if (l && r && isNumeric(l._type) && isNumeric(r._type)) {
+        const lt = numericArgOf(l, name);
+        const rt = numericArgOf(r, name);
+        if (lt && rt) {
           if (!sameUnit(l._type.dim, r._type.dim)) {
             if (isLiteralish(l)) l = literalAdopt(l, r._type);
             else if (isLiteralish(r)) r = literalAdopt(r, l._type);
@@ -723,14 +749,14 @@ export function checkProgram(ast) {
           if (base === 'real') { l = promote(l, 'real'); r = promote(r, 'real'); }
           node.args = [l, r];
           node._type = { base, dim: cloneDim(l._type.dim) };
-        } else { node._type = T_ANY_DIFF(); }
+        } else node._type = T_ANY_DIFF();
         return node;
       }
       case 'floor': case 'ceil': case 'round': {
         arity(1);
         node.args = node.args.map((a) => checkExpr(a, env, opaque));
-        const t = node.args[0]?._type;
-        if (t && isNumeric(t)) node._type = { base: 'int', dim: cloneDim(t.dim) };
+        const t = numericArgOf(node.args[0], name);
+        if (t) node._type = { base: 'int', dim: cloneDim(t.dim) };
         else node._type = T_ANY_DIFF();
         return node;
       }
@@ -738,7 +764,8 @@ export function checkProgram(ast) {
         arity(1);
         let a = node.args[0] ? checkExpr(node.args[0], env, opaque) : null;
         if (!a) { node._type = T_ANY_DIFF(); return node; }
-        if (isNumeric(a._type)) {
+        const at = numericArgOf(a, name);
+        if (at) {
           a = promote(a, 'real');
           node.args[0] = a;
           const out = new Map();
@@ -755,9 +782,9 @@ export function checkProgram(ast) {
         arity(2);
         if (node.args[0]) node.args[0] = checkExpr(node.args[0], env, opaque);
         if (node.args[1]) node.args[1] = expect(node.args[1], { base: 'int', dim: dimless() }, `exponent of 'pow'`, env, opaque);
-        const b = node.args[0]?._type;
+        const b = numericArgOf(node.args[0], name);
         const k = foldConstant(node.args[1]);
-        if (b && isNumeric(b)) {
+        if (b) {
           if (k !== null && Number.isInteger(k)) {
             const out = new Map();
             for (const [d, v] of b.dim) {
@@ -780,7 +807,7 @@ export function checkProgram(ast) {
         arity(1);
         let a = node.args[0] ? checkExpr(node.args[0], env, opaque) : null;
         if (!a) { node._type = T_ANY_DIFF(); return node; }
-        if (isNumeric(a._type)) {
+        if (numericArgOf(a, name)) {
           if (a._type.dim.size !== 0 && !isLiteralish(a)) {
             err(`builtin '${name}': argument must be dimensionless, got ${typeToString(a._type)}`);
           }
