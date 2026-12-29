@@ -30,6 +30,8 @@ const EXPECTED = {
   'pareto_thermal.es': { ok: true, lowers: true },
   // Fixed arrays: the numeric kernels' container. Values, not references.
   'burn_schedule.es': { ok: true, lowers: true },
+  // Named quantities: a checked dimension alias plus checked constants (I1).
+  'named_quantities.es': { ok: true, lowers: true },
   'certified_beam.es': { ok: true, lowers: false, refuses: /certify/ },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },

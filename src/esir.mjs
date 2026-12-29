@@ -391,7 +391,7 @@ export function buildEsir(ast, options = {}) {
   // `scope` is deliberately absent: the checker refuses a scope block, so it
   // cannot appear in a program that reaches this point.
   const inert = ast.decls
-    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Quantity', 'Store'].includes(d.kind))
+    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Store'].includes(d.kind))
     .map((d) => ({
       kind: d.kind.toLowerCase(),
       name: d.name || null,
@@ -422,6 +422,28 @@ export function buildEsir(ast, options = {}) {
     }),
   }));
 
+  // A quantity is a type alias plus constants, so the IR carries the
+  // dimension it names (already validated by the checker) and the values that
+  // became literals. A backend needs nothing else: the constants are numbers by
+  // the time a body is lowered.
+  const quantityNodes = ast.decls.filter((d) => d.kind === 'Quantity').map((d) => {
+    const dim = d.dims && d.dims[0];
+    const t = dim && dim._type;
+    return {
+      name: d.name,
+      dimension: dim ? dim.name : null,
+      unit: dim ? dim.unit : null,
+      type: t ? typeToEsir(t) : null,
+      facts: (d.facts || []).map((f) => ({
+        name: f.name,
+        value: f._value ?? null,
+        unit: f.unit || (f.expr && f.expr.unit) || null,
+        type: f._type ? typeToEsir(f._type) : null,
+      })),
+      status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+    };
+  });
+
   const recordNodes = records.map((d) => ({
     name: d.name,
     fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type) })),
@@ -432,7 +454,7 @@ export function buildEsir(ast, options = {}) {
     fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type), value: f._value ?? null })),
   }));
 
-  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, services: serviceNodes, checked });
+  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, services: serviceNodes, quantities: quantityNodes, checked });
 
   // Declaration status index (rule S1): one entry per named declaration.
   const status = {};
@@ -445,6 +467,9 @@ export function buildEsir(ast, options = {}) {
   for (const s of serviceNodes) status[`service:${s.name}`] = s.status;
   for (const i of inert) status[`${i.kind}:${i.name ?? '?'}`] = i.status;
   for (const c of costModels) status[`cost:${c.name}`] = STATUS.REGISTERED;
+  for (const q of ast.decls.filter((d) => d.kind === 'Quantity')) {
+    status[`quantity:${q.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
+  }
 
   const ir = {
     esir: ESIR_VERSION,
@@ -452,6 +477,7 @@ export function buildEsir(ast, options = {}) {
     checked,
     module: {
       records: recordNodes,
+      quantities: quantityNodes,
       spaces: spaceNodes,
       profiles: profileNodes,
       transforms,
@@ -467,6 +493,9 @@ export function buildEsir(ast, options = {}) {
       native: {
         refused: backendRefusals(ast, 'native'),
         lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array'],
+        // `quantity` is inert for *codegen* (a fact is a literal by the time a
+        // body is emitted) but statically checked as a declaration; the status
+        // record says which.
         inert: ['contract', 'capability', 'budget', 'law', 'quantity', 'cost'],
       },
     },
@@ -501,7 +530,7 @@ function foldLimit(node) {
   return foldConstant(node);
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -521,6 +550,10 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
       add('effects', t.name, STATUS.RUNTIME_CHECKED, 'interpreter',
         `effects: ${t.effects.join(', ')}; the native backend refuses them by name`);
     }
+  }
+  for (const q of quantities) {
+    add('quantity', q.name, q.status, 'type_checker',
+      `names dimension ${q.dimension} in ${q.unit}; every use of real<${q.name}> is the same dimension and unit, and its ${q.facts.length} fact(s) are checked constants`);
   }
   for (const c of constraintNodes) {
     add('constraint_predicate', c.name, STATUS.RUNTIME_CHECKED, 'search',
@@ -574,7 +607,8 @@ export function describeEsir(ir) {
   lines.push(`  module: ${m.records.length} record(s), ${m.spaces.length} space(s), ` +
     `${m.profiles.length} profile(s), ${m.transforms.length} transform(s), ` +
     `${m.services.length} service(s), ${m.constraints.length} constraint(s), ` +
-    `${m.searches.length} search(es)`);
+    `${m.searches.length} search(es)` +
+    (m.quantities.length ? `, ${m.quantities.length} quantit${m.quantities.length === 1 ? 'y' : 'ies'}` : ''));
   const withEffects = m.transforms.filter((t) => t.effects.length > 0);
   if (withEffects.length) {
     lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));

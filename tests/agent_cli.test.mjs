@@ -170,6 +170,9 @@ test('agent: diagnostic codes are stable, documented and used consistently', () 
   assert.equal(codeFor("operator '+': dimension mismatch — real<L> and real<T> cannot be combined"), 'ES0302');
   assert.equal(codeFor("operator '+': cannot combine real<km> and real<m> — same dimension, different units; convert one of them first, e.g. 'x'"), 'ES0303');
   assert.equal(codeFor("function 'f' may complete without returning real"), 'ES0301');
+  assert.equal(codeFor("quantity 'v': exactly one 'dimension' is required, found 2 — a quantity names one dimension"), 'ES0307');
+  assert.equal(codeFor("quantity 'v' fact 'f': needs a unit — a quantity's constant is a dimensioned value"), 'ES0307');
+  assert.equal(codeFor("parameter 'x' of 'f': 'v' is a quantity; write 'real<v>'"), 'ES0301');
   assert.equal(codeFor("scope 's': no engine executes a scope block; capabilities are recorded, not enforced — remove the scope or run its body directly"), 'ES0601');
   assert.match(codeFor('something else entirely'), /^ES\d{4}$/);
 

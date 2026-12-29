@@ -38,7 +38,7 @@ into your coding agent:
   `workflow`, `syntax`, `types`, `units`, `space`, `strategies`, `capabilities`,
   `memo`, `native`, `diagnostics`, `claims`.
 - **Fast loop:** `npm run test:fast` (~5 s: checker, units, lineage, IR,
-  certified search, agent CLI, example contract, arrays) before `npm test` (~50 s,
+  certified search, agent CLI, example contract, arrays, quantities) before `npm test` (~50 s,
   includes native parity). A single `check --json` takes about 95 ms on the
   reference workload (median of 7 on this checkout, process startup included),
   so the edit-check cycle is interactive.
@@ -68,9 +68,17 @@ program is refused with the fix. See
 [`examples/burn_schedule.es`](examples/burn_schedule.es) and §3 of
 [`docs/SYNTAX-v0.2.md`](docs/SYNTAX-v0.2.md).
 
+`quantity` is no longer a declaration that only records intent: it names one
+dimension by naming a unit of it, `real<q>` is a checked type alias for that
+unit, and its facts are constants folded where they are used, so the two
+engines cannot disagree about them
+([`examples/named_quantities.es`](examples/named_quantities.es)). `law`,
+`budget`, `contract`, `store` and `scope` are still registered-only, and the
+status table says so.
+
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays (257 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities (274 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents

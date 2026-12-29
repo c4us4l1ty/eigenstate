@@ -25,7 +25,8 @@ deterministic IR:
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
-| `module.inert` | declarations with **no executable semantics** (`law`, `contract`, `budget`, `capability`, `quantity`, `store`, `scope`) |
+| `module.inert` | declarations with **no executable semantics** (`law`, `contract`, `budget`, `capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen) |
+| `module.quantities` | each `quantity`: name, dimension, unit, resolved type, checked constants with their values, status (§1.17) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -421,6 +422,31 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   language, and a backend's refusal is a backend decision — which is why
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
+
+### 1.17 Quantities: a type alias the IR can certify
+
+`quantity` used to be listed among the inert declarations: parsed, registered,
+never checked. It is now the first kind to leave that list under I1.
+
+- **One dimension, named by a unit.** `quantity delta_v { dimension speed: km/s }`
+  registers an alias: inside a type annotation, `real<delta_v>` is
+  `real<km/s>` — same dimension, same canonical unit. The checker validates the
+  spelling against the unit table, so the alias cannot mean nothing.
+- **Facts are constants.** `escape = 11.2 km/s` is folded at check time and
+  substituted where the name appears; a fact whose unit is the wrong dimension
+  or whose value is not a literal is refused at the declaration.
+- **The IR carries the claim.** `module.quantities[]` records
+  `{name, dimension, unit, type, facts[], status}`, the status table reports
+  `quantity:<name>` = `statically_checked`, and the obligation record names the
+  discharger (`type_checker`). A backend needs nothing new: constants are
+  numbers by the time a body is lowered, which is why `quantity` stays in
+  `support.native.inert` (no code) while no longer being `registered` (no
+  enforcement).
+
+What a quantity does *not* do is worth stating, because the natural next guess
+is wrong: it adds no arithmetic (units already carry dimensions), it is not a
+value, and it carries no tolerance. `law` and `budget` remain registered — the
+next slices of I1.
 
 ### 1.16 Arrays: the first container, and what it changed in the IR
 

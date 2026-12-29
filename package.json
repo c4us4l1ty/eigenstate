@@ -13,10 +13,10 @@
     "check": "node bin/eigenstate.mjs check",
     "solve": "node bin/eigenstate.mjs solve",
     "compile": "node bin/eigenstate.mjs compile",
-    "test": "node --test tests/eigenstate.test.mjs tests/checker.test.mjs tests/native_parity.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/codegen_snapshot.test.mjs tests/differential.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs",
+    "test": "node --test tests/eigenstate.test.mjs tests/checker.test.mjs tests/native_parity.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/codegen_snapshot.test.mjs tests/differential.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs tests/quantities.test.mjs",
     "fuzz": "node tests/differential.test.mjs --fuzz 200",
     "crucible": "node bench/crucible_orbital.mjs",
-    "test:fast": "node --test tests/checker.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs",
+    "test:fast": "node --test tests/checker.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs tests/quantities.test.mjs",
     "doctor": "node bin/eigenstate.mjs doctor",
     "guide": "node bin/eigenstate.mjs guide"
   },

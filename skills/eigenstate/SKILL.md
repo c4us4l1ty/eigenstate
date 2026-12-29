@@ -135,6 +135,23 @@ Statements: `let` (optionally annotated) · assignment · element assignment
 Builtins: `abs min max floor ceil round sqrt pow sin cos exp log print`
 (interpreter-only: `len push`). `PI` is built in.
 
+**Quantities** name a dimension once and declare checked constants of it:
+
+```
+quantity delta_v {
+    dimension speed: km/s
+    escape = 11.2 km/s
+}
+fn burn(dv: real<delta_v>) -> real<s> { … }
+```
+
+`real<delta_v>` means `real<km/s>` (same dimension and unit), a fact is a
+constant folded at check time (so both engines see the same number), and a
+fact of the wrong dimension, without a unit, or with a non-literal value is
+refused at the declaration (`ES0307`, or `ES0302` for the dimension). A
+quantity is a type, not a value; the checker reports it `statically_checked`,
+not `registered`.
+
 **Arrays** are fixed-size and value-typed: `[T; N]` with a literal length,
 element type `int`/`real`/`bool`/enum, literal `[a, b, c]`, read `xs[i]`, write
 `xs[i] = v`. An index is an `int`; constant out-of-range indices are refused at
@@ -190,9 +207,12 @@ floor ceil` are not enclosable yet.
 
 `admit`, `refuse`, `observe`, `fit`, `replay`, `provide`, `race`, `par`,
 `service`, `store`, `len`, `push`, non-range `for` iterables, and
-`strategy certify`. Arrays and indexing are *not* on this list: they lower. `contract`, `capability`, `budget`, `law`, `quantity`,
-`cost` are accepted and **inert** in both engines. `scope` is refused at check
-time.
+`strategy certify`. Arrays and indexing are *not* on this list: they lower.
+The declarations below are not refused — they are accepted and inert.
+`contract`, `capability`, `budget`, `law`, `quantity`,
+`cost` are accepted and **inert** in both engines; `quantity` is checked as a
+declaration and inert for codegen (a fact is a literal before lowering).
+`scope` is refused at check time.
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

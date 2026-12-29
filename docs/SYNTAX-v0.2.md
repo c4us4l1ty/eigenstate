@@ -24,8 +24,10 @@ A v0.2 program is a sequence of declarations:
   sequential Rust functions; `task` carries no concurrency semantics);
 - `service` — a named table of methods, callable in the interpreter as
   `svc.method(args)` (see §4.6); the native backend refuses it by name;
-- `contract`, `quantity`, `law`, `store`, `budget` —
-  registration-level declarations with no executable effect (§6);
+- `quantity` — names one dimension and its canonical unit, and declares
+  checked constants of it (§3, *Named quantities*); usable as `real<q>`;
+- `contract`, `law`, `store`, `budget` —
+  registration-level declarations with no executable effect yet (§6);
 - `capability` — registered, with one load-bearing part: its name is the
   authority a `requires` clause names (§4.6b), checked at every gated call
   site. Its grants are recorded and never enforced. A `scope` block is
@@ -170,6 +172,48 @@ loop"), `for x in array` (the checker suggests `for i in 0..N-1`), `len`, and
 jagged or dynamically sized arrays. Each is a separate feature with its own
 cost model; none is needed to write the kernels, and each refusal names the
 alternative.
+
+### Named quantities
+
+A `quantity` names one dimension by naming a unit of it, and may declare
+constants of that dimension:
+
+```
+quantity delta_v {
+    dimension speed: km/s
+    escape = 11.2 km/s        // a checked constant, not a variable
+    leo = 7.8 km/s
+}
+
+fn burn_time(dv: real<delta_v>, a: real<m/s^2>) -> real<s> { return dv / a }
+```
+
+- **One dimension per quantity**, written as a unit spelling (`km/s`,
+  `km^3/s^2`, `m*s^-1`). Zero or two dimensions is `ES0307`; a unit the table
+  does not know is `ES0304`; a dimensionless spelling (`m/m`) is `ES0307`.
+  There is no "dimension vector" syntax that could not be printed back to a
+  reader, so the unit *is* the spelling.
+- **`real<q>` is a type.** It resolves to the dimension and canonical unit the
+  quantity declares, so it behaves exactly like `real<km/s>`: a value written in
+  another unit of the same dimension converts in a declared position, a value of
+  another dimension is `ES0302`, and arithmetic follows the unit rules.
+- **Facts are constants.** Each fact is a literal with a unit whose dimension
+  must equal the quantity's (`ES0302` otherwise); it is substituted where the
+  name is used, so both engines see a number and neither can disagree about
+  it. A derived expression (`escape = 2.0 * 5.6 km/s`) is refused — the unit of
+  a compound expression is not something this declaration spells out — and a
+  fact without a unit is refused.
+- **Names never lie.** A quantity may not take a unit's name (`quantity km`),
+  a record's name, or an enum dimension's name; a fact may not shadow a
+  builtin, a function, or an enum variant; two facts may not share a name. A
+  local variable may shadow a fact — the local wins, as it always did.
+- **Status.** `check --json` reports the declaration as `statically_checked`
+  and ESIR carries `module.quantities` (name, dimension, unit, facts) so the
+  claim is indexed by the IR rather than by a comment.
+
+A quantity is deliberately *not* a value (`print delta_v` is refused), carries
+no tolerance, and adds no arithmetic: units already carry dimensions, and a
+second mechanism for the same thing would be a second thing to trust.
 
 ### Units and conversion
 
@@ -385,7 +429,7 @@ claims that the count is a time.
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
 | `runtime_checked` | a predicate evaluated per sampled point; `constraint`, `eigenstate` |
-| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `quantity`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. |
+| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity` left this row: it is a checked type alias with checked constants (see below). |
 
 `registered` is a statement about the implementation, not a promise. A `law`
 in a program today documents intent; it does not constrain the search, and the
@@ -638,9 +682,11 @@ Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
   inside a branch is visible afterwards; use-before-`let` is an error.
-- `contract` clauses, `quantity` facts, `law` forms, and `budget` limits
-  are checked in an opaque mode where free identifiers are tolerated —
-  they are declarations of intent, not yet enforced obligations.
+- `contract` clauses, `law` forms, and `budget` limits are checked in an
+  opaque mode where free identifiers are tolerated — they are declarations of
+  intent, not yet enforced obligations. `quantity` is no longer in that list:
+  its dimension is validated against the unit table and its facts are checked
+  constants (§3).
 - Fixed arrays are checked and lowered (§3); what is outside the typed core
   is everything *around* them: no printing, no `for x in array`, no `len`, no
   slicing, no dynamic length, no jagged arrays. Service method values remain
@@ -678,9 +724,11 @@ Refused by name at compile time (never silently dropped): `admit`,
 with no meaning (`named` types other than records/enums). Indexing is no longer
 refused; what the checker refuses instead is an array the backend cannot copy
 element-wise (§3).
-Inert declarations (`contract`, `capability`, `budget`, `law`,
-`quantity`) are accepted and ignored — they register intent in the
-interpreter and have no executable effect in either engine's main path.
+Inert declarations (`contract`, `capability`, `budget`, `law`) are accepted
+and ignored — they register intent in the interpreter and have no executable
+effect in either engine's main path. `quantity` is inert **for codegen only**:
+the checker resolves it, and a fact is a literal by the time a body is
+emitted, so there is nothing left for a backend to lower.
 
 Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
 `@rustbin` npm packages under `node_modules` (which is why `npm install`

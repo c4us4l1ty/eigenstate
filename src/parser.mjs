@@ -497,6 +497,19 @@ class Parser {
   }
 
   // ---- 2501-grade declarations ----
+  //
+  // `quantity` names ONE dimension and the unit its values are written in:
+  //
+  //   quantity velocity {
+  //       dimension speed: km/s
+  //       escape = 11.2 km/s          // checked constant, usable by name
+  //   }
+  //
+  // The dimension payload is a *unit spelling*, not an expression: the
+  // dimension of a value is always stated by naming a unit of it (there is no
+  // "L T^-1" syntax that could be printed back to a reader), and a unit
+  // spelling is exactly what `real<km/s>` already accepts. Anything the unit
+  // table does not know is refused by the checker, not silently zeroed.
   parseQuantity() {
     this.expectKw('quantity');
     const name = this.expect(TT.IDENT).value;
@@ -507,7 +520,11 @@ class Parser {
       const t = this.cur();
       if (t.type === TT.KEYWORD && t.value === 'dimension') {
         this.eat();
-        dims.push(this.parseDimension());
+        const dname = this.expect(TT.IDENT).value;
+        this.expectPunct(':');
+        const spelling = this.parseUnitSpelling(`quantity '${name}' dimension '${dname}'`);
+        this.optSemi();
+        dims.push({ name: dname, unit: spelling.unit, line: spelling.line });
       } else {
         facts.push(this.parseFact());
       }
@@ -516,21 +533,46 @@ class Parser {
     return { kind: 'Quantity', name, dims, facts };
   }
 
-  parseDimension() {
-    const name = this.expect(TT.IDENT).value;
-    this.expectPunct(':');
-    const expr = this.parseExpr();
-    return { name, expr };
+  /**
+   * A unit spelling in declaration position: `km`, `km/s`, `km^3/s^2`,
+   * `m*s^-1`. Read with the same shape a literal's unit suffix has, so the
+   * two cannot drift.
+   */
+  parseUnitSpelling(what) {
+    const first = this.cur();
+    if (first.type !== TT.IDENT) this.fail(`${what}: expected a unit name, e.g. 'km/s'`, first);
+    let unit = this.eat().value;
+    while (this.at(TT.PUNCT, '^')) {
+      this.eat();
+      unit += `^${this.expect(TT.NUMBER).value}`;
+    }
+    while (this.at(TT.PUNCT, '/') || this.at(TT.PUNCT, '*')) {
+      const op = this.cur().value;
+      this.eat();
+      const next = this.cur();
+      if (next.type !== TT.IDENT) this.fail(`${what}: expected a unit name after '${op}'`, next);
+      unit += op + this.eat().value;
+      while (this.at(TT.PUNCT, '^')) {
+        this.eat();
+        unit += `^${this.expect(TT.NUMBER).value}`;
+      }
+    }
+    return { unit, line: first.line };
   }
 
   parseFact() {
+    const line = this.cur().line;
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('=');
     const expr = this.parseExpr();
+    // A trailing unit is accepted only when it is a *known* unit on the same
+    // line; otherwise the next fact's name would be swallowed as a unit.
     let unit = null;
-    if (this.at(TT.IDENT)) unit = this.eat().value;
+    if (this.at(TT.IDENT) && KNOWN_UNITS.has(this.cur().value) && this.cur().line === line) {
+      unit = this.eat().value;
+    }
     this.optSemi();
-    return { name, expr, unit };
+    return { name, expr, unit, line };
   }
 
   parseLaw() {

@@ -29,6 +29,7 @@ capability, rename an identifier — without parsing English.
 | `ES0304` | dimensions | unit with no known conversion factor | use a unit in `src/units.mjs`'s table |
 | `ES0305` | dimensions | conversion into an `int` target would truncate | convert into a `real`, then round explicitly |
 | `ES0306` | arrays | array length, element type, index, or iteration over an array is invalid | use a positive literal length, a supported element type, an in-range index, or `for i in 0..n-1` |
+| `ES0307` | quantities | a `quantity` is not a valid dimension alias (no dimension, more than one, unknown or dimensionless unit, a fact without a unit or non-literal value, a name that shadows a unit/record/enum) | declare exactly one `dimension name: unit` from the unit table, write facts as `name = <literal> <unit>` of that dimension, and pick a name that is not a unit |
 | `ES0401` | search | bounds, space, strategy, profile or objective is not a compile-time constant or is invalid | use literals or named constants |
 | `ES0402` | search | strategy or mode is not usable for this program | e.g. `mode pareto` needs two objectives; `grid` takes no count |
 | `ES0501` | purity | `@derive Memo` on a function that is not pure | remove the derive, or make the function pure |

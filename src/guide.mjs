@@ -59,7 +59,8 @@ Rules that save you a wasted turn:
   * A construct the checker accepts may still be refused by the native backend.
     \`check --json\` reports \`native.lowers\` and the refused names.
   * \`registered\` is not \`checked\`. \`law\`, \`contract\`, \`budget\`, \`capability\`,
-    \`quantity\`, \`store\` are parsed and recorded, not enforced.
+    \`store\` are parsed and recorded, not enforced. \`quantity\` is the
+    exception that proves the rule: it is checked, and the status says so.
   * Do not add syntax to satisfy an example. Add a test that fails without the
     change, then make it pass, then update the normative document that owns the
     behaviour.
@@ -73,9 +74,9 @@ Rules that save you a wasted turn:
     body: `# Surface syntax (v0.2 summary)
 
 Declarations: space · constraint · eigenstate · record · profile · cost ·
-fn / task · service · capability · and the registered-but-unenforced
-contract · quantity · law · store · scope · budget. \`@derive Memo\` prefixes a
-function.
+fn / task · service · capability · quantity (a checked dimension alias) · and
+the registered-but-unenforced contract · law · store · scope · budget.
+\`@derive Memo\` prefixes a function.
 
 Statements: let (optionally annotated) · assignment · element assignment
 (\`a[i] = e\`) · if/else · while · for x in lo..hi (inclusive) · return ·
@@ -104,7 +105,9 @@ Normative: docs/SYNTAX-v0.2.md. This summary is not a spec.`,
     body: `# Types and values
 
 int · real · bool · string · enum dimensions · record types · fixed arrays
-\`[T; N]\` (int/real/bool/enum elements, literal length, value semantics).
+\`[T; N]\` (int/real/bool/enum elements, literal length, value semantics) ·
+named quantities (\`real<q>\` where a \`quantity\` declares one dimension and
+its checked constants).
 There are **no generics, no modules, no dynamic or jagged arrays** — a program
 that needs them is outside the language, not a syntax problem to work around.
 
@@ -286,6 +289,8 @@ Codes (docs/DIAGNOSTICS.md is normative):
   ES0202  unknown declaration              ES0203  declaration used as a value
   ES0204  wrong argument count             ES0205  duplicate/missing name or field
   ES0301  type error                       ES0302  dimension mismatch
+  ES0303  same dimension, different units   ES0304  unknown unit factor
+  ES0306  array length/type/index           ES0307  quantity declaration
   ES0303  same dimension, different units  ES0304  unit with no known factor
   ES0305  conversion into an int truncates ES0401  design-space constant invalid
   ES0402  strategy or mode unusable        ES0501  @derive Memo on an impure fn

@@ -77,9 +77,10 @@ native compile works without a Rust toolchain.
 Printing arrays, `for x in array`, `len`, `push`, dynamic/jagged arrays,
 generics, modules, a standard library; native concurrency
 (`race`/`par` are interpreter-only); enforcement of `law`, `contract`,
-`budget`, `quantity`, `store`, `scope`; proof discharge; branch and bound
-outside the interpreter; calibrated energy/time cost models; candidate
-promotion. `compile --support` is the authoritative answer per program.
+`budget`, `store`, `scope` (`quantity` is enforced: a checked dimension alias
+with checked constants); proof discharge; branch and bound outside the
+interpreter; calibrated energy/time cost models; candidate promotion.
+`compile --support` is the authoritative answer per program.
 
 ## Definition of done
 

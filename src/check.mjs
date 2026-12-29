@@ -135,6 +135,11 @@ export function checkProgram(ast) {
     stores: new Map(),
     enumLit: new Map(),    // variant -> enumType (dim name)
     enumTypes: new Map(),  // dim name -> { space, dim, variants }
+    // A `quantity` names one dimension by naming a unit of it, and its facts
+    // become checked constants. Both registries are filled in the pre-pass so a
+    // signature may use a quantity declared later in the file.
+    quantities: new Map(), // name -> { name, dimName, dim, unit, decl }
+    consts: new Map(),     // fact name -> { value, dim, unit, quantity }
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
     costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
@@ -249,6 +254,58 @@ export function checkProgram(ast) {
             // under another. Refuse the conflict itself.
             err(`cfg field '${dim.name}' has conflicting types across spaces (${typeToString(ctx.cfgFields.get(dim.name))} vs ${typeToString(dim._type)}); a field name must have the same type in every space`);
           }
+        }
+        break;
+      }
+      case 'Quantity': {
+        dupTop('quantity', decl.name);
+        const dims = decl.dims || [];
+        if (dims.length !== 1) {
+          err(`quantity '${decl.name}': exactly one 'dimension' is required, found ${dims.length} — a quantity names one dimension`);
+          break;
+        }
+        const d = dims[0];
+        const dim = parseUnitChecked(d.unit, err, `quantity '${decl.name}' dimension '${d.name}'`);
+        if (!dim) break;
+        if (dim.size === 0) {
+          err(`quantity '${decl.name}': dimension '${d.name}' is dimensionless ('${d.unit}'); a quantity states a dimension`);
+          break;
+        }
+        d._type = T_NUM('real', dim, d.unit, unitScale(d.unit));
+        ctx.quantities.set(decl.name, { name: decl.name, dimName: d.name, dim, unit: d.unit, decl });
+        for (const fact of decl.facts || []) {
+          const what = `quantity '${decl.name}' fact '${fact.name}'`;
+          if (!fact.expr || fact.expr.kind !== 'Number') {
+            err(`${what}: a fact's value must be a literal with its unit, e.g. '${fact.name} = 11.2 ${d.unit}'; a derived constant belongs in code`);
+            continue;
+          }
+          const spelling = fact.unit || fact.expr.unit || null;
+          if (!spelling) {
+            err(`${what}: needs a unit — a quantity's constant is a dimensioned value, e.g. '${fact.name} = 11.2 ${d.unit}'`);
+            continue;
+          }
+          const fdim = parseUnitChecked(spelling, err, what);
+          if (!fdim) continue;
+          const value = foldConstant(fact.expr);
+          if (value === null || !Number.isFinite(value)) {
+            err(`${what}: must be a finite compile-time constant`);
+            continue;
+          }
+          if (!sameUnit(fdim, dim)) {
+            err(`${what}: is ${spelling}, but the quantity is ${d.unit} — dimension mismatch`);
+            continue;
+          }
+          if (ctx.consts.has(fact.name)) {
+            err(`duplicate constant '${fact.name}' (declared by quantity '${ctx.consts.get(fact.name).quantity}')`);
+            continue;
+          }
+          if (BUILTIN_NAMES.has(fact.name) || ctx.fns.has(fact.name) || ctx.enumLit.has(fact.name)) {
+            err(`${what}: '${fact.name}' is already a ${BUILTIN_NAMES.has(fact.name) ? 'builtin' : 'function or enum variant'}; a constant may not shadow it`);
+            continue;
+          }
+          ctx.consts.set(fact.name, { value, dim: fdim, unit: spelling, quantity: decl.name });
+          fact._value = value;
+          fact._type = T_NUM('real', fdim, spelling, unitScale(spelling));
         }
         break;
       }
@@ -372,6 +429,17 @@ export function checkProgram(ast) {
       default:
         break;
     }
+  }
+
+  // A quantity's *name* is a type-level alias for a unit spelling, so it must
+  // not be a unit (`real<km>` would silently mean the unit) and must not name a
+  // record or enum type (`real<X>` would then be ambiguous to a reader).
+  for (const q of ctx.quantities.values()) {
+    if (UNIT_DIMS[q.name] || BASE_DIMS.has(q.name)) {
+      err(`quantity '${q.name}': that name is already a unit; a quantity must be distinguishable from the unit it abbreviates`);
+    }
+    if (ctx.records.has(q.name)) err(`quantity '${q.name}': a record of the same name exists`);
+    if (ctx.enumTypes.has(q.name)) err(`quantity '${q.name}': an enum dimension of the same name exists`);
   }
 
   // ---------- @derive Memo purity analysis ----------
@@ -592,7 +660,10 @@ export function checkProgram(ast) {
     const targetUnit = lt.unit || rt.unit || 'target';
     const stem = rightNode && rightNode.kind === 'Ident' ? rightNode.name : 'rhs';
     const value = rightNode ? describeExpr(rightNode) : '…';
-    const hint = `let ${stem}_in_${targetUnit}: ${unitLabel(lt)} = ${value}`;
+    // The suggested binding must be an identifier: a unit like `km/s` is not.
+    // `b_in_km/s` was advice nobody could paste back.
+    const unitTag = targetUnit.replace(/\^/g, '').replace(/[*/]/g, '_per_').replace(/[^A-Za-z0-9_]/g, '');
+    const hint = `let ${stem}_in_${unitTag}: ${unitLabel(lt)} = ${value}`;
     err(`operator '${op}': cannot combine ${unitLabel(lt)} and ${unitLabel(rt)} — same dimension, different units; convert one of them first, e.g. '${hint}'`);
     return true;
   }
@@ -775,6 +846,23 @@ export function checkProgram(ast) {
       case 'Ident': {
         if (node.name === 'PI') { node._type = T_REAL(); return node; }
         if (env && env.has(node.name)) { node._type = env.get(node.name); return node; }
+        // A local shadows a quantity constant; the constant is the fallback, so
+        // `let escape = 0.0` inside a function means the local, not the fact.
+        if (ctx.consts.has(node.name)) {
+          // A quantity fact is a constant: substitute it as a literal carrying
+          // its unit, so every engine sees a number and conversions are the
+          // same ones a written literal would get.
+          const c = ctx.consts.get(node.name);
+          return {
+            kind: 'Number',
+            value: c.value,
+            isReal: true,
+            unit: c.unit,
+            line: node.line,
+            _type: T_NUM('real', c.dim, c.unit, unitScale(c.unit)),
+            _fromConstant: c.quantity,
+          };
+        }
         if (ctx.enumLit.has(node.name)) {
           node._type = { base: 'enumlit', enumType: ctx.enumLit.get(node.name) };
           return node;
@@ -1813,12 +1901,11 @@ export function checkProgram(ast) {
         if (decl.ensures) decl.ensures = checkExpr(decl.ensures, env, true);
         break;
       }
-      case 'Quantity': {
-        for (const fact of decl.facts || []) {
-          fact.expr = checkExpr(fact.expr, new Map(), true);
-        }
+      case 'Quantity':
+        // Dimension and facts were resolved in the pre-pass, where the names
+        // are needed before any signature is checked. Nothing is left to do:
+        // a quantity has no body, only a type alias and constants.
         break;
-      }
       case 'Law': {
         if (decl.form) decl.form = checkExpr(decl.form, new Map(), true);
         if (decl.tolerance) decl.tolerance = checkExpr(decl.tolerance, new Map(), true);
@@ -1893,6 +1980,10 @@ export function resolveTypeRef(ref, ctx, err, what) {
     // { base: 'real'|'int', unit: 'km/s' }
     const base = ref.base;
     if (!ref.unit) return base === 'int' ? T_INT() : T_REAL();
+    // A declared quantity stands for the unit it was declared with: `real<velocity>`
+    // is `real<km/s>` with the dimension checked once, at the declaration.
+    const quantity = ctx && ctx.quantities && ctx.quantities.get(ref.unit);
+    if (quantity) return T_NUM(base, quantity.dim, quantity.unit, unitScale(quantity.unit));
     const dim = parseUnitChecked(ref.unit, fail, what);
     // The unit string is kept on the type: `km` and `m` share the dimension `L`
     // and differ only here, which is what unit conversion acts on.
@@ -1911,6 +2002,10 @@ export function resolveTypeRef(ref, ctx, err, what) {
     return { base: 'enum', enumType: ref, variants: [...ctx.enumTypes.get(ref).variants] };
   }
   if (ctx && ctx.services && ctx.services.has(ref)) return { base: 'service', name: ref };
+  if (ctx && ctx.quantities && ctx.quantities.has(ref)) {
+    fail(`${what}: '${ref}' is a quantity; write 'real<${ref}>' or 'real<${ctx.quantities.get(ref).unit}>'`);
+    return { ...T_ANY };
+  }
   return { base: 'named', name: String(ref) };
 }
 
