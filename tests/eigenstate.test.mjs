@@ -114,6 +114,44 @@ test('thermo: report computes min heat and efficiency', () => {
 });
 
 // ---- solver ----
+test('capabilities: a gated service runs where its capability is declared', async () => {
+  const report = await evaluateProgram(parse(`
+    capability net { connect(url) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    fn main { print db.get(4) }
+  `));
+  assert.deepEqual(report.errors, []);
+  assert.equal(report.returns[0].value, undefined);
+});
+
+test('capabilities: the runtime refuses a gated call the checker would refuse', async () => {
+  // No `checkProgram` here on purpose: `evaluateProgram` is a public entry
+  // point, and skipping the checker must not grant authority the program never
+  // declared. `requires []` is the explicit "holds nothing" form (an absent
+  // clause inherits the program's authority), so this body reaches `db.get`
+  // with no capability at all.
+  const report = await evaluateProgram(parse(`
+    capability net { connect(url) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    fn narrow(k: int) requires [] -> int { return db.get(k) }
+    fn main { print narrow(2) }
+  `));
+  assert.ok(report.errors.some((e) => /service 'db' requires capability 'net', which is not held here/.test(e)),
+    report.errors.join(' | '));
+});
+
+test('capabilities: the runtime also refuses handing authority up to a callee', async () => {
+  // Same rule as the checker's: a body holding nothing may not enter a function
+  // that declares a capability, or `requires` would manufacture authority.
+  const report = await evaluateProgram(parse(`
+    capability net { connect(url) }
+    fn gated(k: int) -> int requires [net] { return k }
+    fn main requires [] { print gated(1) }
+  `));
+  assert.ok(report.errors.some((e) => /function 'gated' requires capability 'net', which is not held here/.test(e)),
+    report.errors.join(' | '));
+});
+
 test('solver: enumerateSpace over a bool and int', () => {
   const space = {
     dims: [

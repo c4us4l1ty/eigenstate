@@ -289,11 +289,36 @@ test('esir: a service is a module entry with runtime-checked methods', () => {
   assert.deepEqual(svc.methods[0].parameters.map((p) => p.name), ['k']);
   assert.equal(svc.methods[0].returns.base, 'int');
   assert.equal(ir.status['service:db'], STATUS.RUNTIME_CHECKED);
-  // The gap that matters: a call is not gated by a capability.
+  // A service that requires nothing is ungated, and the IR says so rather than
+  // leaving it to be inferred from silence.
+  assert.deepEqual(svc.capabilities, []);
   const gating = ir.obligations.find((o) => o.kind === 'capability_gating');
   assert.ok(gating, 'service calls must carry a capability_gating obligation');
   assert.equal(gating.status, STATUS.REGISTERED);
   assert.equal(gating.discharger, 'none');
+});
+
+test('esir: a gated service discharges capability_gating through the checker', () => {
+  const ir = esirOf(`
+    capability net { connect(url) }
+    service db requires [net] {
+        get(k: int) -> int { return k * 2 }
+    }
+    fn call_it(k: int) requires [net] -> int { return db.get(k) }
+    fn main { print call_it(3) }
+  `);
+  const svc = ir.module.services[0];
+  assert.deepEqual(svc.capabilities, ['net']);
+  const gating = ir.obligations.find((o) => o.kind === 'capability_gating');
+  assert.equal(gating.status, STATUS.STATICALLY_CHECKED);
+  assert.equal(gating.discharger, 'checker');
+  assert.match(gating.note, /callers must hold \[net\]/);
+  // The capability declaration itself stays registered: the *name* gates calls,
+  // its grants are still unenforced, and the record distinguishes them.
+  const cap = ir.module.inert.find((i) => i.kind === 'capability' && i.name === 'net');
+  assert.ok(cap, 'the capability declaration must still be recorded');
+  assert.equal(cap.status, STATUS.REGISTERED);
+  assert.match(cap.note, /grants are recorded, not enforced/);
 });
 
 test('esir: a scope block is refused at check time, not at runtime', () => {

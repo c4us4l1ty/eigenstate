@@ -269,10 +269,10 @@ state was worse than "unimplemented":
   checker's call graph — installed only while that service is checked, so two
   services may reuse a method name, and refused if a method shadows a top-level
   function.
-- **Calls are ungated.** `capability` and `scope` remain recorded-but-not-
-  enforced, so ESIR attaches a `capability_gating` obligation to every service
-  with status `registered` and `discharger: none`. That is the honest status:
-  the compiler does not check that a caller holds the capability.
+- **Calls are gated iff the service says so.** A service that declares
+  `requires [..]` gets a `capability_gating` obligation that the checker
+  discharges; a service with no requirements keeps `registered` / `none`, which
+  is the honest status. See §1.11 for the rules and what is still not enforced.
 
 `scope` is the exception to the "registered" pattern. It used to fail at
 *runtime* with `Unhandled declaration kind: Scope`, which meant a program that
@@ -339,6 +339,58 @@ under `tests/snapshots/`, scrubbing only the source path, the resolution line
 and the toolchain semver; `--update` regenerates them, so drift is a deliberate
 edit and not an accident. The suite is part of `npm test`.
 
+### 1.11 Capability gating: an obligation that is discharged, not described
+
+Until now `capability_gating` was an obligation every service carried with
+status `registered` and `discharger: none` — an accurate confession that
+`capability` and `scope` were recorded and never enforced. It is now discharged
+for the case that can be discharged statically, and the remaining gap is named
+in one sentence instead of implied by silence.
+
+The rules (`docs/SYNTAX-v0.2.md` §4.6b):
+
+- **Root authority is what the program declares.** The set of top-level
+  `capability` declarations is the authority the program holds; there is no
+  ambient authority beyond it. A `requires` list may only name declared
+  capabilities, so a service that needs authority the program never claimed is
+  refused at the declaration.
+- **`service s requires [a, b]`** gates every method call on the caller holding
+  all of `a, b`.
+- **`fn f requires [a, b]`** is the authority the body holds *and* a
+  precondition for entering it. `requires []` holds nothing; no clause inherits
+  the caller's set. Because the caller must already hold the list, entering a
+  gated callee can never manufacture authority the caller lacked — the failure
+  mode that made the first version of this rule wrong, and that the checker now
+  refuses (`fn main requires [] { gated(1) }` with `fn gated requires [net]`).
+- **Refusals name the body and the fix**, e.g.
+  `service 'db' method 'get' requires capability 'net', which function
+  'narrow' does not hold; add 'requires [net]' or widen the enclosing
+  'requires' list`.
+- **The interpreter repeats the check at runtime.** `eigenstate run` checks
+  first, but `evaluateProgram` is a public entry point; a caller that skips the
+  checker gets the same error rather than authority the program never declared.
+  This is the same rule as `strategyOf` (§1.7b): skipping the checker may change
+  *whether* a program runs, never *what it means*.
+
+In ESIR, a gated service now reports:
+
+```
+{"kind": "capability_gating", "subject": "db", "status": "statically_checked",
+ "discharger": "checker",
+ "note": "callers must hold [net]; every call site is checked and the runtime refuses a bypass"}
+```
+
+An ungated service keeps `registered` / `none` with the note `declares no
+required capabilities: calls are ungated, and this record says so`. A
+`capability` declaration stays in `module.inert` — its *name* is now load-bearing
+but its grants are still unenforced — and the entry carries a note saying
+exactly that, so "inert" cannot be read as "does nothing at all".
+
+**What this does not do.** The grants (`connect(url)`) are never checked; a
+capability cannot be attenuated by argument, delegated, or revoked; and `scope`
+remains refused rather than executed with its capabilities enforced. Authority
+is a static property of a call graph, not a runtime object.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -363,13 +415,14 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). `subsample` no longer materialises the space: positions are decoded, so memory is O(k + dimensions) and 17^8 configurations are sampled in milliseconds by both engines (§1.7b). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods). |
-| 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks and `contract`-annotated functions. |
+| 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, unchanged from v0.1 and listed so it is not forgotten:
 unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution
 engine with lineage and incremental invalidation, proof discharging (obligations
-are recorded, never consumed by a checker), and any search that is not a
-selection over enumerated grid positions.
+are recorded, never consumed by a checker), any search that is not a selection
+over enumerated grid positions, and capability grants, attenuation or revocation
+(§1.11).
 
 The generator's remaining surface is named in the table above. It now emits
 records, strings, recursion, dimensional signatures and memoized chains — the
@@ -395,7 +448,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **138/138 tests**, 250 fuzz
+Measured on this machine at the time of writing: **148/148 tests**, 250 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

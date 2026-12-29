@@ -24,11 +24,13 @@ A v0.2 program is a sequence of declarations:
   sequential Rust functions; `task` carries no concurrency semantics);
 - `service` — a named table of methods, callable in the interpreter as
   `svc.method(args)` (see §4.6); the native backend refuses it by name;
-- `contract`, `quantity`, `law`, `store`, `capability`, `budget` —
-  registration-level declarations with no executable effect (§6). A
-  `scope` block is *refused* at check time: no engine executes one, and
-  running a body while ignoring its capabilities would imply enforcement
-  that does not exist;
+- `contract`, `quantity`, `law`, `store`, `budget` —
+  registration-level declarations with no executable effect (§6);
+- `capability` — registered, with one load-bearing part: its name is the
+  authority a `requires` clause names (§4.6b), checked at every gated call
+  site. Its grants are recorded and never enforced. A `scope` block is
+  *refused* at check time: no engine executes one, and running a body while
+  ignoring its capabilities would imply enforcement that does not exist;
 - `@derive Name` prefix on a declaration (parsed and recorded; no code
   generation is attached to it yet).
 
@@ -284,7 +286,7 @@ claims that the count is a time.
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
 | `runtime_checked` | a predicate evaluated per sampled point; `constraint`, `eigenstate` |
-| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `capability`, `quantity`, `store`, `cost` |
+| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `quantity`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. |
 
 `registered` is a statement about the implementation, not a promise. A `law`
 in a program today documents intent; it does not constrain the search, and the
@@ -338,11 +340,65 @@ fn main { print db.get(3) }     // 6
   from `get(...)` elsewhere in the program.
 - Services are **interpreter-only**. The Rust backend refuses `service` by
   name, so a program that calls one must be run with `eigenstate run`.
-- **Capability gating is not implemented.** `capability` and `scope` are
-  recorded, never enforced, so a service call is ungated. ESIR records this as
-  a `capability_gating` obligation with status `registered` and
-  `discharger: none` (`docs/ESIR-v0.2.md` §1.8) — the compiler says so rather
-  than leaving it to be inferred from silence.
+
+### 4.6b Capabilities: gating that is checked, not annotated
+
+A capability is declared once and named where authority is required:
+
+```
+capability net { connect(url) }      // the program declares that it holds `net`
+service db requires [net] {          // ...and every caller must hold it
+    get(k: int) -> int { return k * 2 }
+}
+fn audited(k: int) requires [net] -> int { return db.get(k) }
+fn narrow(k: int) requires [disk] -> int { return db.get(k) }   // refused
+fn main { print audited(3) }
+```
+
+The rules, in full:
+
+- **Declaring a capability is what gives the program authority.** The set of
+  top-level `capability` declarations is the program's root authority; there is
+  no ambient authority beyond it.
+- **`service s requires [a, b]`** means no method of `s` is callable unless the
+  enclosing body holds every capability listed. With no clause the service is
+  ungated — and the evidence says so, rather than implying a gate it does not
+  have.
+- **`fn f requires [a, b]`** (on `fn` and `task`, either side of `->`) is both
+  the authority the body holds and a precondition for entering it: the caller
+  must hold every name in the list, so a body can never hand authority *up* to a
+  callee that declares more. `fn f requires []` is the explicit "holds nothing"
+  form; a function with no clause inherits the caller's authority.
+- **A `requires` list may only name declared capabilities.** Otherwise the
+  declaration is refused:
+  `service 'db' requires capability 'net', which no 'capability net'
+  declaration provides`.
+- **A gated call from a body that does not hold it is refused at the call site**,
+  naming the body and the fix:
+  `service 'db' method 'get' requires capability 'net', which function
+  'narrow' does not hold; add 'requires [net]' or widen the enclosing
+  'requires' list`. The same refusal covers a plain function call, so
+  `fn main requires [] { gated(1) }` cannot enter a `fn gated requires [net]`.
+- **The interpreter repeats the refusal at runtime.** `eigenstate run` checks
+  first, but `evaluateProgram` is a public entry point: a caller that skips the
+  checker gets the same error instead of authority the program never declared.
+- **`requires` is a check-time property and lowers to nothing.** The Rust backend
+  accepts the clause and emits byte-identical code with or without it
+  (`tests/fixtures/capability_gate.es` is snapshotted to prove it). Since the
+  backend refuses `service`, a compiled program cannot reach a gated service at
+  all; and every call the checker allowed was allowed by a static rule, so there
+  is nothing left to enforce at runtime in the native program.
+
+ESIR records the outcome honestly per service: a gated service carries a
+`capability_gating` obligation with status `statically_checked` and
+`discharger: checker`; an ungated one carries `registered` / `none`
+(`docs/ESIR-v0.2.md` §1.11).
+
+**What is still not enforced:** the *grants* inside a capability declaration
+(`connect(url)` names an operation and an argument) are recorded and never
+checked; a capability cannot be attenuated by argument or revoked at runtime;
+and `scope` — which would be the block-level form of the same idea — is still
+refused outright rather than executed with its capabilities enforced.
 
 ### 4.5 Search strategies
 

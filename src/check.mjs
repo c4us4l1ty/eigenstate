@@ -77,6 +77,7 @@ export function checkProgram(ast) {
     spaces: new Map(),     // name -> decl
     constraints: new Map(),
     services: new Map(),   // name -> Map method -> {params, ret}
+    serviceDecls: new Map(), // name -> Service decl (for its `requires` list)
     stores: new Map(),
     enumLit: new Map(),    // variant -> enumType (dim name)
     enumTypes: new Map(),  // dim name -> { space, dim, variants }
@@ -84,6 +85,49 @@ export function checkProgram(ast) {
     costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
     profileFields: new Map(), // field name -> type (union across profiles, first wins)
+    // Capability enforcement (ESIR-v0.2 §1.10). `root` is the authority the
+    // program declares by naming capabilities at top level; `held` is what the
+    // body being checked currently holds, and is narrowed by `fn f requires
+    // [a, b]`. `where` names that body, for the refusal message.
+    caps: new Set(),          // every capability the program declares
+    root: new Set(),          // the same set: top-level declarations ARE authority
+    held: new Set(),
+    where: 'the program',
+  };
+
+  // Declared capabilities are known before anything is checked, because a
+  // `requires` clause may appear textually before the declaration it names.
+  for (const decl of ast.decls) {
+    if (decl.kind === 'Capability') ctx.caps.add(decl.name);
+  }
+  ctx.root = new Set(ctx.caps);
+  ctx.held = new Set(ctx.caps);
+
+  /** Refuse a `requires` list that names something the program never declares. */
+  const checkCapabilityList = (names, what) => {
+    const seen = new Set();
+    for (const name of names || []) {
+      if (seen.has(name)) err(`${what}: capability '${name}' is listed twice`);
+      seen.add(name);
+      if (!ctx.caps.has(name)) {
+        err(`${what} requires capability '${name}', which no 'capability ${name}' declaration provides`);
+      }
+    }
+  };
+
+  /** Authority held inside `body(fn)`: the declared list narrows, it never adds. */
+  const heldInside = (decl) => (decl.capabilities
+    ? new Set(decl.capabilities)
+    : new Set(ctx.root));
+
+  /** Refuse a gated call from a body that does not hold the capability. */
+  const checkGating = (required, target) => {
+    for (const name of required || []) {
+      if (!ctx.held.has(name)) {
+        err(`${target} requires capability '${name}', which ${ctx.where} does not hold; `
+          + `add 'requires [${name}]' or widen the enclosing 'requires' list`);
+      }
+    }
   };
 
   // ---------- pre-pass: registry ----------
@@ -191,6 +235,7 @@ export function checkProgram(ast) {
           : resolveTypeRef(decl.ret, ctx, err, `return type of '${decl.name}'`);
         ctx.fns.set(decl.name, { params, ret, decl });
         decl._sig = { params, ret };
+        checkCapabilityList(decl.capabilities, `${decl.kind === 'Task' ? 'task' : 'function'} '${decl.name}'`);
         break;
       }
       case 'Service': {
@@ -209,6 +254,8 @@ export function checkProgram(ast) {
           m._sig = { params, ret };
         }
         ctx.services.set(decl.name, methods);
+        ctx.serviceDecls.set(decl.name, decl);
+        checkCapabilityList(decl.capabilities, `service '${decl.name}'`);
         break;
       }
       case 'Store':
@@ -709,6 +756,12 @@ export function checkProgram(ast) {
     }
     if (callee.kind === 'Ident' && ctx.fns.has(callee.name)) {
       const sig = ctx.fns.get(callee.name);
+      // `requires` on a function is both a precondition for entering it and the
+      // authority its body holds. Without the precondition a body that holds
+      // nothing could hand authority *up* to a callee that declares more —
+      // amplification, which is the one thing a capability rule must not allow.
+      checkGating(sig.decl && sig.decl.capabilities,
+        `${sig.service ? 'service' : 'function'} '${sig.service ? `${sig.service}.` : ''}${callee.name}'`);
       arity(sig.params.length, callee.name);
       node.args = node.args.map((a, i) =>
         i < sig.params.length ? expect(a, sig.params[i].type, `argument ${i + 1} ('${sig.params[i].name}') of '${callee.name}'`, env, opaque) : checkExpr(a, env, opaque));
@@ -722,6 +775,10 @@ export function checkProgram(ast) {
         const method = ctx.services.get(obj.name).get(callee.field);
         if (!method) err(`service '${obj.name}' has no method '${callee.field}'`);
         else {
+          // A gated service is callable only where its capabilities are held.
+          const svcDecl = ctx.serviceDecls.get(obj.name);
+          checkGating(svcDecl && svcDecl.capabilities,
+            `service '${obj.name}' method '${callee.field}'`);
           arity(method.params.length, `${obj.name}.${callee.field}`);
           node.args = node.args.map((a, i) =>
             i < method.params.length ? expect(a, method.params[i].type, `argument ${i + 1} of '${obj.name}.${callee.field}'`, env, opaque) : checkExpr(a, env, opaque));
@@ -1210,7 +1267,18 @@ export function checkProgram(ast) {
         const env = new Map();
         for (const p of sig.params) env.set(p.name, p.type);
         const fnCtx = { name: decl.name, ret: sig.ret };
-        checkBlock(decl.body, env, fnCtx);
+        // A declared `requires` list *narrows* the authority the body holds; a
+        // body without one inherits everything the program declares.
+        const outerHeld = ctx.held;
+        const outerWhere = ctx.where;
+        ctx.held = heldInside(decl);
+        ctx.where = `${decl.kind === 'Task' ? 'task' : 'function'} '${decl.name}'`;
+        try {
+          checkBlock(decl.body, env, fnCtx);
+        } finally {
+          ctx.held = outerHeld;
+          ctx.where = outerWhere;
+        }
         if (sig.ret && sig.ret.base !== 'void' && !guaranteedReturn(decl.body)) {
           err(`function '${decl.name}' may complete without returning ${typeToString(sig.ret)}`);
         }
@@ -1238,7 +1306,18 @@ export function checkProgram(ast) {
           const sig = methods.get(m.name);
           const env = new Map();
           for (const p of sig.params) env.set(p.name, p.type);
-          checkBlock(m.body, env, { name: `${decl.name}.${m.name}`, ret: sig.ret });
+          const outerHeld = ctx.held;
+          const outerWhere = ctx.where;
+          // A method body executes with the program's authority; `requires` on
+          // a service is about its *callers*, not about the method itself.
+          ctx.held = new Set(ctx.root);
+          ctx.where = `service '${decl.name}' method '${m.name}'`;
+          try {
+            checkBlock(m.body, env, { name: `${decl.name}.${m.name}`, ret: sig.ret });
+          } finally {
+            ctx.held = outerHeld;
+            ctx.where = outerWhere;
+          }
           if (sig.ret.base !== 'void' && !guaranteedReturn(m.body)) {
             err(`service method '${decl.name}.${m.name}' may complete without returning ${typeToString(sig.ret)}`);
           }

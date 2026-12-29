@@ -663,6 +663,50 @@ only route to the right semantics.
 
 Suite: 138/138 (was 133). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
+### 2026-12-29 — capability gating: from a confession to a check
+
+The gate table had one entry that read as an apology: every service carried a
+`capability_gating` obligation with status `registered` and `discharger: none`,
+because `capability` was recorded and never enforced. Capability is now
+load-bearing, and the discharge is real:
+
+- **Syntax.** `service db requires [net] { ... }` and `fn f requires [net] ->
+  int { ... }` (either side of `->`), with `requires []` meaning "holds
+  nothing".
+- **Semantics.** Top-level `capability` declarations are the program's root
+  authority — there is no ambient authority beyond them. A service's `requires`
+  list gates every method call on the caller holding all of it; a function's
+  `requires` list is both what its body holds and a precondition for entering it.
+  A `requires` list that names an undeclared capability is refused at the
+  declaration, and a gated call from a body that does not hold it is refused at
+  the call site with the fix in the message.
+- **Amplification was refused, not documented.** The first cut made `requires`
+  only a narrowing of the callee's own authority, which let `fn main requires
+  []` call `fn gated requires [net]` and *create* authority on entry. The
+  precondition closes it: `function 'gated' requires capability 'net', which
+  function 'main' does not hold`.
+- **The interpreter repeats the check.** `eigenstate run` checks first, but
+  `evaluateProgram` is a public entry point, so a caller that skips the checker
+  gets the same error instead of authority the program never declared — the same
+  rule `strategyOf` now follows for search strategies.
+- **ESIR tells the truth per service.** Gated: `statically_checked` /
+  `discharger: checker`, note naming the held set. Ungated: `registered` /
+  `none`, note saying the calls are ungated. A `capability` declaration stays in
+  the inert list, with a note that its *name* now gates calls while its grants
+  remain unenforced.
+- **`requires` lowers to nothing.** A check-time property must not change the
+  emitted program; `tests/fixtures/capability_gate.es` is snapshotted, so a
+  single changed byte in the generated Rust fails the suite. (A compiled program
+  cannot reach a gated service anyway: the backend refuses `service` by name.)
+
+Two parser details found while building it: `requires` is a KEYWORD token
+(contracts use it), and `optPunct` returns nothing, so `if (!this.optPunct(','))`
+silently broke every `requires [a, b]` list with two or more names — caught only
+because a test asked for a *repeated* name and got a parse error instead of a
+diagnostic.
+
+Suite: 148/148 (was 138). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -673,9 +717,10 @@ evidence consolidation, and ESIR v0.2 construction all landed the same day.
 Next, in dependency order: (a) an expression tree in ESIR, so the backend stops
 reading AST nodes at all — the remaining half of gate 1, now scoped precisely:
 the IR already carries structure, metadata and the support contract, and only
-expression bodies are missing; (b) capability enforcement for service calls,
-which is currently recorded as an undischarged `capability_gating` obligation;
-(c) a strategy whose guarantee does not come from sampling grid positions at
-all (interval arithmetic or branch-and-bound), which is the only way a search
-can claim more than "best of the points I looked at". MLIR/LLVM investigation comes after that, not
+expression bodies are missing; (b) a strategy whose guarantee does not come from
+sampling grid positions at all (interval arithmetic or branch-and-bound), which
+is the only way a search can claim more than "best of the points I looked at";
+(c) unit conversion and lineage, the two v0.1 gaps that no gate has touched:
+`km` and `m` share dimension `L` with no factor between them, and nothing
+records which measurement a candidate's evidence descends from. MLIR/LLVM investigation comes after that, not
 before — a downstream backend cannot compensate for a missing semantic layer.
