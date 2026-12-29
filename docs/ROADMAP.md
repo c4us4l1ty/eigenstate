@@ -533,6 +533,47 @@ Suite: 122/122 with both shapes in the default seed set. Fuzz seeds 1-200
 including the new shapes: 0 divergences, and the refusal messages named the
 expected construct in every case. Crucible PASS unchanged.
 
+### 2026-12-29 — services become reachable; `scope` becomes a refusal
+
+Probing the last uncovered constructs turned up that `service` was not merely
+"interpreter-only" — it was *unreachable*, and its bodies were only partly
+meaningful:
+
+- **`db.get(3)` did not resolve.** The checker registered the signatures and the
+  interpreter registered a method table, but identifier resolution never
+  consulted it: every service call died with `Unbound identifier 'db'`. A
+  service is now a value (its method table), so calls reach the implementation.
+- **Sibling calls failed twice over.** `twice` calling `get` was `unknown
+  function 'get'` at check time and `Unknown function 'get'` at runtime. Sibling
+  methods are now in scope inside a method body, in both the checker (installed
+  only for that service's check, so services may reuse method names) and the
+  interpreter (bound into the method's environment). A method that shadows a
+  top-level function or builtin is refused, because a bare call would otherwise
+  mean two different things in two places.
+- **ESIR did not see services at all**, so a program with one violated the
+  totality rule by omission. `services` is now a module entry (methods with
+  resolved signatures, `runtime_checked`), and every service carries a
+  `capability_gating` obligation with status `registered` and `discharger:
+  none` — the call is ungated, and the IR says so.
+- **`scope` failed at runtime, not at check time.** `Unhandled declaration kind:
+  Scope` meant a program that merely declared a scope could not run, with no
+  diagnostic naming the scope. It is now a checker error that names it and says
+  why: executing the body while ignoring its capabilities would imply
+  enforcement that does not exist; skipping it silently would drop code the
+  author wrote.
+
+Also fixed in the harness while adding the service/scope cases:
+
+- **A refused fixture that never parsed.** The dimension-mismatch case was
+  written as `quantity length { km: real<km> }`, which the grammar rejects, and
+  a `catch { continue; }` skipped it — so for several seeds the "refusal" test
+  was asserting nothing. The fixture uses a typed signature now, and a refused
+  case that fails to parse is a hard failure.
+- Each `effects` variant (admit, observe, fit, replay, service, all) is
+  generated at least once, asserted by a coverage test.
+
+Suite: 131/131 (was 122). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -540,11 +581,11 @@ expected construct in every case. Crucible PASS unchanged.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) `service` and `scope` — the last two constructs
-the generator cannot emit, both interpreter-only, both currently refused by name
-with no test that says so; (b) make the Rust backend consume ESIR nodes rather
+Next, in dependency order: (a) make the Rust backend consume ESIR nodes rather
 than the AST, with byte-identical output as the exit condition (`ESIR-v0.1.md`
-§13 item 1); (c) a strategy that does not materialise the enumerated space, so
-`subsample` stops being O(total) in memory. MLIR/LLVM
+§13 item 1) — the largest remaining structural item; (b) a strategy that does
+not materialise the enumerated space, so `subsample` stops being O(total) in
+memory; (c) capability enforcement for service calls, which is currently
+recorded as an undischarged `capability_gating` obligation. MLIR/LLVM
 investigation comes after that, not before — a downstream backend cannot
 compensate for a missing semantic layer.

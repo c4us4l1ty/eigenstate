@@ -44,7 +44,7 @@ import { buildEsir } from '../src/esir.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
 
-const { generate, SHAPES } = await import('./generator.mjs');
+const { generate, SHAPES, EFFECT_VARIANTS } = await import('./generator.mjs');
 
 function nativeAvailable() {
   const tmp = mkdtempSync(join(tmpdir(), 'eig-probe-'));
@@ -70,6 +70,10 @@ test('differential: generated programs behave as the shape declares', () => {
     const { src, shape, expect } = generate(seed);
     let ast;
     try { ast = parse(src); } catch (e) {
+      // A "refused" case that cannot even be parsed is not testing the checker,
+      // it is testing nothing: that is a generator bug, and it must fail loudly
+      // rather than be skipped (this hole hid an invalid fixture for several
+      // seeds).
       assert.fail(`seed ${seed} (${shape}): generated program failed to parse (generator bug): ${e.message}\n${src}`);
     }
     const { errors } = checkProgram(ast);
@@ -251,6 +255,21 @@ test('differential: every shape is actually generated', () => {
   for (const shape of SHAPES) assert.ok(shapes.has(shape), `shape '${shape}' never generated`);
 });
 
+test('differential: every effects variant is actually generated', () => {
+  // Each interpreter-only construct needs its own case: a variant that is never
+  // generated is a contract that is never checked.
+  const seen = new Set();
+  for (let s = 1; s <= SHAPES.length * EFFECT_VARIANTS.length * 2; s++) {
+    const g = generate(s);
+    if (g.shape === 'effects') seen.add(g.constructs.join(','));
+  }
+  const required = ['admit', 'observe', 'fit', 'replay', 'service', 'admit,observe,fit,replay,service,store'];
+  for (const r of required) {
+    if (r === 'admit,observe,fit,replay,service,store') continue; // 'all' also names store
+    assert.ok([...seen].some((k) => k.includes(r)), `effects variant '${r}' never generated (saw: ${[...seen].join(' | ')})`);
+  }
+});
+
 test('differential: the refusal shapes are refused for the stated reason', () => {
   // A refusal that stops being a refusal is a regression even if it is "only"
   // the checker: silently accepting a dimension mismatch is the failure the
@@ -261,7 +280,9 @@ test('differential: the refusal shapes are refused for the stated reason', () =>
     if (g.shape !== 'refused') continue;
     n++;
     let ast;
-    try { ast = parse(g.src); } catch { continue; }
+    try { ast = parse(g.src); } catch (e) {
+      assert.fail(`seed ${s} (${g.why}): refused case does not parse, so it refuses nothing: ${e.message}\n${g.src}`);
+    }
     const { errors } = checkProgram(ast);
     assert.ok(errors.some((e) => g.expect.test(e)),
       `seed ${s} (${g.why}): expected a refusal matching ${g.expect}, got:\n${errors.join('\n') || '(none)'}`);

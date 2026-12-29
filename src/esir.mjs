@@ -263,8 +263,29 @@ export function buildEsir(ast, options = {}) {
     name: d.name, unit: d.unit, calibration: d.calibration,
   }));
 
+  const serviceNodes = ast.decls.filter((d) => d.kind === 'Service').map((d) => ({
+    name: d.name,
+    methods: (d.methods || []).map((m) => {
+      // The checker annotates a method with `_sig` (service methods are not
+      // ordinary functions and never get `_type` on their parameters).
+      const sig = m._sig || {};
+      return {
+        name: m.name,
+        parameters: (sig.params || []).map((p) => ({ name: p.name, type: typeToEsir(p.type) })),
+        returns: typeToEsir(sig.ret),
+        statements: (m.body || []).length,
+      };
+    }),
+    // The interpreter calls service methods; the native backend refuses the
+    // declaration by name. A call is ungated: `capability`/`scope` are
+    // recorded, never enforced.
+    status: STATUS.RUNTIME_CHECKED,
+  }));
+
+  // `scope` is deliberately absent: the checker refuses a scope block, so it
+  // cannot appear in a program that reaches this point.
   const inert = ast.decls
-    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Quantity', 'Store', 'Scope'].includes(d.kind))
+    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Quantity', 'Store'].includes(d.kind))
     .map((d) => ({ kind: d.kind.toLowerCase(), name: d.name || null, status: STATUS.REGISTERED }));
 
   const spaceNodes = spaces.map((d) => ({
@@ -294,7 +315,7 @@ export function buildEsir(ast, options = {}) {
     fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type), value: f._value ?? null })),
   }));
 
-  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, checked });
+  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, services: serviceNodes, checked });
 
   // Declaration status index (rule S1): one entry per named declaration.
   const status = {};
@@ -304,6 +325,7 @@ export function buildEsir(ast, options = {}) {
   for (const t of transforms) status[`transform:${t.name}`] = t.status;
   for (const c of constraintNodes) status[`constraint:${c.name}`] = c.status;
   for (const s of searchNodes) status[`search:${s.space}:${s.mode}`] = s.status;
+  for (const s of serviceNodes) status[`service:${s.name}`] = s.status;
   for (const i of inert) status[`${i.kind}:${i.name ?? '?'}`] = i.status;
   for (const c of costModels) status[`cost:${c.name}`] = STATUS.REGISTERED;
 
@@ -316,6 +338,7 @@ export function buildEsir(ast, options = {}) {
       spaces: spaceNodes,
       profiles: profileNodes,
       transforms,
+      services: serviceNodes,
       constraints: constraintNodes,
       searches: searchNodes,
       costModels,
@@ -330,6 +353,7 @@ export function buildEsir(ast, options = {}) {
       memoizedTransforms: transforms.filter((t) => t.memoized).length,
       transformsWithEffects: transforms.filter((t) => t.effects.length > 0).length,
       spaces: spaceNodes.length,
+      services: serviceNodes.length,
       searches: searchNodes.length,
       obligations: obligations.length,
       unenforcedDeclarations: inert.length,
@@ -350,7 +374,7 @@ function foldLimit(node) {
   return null;
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -383,6 +407,12 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, che
         ? `best of ${s.sampleBudget} seeded points; no claim about points not sampled`
         : 'optimal over the sampled grid only; no claim about unsampled points');
   }
+  for (const svc of services) {
+    add('effects', svc.name, STATUS.RUNTIME_CHECKED, 'interpreter',
+      `service method calls execute in the interpreter; the native backend refuses 'service' by name`);
+    add('capability_gating', svc.name, STATUS.REGISTERED, 'none',
+      'service calls are ungated: capability and scope enforcement are not implemented');
+  }
   for (const d of inert) {
     add('declared_semantics', `${d.kind}:${d.name ?? '?'}`, STATUS.REGISTERED, 'none',
       'parsed and registered but not enforced by either engine (ESIR-v0.1 §2 S2)');
@@ -405,7 +435,8 @@ export function describeEsir(ir) {
   lines.push(`ESIR v${ir.esir} session${ir.source ? ` — ${ir.source}` : ''}${ir.checked ? '' : ' (unchecked)'}`);
   lines.push(`  module: ${m.records.length} record(s), ${m.spaces.length} space(s), ` +
     `${m.profiles.length} profile(s), ${m.transforms.length} transform(s), ` +
-    `${m.constraints.length} constraint(s), ${m.searches.length} search(es)`);
+    `${m.services.length} service(s), ${m.constraints.length} constraint(s), ` +
+    `${m.searches.length} search(es)`);
   const withEffects = m.transforms.filter((t) => t.effects.length > 0);
   if (withEffects.length) {
     lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));

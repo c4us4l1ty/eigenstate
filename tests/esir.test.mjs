@@ -274,3 +274,38 @@ test('strategy: subsample without a count, and grid with one, are both refused',
     assert.ok(errors.some((e) => re.test(e)), `${clause}: ${errors.join(' | ') || '(no error)'}`);
   }
 });
+
+test('esir: a service is a module entry with runtime-checked methods', () => {
+  const ir = esirOf(`
+    service db {
+        get(k: int) -> int { return k * 2 }
+    }
+    fn main { print db.get(3) }
+  `);
+  assert.equal(ir.module.services.length, 1);
+  const svc = ir.module.services[0];
+  assert.equal(svc.name, 'db');
+  assert.equal(svc.methods[0].name, 'get');
+  assert.deepEqual(svc.methods[0].parameters.map((p) => p.name), ['k']);
+  assert.equal(svc.methods[0].returns.base, 'int');
+  assert.equal(ir.status['service:db'], STATUS.RUNTIME_CHECKED);
+  // The gap that matters: a call is not gated by a capability.
+  const gating = ir.obligations.find((o) => o.kind === 'capability_gating');
+  assert.ok(gating, 'service calls must carry a capability_gating obligation');
+  assert.equal(gating.status, STATUS.REGISTERED);
+  assert.equal(gating.discharger, 'none');
+});
+
+test('esir: a scope block is refused at check time, not at runtime', () => {
+  const ast = parse(`
+    capability net { io }
+    scope sandbox {
+        capability io
+        print "inside"
+    }
+    fn main { print "outside" }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /scope 'sandbox': no engine executes a scope block/.test(e)),
+    errors.join(' | '));
+});

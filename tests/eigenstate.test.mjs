@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from '../src/parser.mjs';
+import { checkProgram } from '../src/check.mjs';
 import { tokenize, TT } from '../src/lexer.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { solveEigenstate, enumerateSpace } from '../src/solver.mjs';
@@ -519,4 +520,44 @@ test('runtime: integer zero has no signed zero (Rust i64 parity)', async () => {
   } finally { console.log = orig; }
   // i64 has no -0; a real zero does keep its sign in both engines.
   assert.deepEqual(lines, ['0', '-0']);
+});
+
+// ---- services: callable in the interpreter (ungated) ----
+test('services: a method call resolves and runs', async () => {
+  const src = `
+    service db {
+        get(k: int) -> int { return k * 2 }
+    }
+    fn main { print db.get(3) }
+  `;
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const report = await evaluateProgram(ast);
+  assert.deepEqual(report.errors, []);
+});
+
+test('services: a method may call its siblings', async () => {
+  const src = `
+    service db {
+        get(k: int) -> int { return k * 2 }
+        twice(k: int) -> int { return get(k) + get(k) }
+    }
+    fn main { print db.twice(2) }
+  `;
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const report = await evaluateProgram(ast);
+  assert.deepEqual(report.errors, []);
+});
+
+test('services: a method body is type-checked like a function body', () => {
+  const ast = parse(`
+    service db {
+        get(k: int) -> int { return "not an int" }
+    }
+    fn main { print db.get(1) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /return value of 'db.get': expected int, got string/.test(e)),
+    errors.join(' | '));
 });

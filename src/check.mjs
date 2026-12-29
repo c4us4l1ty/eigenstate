@@ -1218,6 +1218,22 @@ export function checkProgram(ast) {
       }
       case 'Service': {
         const methods = ctx.services.get(decl.name);
+        // A method body may call its siblings by name (`twice` calling `get`).
+        // The siblings are installed in `ctx.fns` only for the duration of this
+        // service's check, so two services may use the same method name without
+        // becoming ambiguous to each other; a sibling that shadows a top-level
+        // function is refused, because the body would then mean something
+        // different from a call of the same name elsewhere in the program.
+        const installed = [];
+        for (const m of decl.methods) {
+          if (ctx.fns.has(m.name) || BUILTIN_NAMES.has(m.name)) {
+            err(`service '${decl.name}': method '${m.name}' shadows a ${ctx.fns.has(m.name) ? 'function' : 'builtin'} of the same name`);
+            continue;
+          }
+          const sig = methods.get(m.name);
+          ctx.fns.set(m.name, { params: sig.params, ret: sig.ret, decl: m, service: decl.name });
+          installed.push(m.name);
+        }
         for (const m of decl.methods) {
           const sig = methods.get(m.name);
           const env = new Map();
@@ -1227,6 +1243,7 @@ export function checkProgram(ast) {
             err(`service method '${decl.name}.${m.name}' may complete without returning ${typeToString(sig.ret)}`);
           }
         }
+        for (const name of installed) ctx.fns.delete(name);
         break;
       }
       case 'Constraint': {
@@ -1264,6 +1281,14 @@ export function checkProgram(ast) {
         break;
       }
       case 'Scope': {
+        // A scope is parsed, capability-annotated and type-checked, but no
+        // engine executes one: the interpreter used to fail at *runtime* with
+        // "Unhandled declaration kind: Scope", and the native backend refuses
+        // it. Running the body without enforcing its capabilities would imply
+        // an enforcement that does not exist, and skipping it silently would
+        // drop code the author wrote. So it is refused here, where the author
+        // can see it (docs/ESIR-v0.2.md §3).
+        err(`scope '${decl.name}': no engine executes a scope block; capabilities are recorded, not enforced — remove the scope or run its body directly`);
         checkStmt(decl, new Map(), null);
         break;
       }
