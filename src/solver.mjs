@@ -7,6 +7,8 @@
 // extremal points.
 
 import { evalExpr, RuntimeError, truthy } from './runtime.mjs';
+import { describeExpr } from './exprtext.mjs';
+import { ESIR_VERSION } from './esir.mjs';
 
 // ---------------------------------------------------------------------------
 // Dimension sampling / enumeration
@@ -308,6 +310,9 @@ export async function solveEigenstate(decl, rt, options = {}) {
     objectives: Object.fromEntries(
       objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
     evidence: await buildEvidence(e, decl, objectives, rt, env, i, all.length, admissible.length),
+    // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
+    // returned true here is a runtime result for this run. Never "proven".
+    classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
   })));
 
   return {
@@ -317,6 +322,19 @@ export async function solveEigenstate(decl, rt, options = {}) {
     total: all.length,
     admissible: admissible.length,
     returned: eigenstates.length,
+    // S-1 (§8): name the strategy and the guarantee it actually provides.
+    strategy: 'exhaustive_enumeration',
+    guarantee: 'optimal_over_sampled_points',
+    // C-3 (§9): the objective is a declared cost model, and its calibration
+    // is stated rather than implied.
+    cost_model: decl.cost ? { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration } : null,
+    provenance: {
+      backend: 'interpreter',
+      esir: ESIR_VERSION,
+      resolution,
+      profile: decl.profile || null,
+      source: options.source ?? null,
+    },
     eigenstates,
   };
 }
@@ -336,7 +354,7 @@ async function buildEvidence(e, decl, objectives, rt, env, index, total, admissi
     const ce = { cfg: e.cfg, ...env };
     const checks = await Promise.all(c.body.map(async (expr) => {
       const v = await evalExpr(expr, ce, rt.services, rt);
-      return { check: describeExpr(expr), satisfied: truthy(v), value: v };
+      return { check: describeExpr(expr), satisfied: truthy(v) };
     }));
     constraintResults.push({
       constraint: name,
@@ -357,14 +375,3 @@ async function buildEvidence(e, decl, objectives, rt, env, index, total, admissi
   };
 }
 
-function describeExpr(node) {
-  switch (node.kind) {
-    case 'Binary': return `${describeExpr(node.left)} ${node.op} ${describeExpr(node.right)}`;
-    case 'Unary': return `${node.op}${describeExpr(node.operand)}`;
-    case 'Field': return `${describeExpr(node.object)}.${node.field}`;
-    case 'Ident': return node.name;
-    case 'Number': return String(node.value);
-    case 'Bool': return String(node.value);
-    default: return node.kind;
-  }
-}

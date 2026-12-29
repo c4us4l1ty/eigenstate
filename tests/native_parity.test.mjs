@@ -55,7 +55,7 @@ test('native: design_space search matches the interpreter exactly', async () => 
   assert.equal(native.returned, interp.returned);
   assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
   assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
-  assert.ok(native.eigenstates[0].constraint_results.every((p) => p.satisfied));
+  assert.ok(native.eigenstates[0].constraint_results.every((p) => p.allSatisfied));
 });
 
 test('native: orbital search matches the interpreter exactly', async () => {
@@ -70,7 +70,7 @@ test('native: orbital search matches the interpreter exactly', async () => {
   assert.equal(native.admissible, interp.admissible);
   assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
   assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
-  assert.ok(native.eigenstates[0].constraint_results.every((p) => p.satisfied));
+  assert.ok(native.eigenstates[0].constraint_results.every((p) => p.allSatisfied));
 });
 
 test('native: orbital result matches the hand-written Rust counterpart', async () => {

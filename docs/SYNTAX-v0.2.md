@@ -234,6 +234,58 @@ is the first declared objective, kept for compatibility.
 In both directions, if nothing is admissible the search returns nothing:
 hard constraints are never silently weakened to manufacture a winner.
 
+### 4.3 Cost models: what an objective counts, and whether it is calibrated
+
+An objective is a **declared model**, not a measurement. A search may name one:
+
+```
+cost work_model {
+    unit: "newton_iteration_equivalent"
+    calibration: "none"
+}
+
+eigenstate {
+    space orbital
+    cost work_model
+    minimize work(cfg.solver, cfg.steps) as work
+    ...
+}
+```
+
+- `unit` names what the number counts (iterations, bytes moved, one
+  "equivalent" operation); it is a string, not a dimensional quantity.
+- `calibration` states the relationship to measured time or energy:
+  `"none"` for an uncalibrated count, or a description of the measurement
+  (`"measured_on_x86_64_2026-12-29"`) when one exists.
+- Both fields are required and must be non-empty. A search that names a model
+  which was never declared is a checker error.
+- With no `cost` clause, every report carries
+  `unit: "uncalibrated", calibration: "none"` — the absence of a model is
+  stated, not implied.
+- A cost model has no executable effect in either engine; it travels with the
+  evidence (`cost_model` at search level, and per objective in ESIR).
+
+The flagship example's `work_model` counts one unit per Newton iteration and
+four per RK4 step and is labelled `calibration: "none"`. The Crucible reports
+propagator counts and wall-clock times in separate sections; no sentence in it
+claims that the count is a time.
+
+### 4.4 Declaration status
+
+`eigenstate check` prints a status for every declaration, and
+`eigenstate esir` prints the whole semantic graph (both described in
+`docs/ESIR-v0.2.md`). The statuses that matter here:
+
+| Status | Meaning |
+|---|---|
+| `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
+| `runtime_checked` | a predicate evaluated per sampled point; `constraint`, `eigenstate` |
+| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `capability`, `quantity`, `store`, `scope`, `cost` |
+
+`registered` is a statement about the implementation, not a promise. A `law`
+in a program today documents intent; it does not constrain the search, and the
+CLI says so.
+
 ### Non-finite objective values are refused (H0)
 
 NaN and ±Infinity are neither rankable in a way the evidence can represent
@@ -387,8 +439,17 @@ interpreter's order — then prints one JSON object per line per
 `eigenstate` search:
 
 ```json
-{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"objective":5.0},"constraint_results":[{"constraint":"energy_fidelity","satisfied":true},{"constraint":"trajectory_fidelity","satisfied":true}]}]}
+{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,
+ "strategy":"exhaustive_enumeration","guarantee":"optimal_over_sampled_points",
+ "cost_model":{"name":"work_model","unit":"newton_iteration_equivalent","calibration":"none"},
+ "provenance":{"backend":"native","esir":"0.2.0","resolution":16,"profile":"workstation","source":"examples/orbital_design.es"},
+ "eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"work":5.0},
+   "constraint_results":[{"constraint":"energy_fidelity","checks":[{"check":"energy_drift_relative(cfg.solver, cfg.steps) <= profile.energy_bound","satisfied":true}],"allSatisfied":true,"evidenceKind":"runtime_check"}],
+   "classification":{"energy_fidelity":"runtime_check"}}]}
 ```
+
+(as printed by the backend it is one line; wrapped here for reading.)
+
 
 When the program uses `@derive Memo`, one further line follows the search
 records: `{"memo":{"kepler_solve":{"hits":17,"misses":1}, ...}}` with
@@ -397,10 +458,19 @@ per-function counts sorted by name.
 `objective` is always a finite f64 (`5.0`, the first declared objective);
 `objectives` carries the full named vector; `profile` is the profile name
 or `null`. `constraint_results` — renamed from `proofs` in H0 — lists each
-declared constraint and whether its predicate returned true for this
-configuration. A `true` there is a *runtime result for this run*: not a
-proof, not an independent measurement, and not a statement about unsampled
-points. A refused search (non-finite objective, §4.2) emits
+declared constraint with every check it contains, evaluated once, plus
+`allSatisfied` and `evidenceKind`. The interpreter emits the **same** record
+field for field; the two engines disagreed on this shape until ESIR v0.2
+unified them, and `tests/differential.test.mjs` now compares the whole record.
+A `true` there is a *runtime result for this run*: not a proof, not an
+independent measurement, and not a statement about unsampled points.
+
+`strategy` names the algorithm (only `exhaustive_enumeration` exists today);
+`guarantee` names what it establishes (`optimal_over_sampled_points`, never
+global optimality); `cost_model` is the declared model or `null`; `provenance`
+records which backend, which ESIR version, which resolution, profile and source
+produced the record. A record is reproducible from those fields or it is not
+evidence. A refused search (non-finite objective, §4.2) emits
 `{"space":…,"error":…}` and exits 1 instead. `config` field types follow the
 space declaration (enum fields are strings). These records are the
 evidence a compiled program produces about its own search; comparing

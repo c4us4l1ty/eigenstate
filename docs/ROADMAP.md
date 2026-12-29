@@ -410,15 +410,74 @@ fixes.
 operands, `i64` overflow in optimized builds, signed-zero memo keys, and the
 interpreter-only constructs the backend refuses by name.
 
+### 2026-12-29 — ESIR v0.2: the semantic layer exists (gate 1, partly)
+
+`docs/ESIR-v0.1.md` §13 gate 1 asked for `src/esir.mjs` with a total mapping
+from the checked AST. That now exists, together with gates 2, 3, 4 and 6.
+`docs/ESIR-v0.2.md` is the ledger; this is the journal of what was measured.
+
+**Built:**
+
+- **`src/esir.mjs`** — `buildEsir(ast)` projects records, spaces, profiles,
+  transforms (parameters, return type, `memoized`, `calls`, `effects`,
+  `serviceCalls`), constraints (`cfg`/`profile` reads), searches (constraints,
+  objectives, mode, limit, granularity, strategy, guarantee), cost models,
+  and the set of *inert* declarations into one deterministic JSON document.
+  Dependency edges come from the call graph; `obligations` lists every claim
+  the program makes with a status and a discharger.
+- **Totality (S2).** An unmapped statement or expression kind **throws**.
+  Two tests inject synthetic kinds and assert the throw. This is the mechanism
+  that would have caught `admit` reaching the Rust backend as a comment.
+- **Status printing (S1).** `eigenstate check` prints a status per declaration
+  and a summary line; `eigenstate esir [--json]` prints the whole graph. `law`,
+  `contract`, `budget`, `capability`, `quantity`, `store`, `scope` print
+  `registered` and each produces a `declared_semantics` obligation with
+  `discharger: "none"`.
+- **Evidence classification and provenance.** Both engines now emit
+  `classification` per eigenstate (`runtime_check`) and, per search,
+  `strategy` (`exhaustive_enumeration`), `guarantee`
+  (`optimal_over_sampled_points`) and `provenance`
+  (`backend`, `esir`, `resolution`, `profile`, `source`).
+- **Cost-model typing (C-3).** New `cost <name> { unit: "…" calibration: "…" }`
+  declaration and `cost <name>` clause in `eigenstate`. Undeclared models are a
+  checker error; absent a model the objective reports
+  `unit: "uncalibrated"`. The flagship example declares `work_model` with
+  `calibration: "none"`.
+- **Differential testing in-repo (gate 6).** `tests/differential.test.mjs`
+  generates seeded legal programs and compares the engines on counts, every
+  objective, the full constraint-evidence record, classification and search
+  metadata. 12 seeds run in `npm test`; `npm run fuzz` runs 200.
+
+**Bug found by the new harness and fixed:** the engines emitted *different
+evidence shapes* for the same run — the interpreter nested `checks[]` per
+constraint, the native backend flattened one entry per check. Numbers agreed,
+so nothing caught it. The native backend now emits the identical record, with
+one predicate function per check evaluated exactly once (deriving
+`allSatisfied` from an extra conjunction call doubled evaluation and broke memo
+hit counts, which the memo-parity test caught within the same hour).
+
+**Suite:** 117/117 (was 99). Crucible PASS, `RESULT PARITY` and `MEMO PARITY`.
+Fuzz: seeds 1-200, 0 divergences, ~90 s.
+
+**Not done, and now tabulated** in `docs/ESIR-v0.2.md` §3: the Rust backend
+still consumes the AST, not ESIR (gate 1's exit condition is unmet); only one
+search strategy exists (gate 5); obligations are recorded but never discharged;
+unit conversion, lineage/incremental invalidation and non-enumerative search
+remain absent. The differential generator does not yet emit records, recursion,
+strings or dimensional arithmetic — the next gate, because the H0b hunt found
+three bugs in exactly that region.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
 **v0.2 track (2026-12-29):** checker + native compile gate, the
-incremental (memo) gate, the profiles/Pareto gate, and the H0 soundness /
-evidence consolidation all landed the same day. Next is ESIR construction
-(`ESIR-v0.1.md` §13 item 1): build `src/esir.mjs` with a total mapping from
-the checked AST and switch the Rust backend to consume ESIR nodes, with
-byte-identical output on the existing suite as the exit condition. MLIR/LLVM
+incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
+evidence consolidation, and ESIR v0.2 construction all landed the same day.
+Next, in dependency order: (a) widen the differential generator to records,
+recursion, strings and dimensional arithmetic; (b) make the Rust backend
+consume ESIR nodes rather than the AST, with byte-identical output as the exit
+condition (`ESIR-v0.1.md` §13 item 1); (c) a second search strategy with its
+guarantee stated, so `strategy` is not a field with one value forever. MLIR/LLVM
 investigation comes after that, not before — a downstream backend cannot
 compensate for a missing semantic layer.

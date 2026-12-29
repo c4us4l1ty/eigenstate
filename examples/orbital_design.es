@@ -254,11 +254,21 @@ constraint trajectory_fidelity {
     position_agreement_km(cfg.solver, cfg.steps) <= profile.agreement_bound_km
 }
 
+// The declared cost model for the objective below. It names what the number
+// counts and states that it has NOT been calibrated against measured time or
+// energy, so every report of this search carries `calibration: "none"` rather
+// than implying a measurement it never made (ESIR-v0.1 §9 C-3).
+cost work_model {
+    unit: "newton_iteration_equivalent"
+    calibration: "none"
+}
+
 eigenstate {
     space orbital
     profile workstation
     subject to [energy_fidelity, trajectory_fidelity]
-    minimize work(cfg.solver, cfg.steps)
+    cost work_model
+    minimize work(cfg.solver, cfg.steps) as work
     mode one
     limit 1
     evidence full

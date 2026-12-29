@@ -408,6 +408,7 @@ export class Runtime {
     this.fns = new Map();
     this.spaces = new Map();
     this.constraints = new Map();
+    this.costs = new Map();       // cost-model declarations (metadata only)
     this.contracts = new Map();
     this.services = new ServiceRegistry();
     this.states = new Map();       // state cells

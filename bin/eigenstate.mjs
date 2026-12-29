@@ -22,6 +22,7 @@ import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
 import { compileNative } from '../src/codegen/native.mjs';
+import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
 
 function main(argv) {
   const args = argv.slice(2);
@@ -37,6 +38,7 @@ function main(argv) {
     case 'check': return checkCmd(rest);
     case 'solve': return solveCmd(rest);
     case 'compile': return compileCmd(rest);
+    case 'esir': return esirCmd(rest);
     case '-h':
     case '--help':
       usage();
@@ -60,6 +62,9 @@ Usage:
      Check, then run the eigenstate design-space searches.
   eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>]
      Compile to a standalone native binary via the Rust backend.
+  eigenstate esir <file.es> [--json]
+     Check, then print the ESIR semantic graph: transforms, dependencies,
+     effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
      Needs a Rust toolchain on PATH or the @rustbin packages (npm install).
 
 The line-oriented v0.1 orbit-lab dialect (examples/kepler_period.es) is
@@ -138,7 +143,7 @@ async function runCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('run: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
-  const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16 });
+  const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16, source: files[0] });
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -159,8 +164,42 @@ async function checkCmd(args) {
     process.exit(1);
   }
   console.log(`OK: checked ${files[0]} (${ast.decls.length} declaration(s), no errors)`);
+  // Declaration status comes from ESIR (docs/ESIR-v0.2.md): the point is that
+  // a reader can see `law`/`contract` are merely registered, not checked.
+  const ir = buildEsir(ast, { source: files[0], checked: true });
   for (const d of ast.decls) {
-    console.log(`  ${d.kind.padEnd(14)} ${d.name || ''}`);
+    const status = statusForDecl(ir, d);
+    console.log(`  ${d.kind.padEnd(14)} ${(d.name || '').padEnd(28)} ${status}`);
+  }
+  const byStatus = new Map();
+  for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);
+  console.log(`  ESIR v${ir.esir}: ${ir.summary.transforms} transform(s), ` +
+    `${ir.dependencies.length} dependency edge(s), obligations: ` +
+    [...byStatus.entries()].map(([k, v]) => `${v} ${k}`).join(', '));
+  if (ir.module.inert.length) {
+    console.log(`  registered but unenforced: ` +
+      ir.module.inert.map((i) => `${i.kind}${i.name ? ' ' + i.name : ''}`).join(', '));
+  }
+}
+
+function statusForDecl(ir, d) {
+  const key = {
+    Record: `record:${d.name}`, Space: `space:${d.name}`, Profile: `profile:${d.name}`,
+    Fn: `transform:${d.name}`, Task: `transform:${d.name}`,
+    Constraint: `constraint:${d.name}`, Cost: `cost:${d.name}`,
+  }[d.kind] || (d.kind === 'Eigenstate' ? `search:${d.space}:${d.mode}` : `${d.kind.toLowerCase()}:${d.name}`);
+  return ir.status[key] || 'registered';
+}
+
+async function esirCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) { console.error('esir: missing <file.es>'); process.exit(1); }
+  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  const ir = buildEsir(ast, { source: files[0], checked: true });
+  if (flags.json) {
+    console.log(serializeEsir(ir));
+  } else {
+    console.log(describeEsir(ir));
   }
 }
 
@@ -168,7 +207,7 @@ async function solveCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('solve: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
-  const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16 });
+  const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16, source: files[0] });
   if (flags.json) {
     console.log(JSON.stringify(report.eigenstates, null, 2));
   } else {

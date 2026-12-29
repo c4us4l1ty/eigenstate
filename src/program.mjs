@@ -79,6 +79,11 @@ export async function evaluateProgram(ast, options = {}) {
         rt.fns.set(decl.name, fn);
         break;
       }
+      case 'Cost':
+        // A cost model has no runtime effect: it is metadata an objective
+        // carries so its calibration is stated rather than implied.
+        rt.costs.set(decl.name, { name: decl.name, unit: decl.unit, calibration: decl.calibration });
+        break;
       case 'Eigenstate':
         pendingEigenstates.push(decl);
         break;
@@ -111,7 +116,10 @@ export async function evaluateProgram(ast, options = {}) {
   // 4. execute pending eigenstate directives
   for (const decl of pendingEigenstates) {
     try {
-      const res = await solveEigenstate(decl, rt, { resolution: options.resolution ?? 16 });
+      const res = await solveEigenstate(decl, rt, {
+        resolution: options.resolution ?? 16,
+        source: options.source ?? null,
+      });
       report.eigenstates.push(res);
     } catch (e) {
       report.errors.push(`Eigenstate '${decl.space}': ${e.message}`);

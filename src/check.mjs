@@ -81,6 +81,7 @@ export function checkProgram(ast) {
     enumLit: new Map(),    // variant -> enumType (dim name)
     enumTypes: new Map(),  // dim name -> { space, dim, variants }
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
+    costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
     profileFields: new Map(), // field name -> type (union across profiles, first wins)
   };
@@ -214,6 +215,17 @@ export function checkProgram(ast) {
         dupTop('store', decl.name);
         ctx.stores.set(decl.name, decl);
         break;
+      case 'Cost': {
+        dupTop('cost', decl.name);
+        if (!decl.unit || decl.unit.length === 0) {
+          err(`cost model '${decl.name}': 'unit' must be a non-empty string naming what the objective counts`);
+        }
+        if (!decl.calibration || decl.calibration.length === 0) {
+          err(`cost model '${decl.name}': 'calibration' must be a non-empty string (use \"none\" when uncalibrated)`);
+        }
+        ctx.costs.set(decl.name, decl);
+        break;
+      }
       case 'Profile': {
         dupTop('profile', decl.name);
         const fields = new Map();
@@ -1048,6 +1060,18 @@ export function checkProgram(ast) {
     if (decl.profile) {
       profile = ctx.profiles.get(decl.profile) || null;
       if (!profile) err(`eigenstate search references unknown profile '${decl.profile}'`);
+    }
+    // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a declared model,
+    // not a measurement. Resolve the referenced model, or leave the objective
+    // explicitly uncalibrated so no report can imply a measurement.
+    decl.cost = null;
+    if (decl.costName) {
+      const model = ctx.costs.get(decl.costName);
+      if (!model) {
+        err(`eigenstate search references unknown cost model '${decl.costName}'`);
+      } else {
+        decl.cost = { name: model.name, unit: model.unit, calibration: model.calibration };
+      }
     }
     const objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
     const env = cfgEnv(space ? decl.space : null, decl.profile || null, outerEnv);

@@ -1,0 +1,218 @@
+// ESIR tests (src/esir.mjs): totality, statuses, dependencies, effects,
+// obligations, cost-model typing, and the serialised shape.
+//
+// The point of these tests is the spec's two invariants: construction is
+// TOTAL on checked programs (an unmapped kind throws rather than being
+// dropped), and every declaration carries an honest status (§2 S1/S2).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from '../src/parser.mjs';
+import { checkProgram } from '../src/check.mjs';
+import { buildEsir, serializeEsir, describeEsir, STATUS, ESIR_VERSION } from '../src/esir.mjs';
+
+const here = new URL('.', import.meta.url).pathname;
+const examplesDir = join(here, '..', 'examples');
+
+const esirOf = (src, opts = {}) => {
+  const ast = parse(src);
+  const { errors } = checkProgram(ast);
+  assert.deepEqual(errors, [], `expected a clean check: ${errors.join(' | ')}`);
+  return buildEsir(ast, { checked: true, ...opts });
+};
+
+const exampleFiles = readdirSync(examplesDir).filter((f) => f.endsWith('.es'));
+
+test('esir: construction is total over every accepted example', () => {
+  for (const f of exampleFiles) {
+    const src = readFileSync(join(examplesDir, f), 'utf8');
+    let ast;
+    try { ast = parse(src); } catch { continue; } // negative examples are allowed to fail
+    const { errors } = checkProgram(ast);
+    if (errors.length > 0) continue; // orbital_wrong_units is meant to fail
+    const ir = buildEsir(ast, { source: f, checked: true });
+    assert.equal(ir.esir, ESIR_VERSION);
+    assert.equal(ir.module.transforms.length,
+      ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task').length,
+      `${f}: every function must appear as a transform`);
+  }
+});
+
+test('esir: an unmapped statement kind throws instead of being dropped', () => {
+  const ast = parse(`fn f(x: int) -> int { return x }`);
+  checkProgram(ast);
+  ast.decls[0].body.push({ kind: 'SomethingNew' });
+  assert.throws(() => buildEsir(ast, { checked: true }),
+    /ESIR: no mapping for statement kind 'SomethingNew'/);
+});
+
+test('esir: an unmapped expression kind throws too', () => {
+  const ast = parse(`fn f(x: int) -> int { return x }`);
+  checkProgram(ast);
+  ast.decls[0].body[0].expr = { kind: 'QuantumLiteral' };
+  assert.throws(() => buildEsir(ast, { checked: true }),
+    /ESIR: no mapping for expression kind 'QuantumLiteral'/);
+});
+
+test('esir: dependency edges follow the call graph', () => {
+  const ir = esirOf(`
+    fn a(x: int) -> int { return x + 1 }
+    fn b(y: int) -> int { return a(y) }
+    fn main { print b(1) }
+  `);
+  const edges = ir.dependencies.map((d) => `${d.from}->${d.to}`).sort();
+  assert.deepEqual(edges, ['b->a', 'main->b']);
+});
+
+test('esir: effects are recorded per transform, not globally', () => {
+  const ir = esirOf(`
+    fn quiet(x: int) -> int { return x }
+    fn loud(x: int) -> int { print x return x }
+    fn main { print loud(quiet(1)) }
+  `);
+  const byName = Object.fromEntries(ir.module.transforms.map((t) => [t.name, t]));
+  assert.deepEqual(byName.quiet.effects, []);
+  assert.deepEqual(byName.loud.effects, ['print']);
+  assert.deepEqual(byName.main.effects, ['print']);
+});
+
+test('esir: cfg and profile reads are attributed to the constraint', () => {
+  const ir = esirOf(`
+    space s { x: real in [0.0, 1.0] }
+    profile p { bound: real = 0.5 }
+    constraint c { cfg.x <= profile.bound }
+    eigenstate { space s profile p subject to [c] minimize cfg.x as o mode all }
+    fn main { print "m" }
+  `);
+  const c = ir.module.constraints[0];
+  assert.deepEqual(c.cfgReads, ['x']);
+  assert.deepEqual(c.profileReads, ['bound']);
+  assert.equal(c.status, STATUS.RUNTIME_CHECKED);
+});
+
+test('esir: inert declarations are registered, never claimed as checked', () => {
+  const ir = esirOf(`
+    law conservation { energy = mu_earth tolerance 1e-9 }
+    budget small = 5
+    space s { x: int in [1, 2] }
+    eigenstate { space s minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
+  assert.equal(ir.status['law:conservation'], STATUS.REGISTERED);
+  assert.equal(ir.status['budget:small'], STATUS.REGISTERED);
+  const ob = ir.obligations.find((o) => o.kind === 'declared_semantics' && /conservation/.test(o.subject));
+  assert.ok(ob, 'a law must produce a declared_semantics obligation');
+  assert.equal(ob.status, STATUS.REGISTERED);
+  assert.equal(ob.discharger, 'none');
+  assert.match(ob.note, /not enforced/);
+});
+
+test('esir: search records strategy, guarantee and uncalibrated cost by default', () => {
+  const ir = esirOf(`
+    space s { x: int in [1, 3] }
+    eigenstate { space s minimize cfg.x as work mode one }
+    fn main { print "m" }
+  `);
+  const s = ir.module.searches[0];
+  assert.equal(s.strategy, 'exhaustive_enumeration');
+  assert.equal(s.guarantee, 'optimal_over_sampled_points');
+  assert.equal(s.objectives[0].calibration, 'none');
+  assert.equal(s.objectives[0].unit, 'uncalibrated');
+  const ob = ir.obligations.find((o) => o.kind === 'optimality_scope');
+  assert.ok(ob, 'the sampled-optimality boundary must be an obligation');
+});
+
+test('esir: a declared cost model is carried onto the objective', () => {
+  const ir = esirOf(`
+    space s { x: int in [1, 3] }
+    cost work_model { unit: "iterations" calibration: "measured_on_x86_64" }
+    eigenstate { space s cost work_model minimize cfg.x as work mode one }
+    fn main { print "m" }
+  `);
+  const o = ir.module.searches[0].objectives[0];
+  assert.equal(o.costModel, 'work_model');
+  assert.equal(o.unit, 'iterations');
+  assert.equal(o.calibration, 'measured_on_x86_64');
+  assert.equal(ir.status['cost:work_model'], STATUS.REGISTERED);
+});
+
+test('esir: purity obligation exists only for memoized transforms', () => {
+  const ir = esirOf(`
+    @derive Memo fn m(x: int) -> int { return x }
+    fn plain(x: int) -> int { return x }
+    fn main { print m(1) + plain(2) }
+  `);
+  const purity = ir.obligations.filter((o) => o.kind === 'purity').map((o) => o.subject);
+  assert.deepEqual(purity, ['m']);
+});
+
+test('esir: serialisation is stable JSON with a summary', () => {
+  const ir = esirOf(`
+    space s { x: int in [1, 2] }
+    eigenstate { space s minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `, { source: 'inline' });
+  const text = serializeEsir(ir);
+  const back = JSON.parse(text);
+  assert.equal(back.esir, ESIR_VERSION);
+  assert.equal(back.source, 'inline');
+  assert.equal(typeof back.summary.obligations, 'number');
+  // keys are sorted in the status index so serialisation is deterministic
+  assert.deepEqual(Object.keys(back.status), [...Object.keys(back.status)].sort());
+  assert.match(describeEsir(ir), /ESIR v0\.2\.0/);
+});
+
+test('esir: the flagship example exposes its cost model and sampled guarantee', () => {
+  const src = readFileSync(join(examplesDir, 'orbital_design.es'), 'utf8');
+  const ir = esirOf(src, { source: 'orbital_design.es' });
+  const s = ir.module.searches[0];
+  assert.equal(s.objectives[0].costModel, 'work_model');
+  assert.equal(s.objectives[0].calibration, 'none');
+  assert.equal(s.guarantee, 'optimal_over_sampled_points');
+  assert.equal(ir.status['cost:work_model'], STATUS.REGISTERED);
+  // the propagator stack is memoized and purity-checked
+  const memo = ir.module.transforms.filter((t) => t.memoized).map((t) => t.name).sort();
+  assert.deepEqual(memo, ['analytic_state', 'energy_drift_relative', 'final_state',
+    'kepler_solve', 'position_agreement_km', 'rk4_state']);
+});
+
+test('cost model: an undeclared model is refused, not ignored', () => {
+  const ast = parse(`
+    space s { x: int in [1, 2] }
+    eigenstate { space s cost missing_model minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /unknown cost model 'missing_model'/.test(e)), errors.join(' | '));
+});
+
+test('cost model: empty unit or calibration is refused', () => {
+  for (const bad of [
+    'cost m { unit: "" calibration: "none" }',
+    'cost m { unit: "counts" calibration: "" }',
+  ]) {
+    const ast = parse(`${bad}
+      fn main { print "m" }`);
+    const { errors } = checkProgram(ast);
+    assert.ok(errors.length > 0, `expected a refusal for: ${bad}`);
+    assert.ok(errors.some((e) => /cost model 'm'/.test(e)), errors.join(' | '));
+  }
+});
+
+test('check CLI prints a status per declaration and marks inert ones registered', () => {
+  const src = `
+    law conservation { energy = mu tolerance 1e-9 }
+    space s { x: int in [1, 2] }
+    eigenstate { space s minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `;
+  const { ast } = { ast: parse(src) };
+  const { errors } = checkProgram(ast);
+  assert.deepEqual(errors, []);
+  const ir = buildEsir(ast, { checked: true });
+  assert.equal(ir.status['law:conservation'], 'registered');
+  assert.equal(ir.status['space:s'], 'statically_checked');
+  const text = describeEsir(ir);
+  assert.match(text, /registered but unenforced: law conservation/);
+});

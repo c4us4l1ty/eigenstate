@@ -1,0 +1,419 @@
+// Eigenstate — ESIR (Eigenstate Semantic Intermediate Representation)
+//
+// The layer docs/ESIR-v0.1.md specifies and that no previous version had.
+// It is built from the *checked* AST and is what names what a program means
+// in terms other than its syntax: typed transforms, the dependency edges
+// between them, the effects each requires, the obligations each carries, and
+// — crucially — the epistemic *status* of every declaration.
+//
+// Two rules from the spec are enforced here, not documented and forgotten:
+//
+//   S1. Every declaration carries a status from the lattice below, and the
+//       status is printed by `eigenstate check`, so a reader can see that
+//       `law`/`contract`/`budget` are `registered` rather than checked.
+//   S2. Construction is total on declarations and statements: an unmapped
+//       kind throws. A construct cannot be silently dropped on the way into
+//       the IR (the failure mode that let `admit` reach the Rust backend as
+//       a comment in an earlier version).
+//
+// This module does not lower anything. It is a read-only projection of the
+// checked program: `test/esir.test.mjs` asserts totality over every example
+// and fixture, and the Rust backend still consumes the AST (ESIR-v0.1 §13
+// item 1 is only partly done — see docs/ESIR-v0.2.md).
+
+import { unitToString } from './units.mjs';
+
+export const ESIR_VERSION = '0.2.0';
+
+// The status lattice from ESIR-v0.1 §2, weakest first.
+export const STATUS = Object.freeze({
+  REGISTERED: 'registered',
+  UNCHECKED: 'unchecked',
+  RUNTIME_CHECKED: 'runtime_checked',
+  STATICALLY_CHECKED: 'statically_checked',
+  FORMALLY_PROVEN: 'formally_proven',
+  EMPIRICALLY_VALIDATED: 'empirically_validated',
+});
+
+const STATUS_RANK = new Map(Object.values(STATUS).map((s, i) => [s, i]));
+
+export function statusRank(s) {
+  return STATUS_RANK.has(s) ? STATUS_RANK.get(s) : -1;
+}
+
+// ---------------------------------------------------------------------------
+// Type rendering
+// ---------------------------------------------------------------------------
+
+export function typeToEsir(t) {
+  if (!t) return { base: 'void', dimension: '1' };
+  if (t.base === 'any') return { base: 'unknown', dimension: 'unknown' };
+  if (t.base === 'record') return { base: 'record', name: t.record || t.name };
+  if (t.base === 'enum' || t.base === 'enumlit') {
+    return { base: 'enum', name: t.enumType };
+  }
+  if (t.base === 'int' || t.base === 'real') {
+    return { base: t.base, dimension: t.dim ? renderDim(t.dim) : '1' };
+  }
+  return { base: t.base };
+}
+
+function renderDim(dim) {
+  if (!dim || dim.size === 0) return '1';
+  const s = unitToString(dim);
+  return s && s.length ? s : '1';
+}
+
+// ---------------------------------------------------------------------------
+// Traversal: what a body calls, requires, and reads
+// ---------------------------------------------------------------------------
+
+const EFFECT_STATEMENTS = Object.freeze({
+  PrintStmt: 'print',
+  Admit: 'admit',
+  Refuse: 'refuse',
+  Observe: 'observe',
+  Fit: 'fit',
+  Replay: 'replay',
+  Provide: 'provide',
+  Race: 'race',
+  Par: 'par',
+  Scope: 'scope',
+});
+
+export function collectFacts(body, userFns, services = new Set(), mode = 'stmts') {
+  const calls = new Set();
+  const effects = new Set();
+  const cfgReads = new Set();
+  const profileReads = new Set();
+  const serviceCalls = new Set();
+
+  // Statement kinds are enumerated so an unmapped one is a construction
+  // error rather than a silent omission (rule S2).
+  const visitStmt = (s) => {
+    if (!s || typeof s !== 'object') return;
+    const eff = EFFECT_STATEMENTS[s.kind];
+    if (eff) effects.add(eff);
+    switch (s.kind) {
+      case 'Let': visitExpr(s.expr); break;
+      case 'Assign': visitExpr(s.expr); break;
+      case 'ExprStmt': visitExpr(s.expr); break;
+      case 'PrintStmt': visitExpr(s.expr); break;
+      case 'Return': if (s.expr) visitExpr(s.expr); break;
+      case 'If': visitExpr(s.test); (s.then || []).forEach(visitStmt); (s.else_ || []).forEach(visitStmt); break;
+      case 'While': visitExpr(s.test); (s.body || []).forEach(visitStmt); break;
+      case 'For': visitExpr(s.lo); visitExpr(s.hi); (s.body || []).forEach(visitStmt); break;
+      case 'Admit': visitExpr(s.expr); break;
+      case 'Refuse': visitExpr(s.expr); break;
+      case 'Observe': (s.pairs || []).forEach((p) => visitExpr(p.expr || p.value || p)); break;
+      case 'Fit': (s.inputs || []).forEach(visitExpr); break;
+      case 'Replay': break;
+      case 'Provide': break;
+      case 'Race': case 'Par': (s.body || s.exprs || s.branches || []).forEach((b) => (Array.isArray(b) ? b.forEach(visitStmt) : (b && b.body ? b.body.forEach(visitStmt) : visitExpr(b)))); break;
+      case 'Scope': (s.body || []).forEach(visitStmt); break;
+      case 'Space': case 'Constraint': case 'Contract': case 'Service':
+        // declarations may appear inside a scope; their bodies are summarised
+        break;
+      case 'EigenstateStmt':
+        // a search declared inside a function body: summarised at module level
+        break;
+      case 'Dim': break;
+      default:
+        throw new Error(`ESIR: no mapping for statement kind '${s.kind}'`);
+    }
+  };
+
+  const visitExpr = (e) => {
+    if (!e || typeof e !== 'object') return;
+    switch (e.kind) {
+      case 'Number': case 'String': case 'Bool': return;
+      case 'Ident': return;
+      case 'Cast': visitExpr(e.expr); return;
+      case 'Unary': visitExpr(e.operand); return;
+      case 'Binary': visitExpr(e.left); visitExpr(e.right); return;
+      case 'Field': {
+        if (e.object && e.object.kind === 'Ident') {
+          if (e.object.name === 'cfg') cfgReads.add(e.field);
+          else if (e.object.name === 'profile') profileReads.add(e.field);
+        }
+        visitExpr(e.object);
+        return;
+      }
+      case 'RecordLit': (e.fields || []).forEach((f) => visitExpr(f.expr)); return;
+      case 'Index': visitExpr(e.object); visitExpr(e.index); return;
+      case 'Call': {
+        if (e.callee) {
+          if (e.callee.kind === 'Ident' && userFns.has(e.callee.name)) calls.add(e.callee.name);
+          if (e.callee.kind === 'Field' && e.callee.object && e.callee.object.kind === 'Ident'
+              && services.has(e.callee.object.name)) {
+            serviceCalls.add(`${e.callee.object.name}.${e.callee.field}`);
+          }
+        }
+        (e.args || []).forEach(visitExpr);
+        return;
+      }
+      default:
+        throw new Error(`ESIR: no mapping for expression kind '${e.kind}'`);
+    }
+  };
+  if (mode === 'exprs') (body || []).forEach(visitExpr);
+  else (body || []).forEach(visitStmt);
+  return {
+    calls: [...calls].sort(),
+    effects: [...effects].sort(),
+    cfgReads: [...cfgReads].sort(),
+    profileReads: [...profileReads].sort(),
+    serviceCalls: [...serviceCalls].sort(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+export function buildEsir(ast, options = {}) {
+  const source = options.source ?? null;
+  const checked = options.checked !== false;
+
+  const records = ast.decls.filter((d) => d.kind === 'Record');
+  const spaces = ast.decls.filter((d) => d.kind === 'Space');
+  const profiles = ast.decls.filter((d) => d.kind === 'Profile');
+  const fns = ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task');
+  const constraints = ast.decls.filter((d) => d.kind === 'Constraint');
+  const searches = ast.decls.filter((d) => d.kind === 'Eigenstate');
+  const services = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
+  const userFns = new Set(fns.map((d) => d.name));
+
+  const transforms = fns.map((d) => {
+    const facts = collectFacts(d.body, userFns, services);
+    const memoized = (d.derives || []).includes('Memo');
+    const sig = d._sig || {};
+    return {
+      name: d.name,
+      kind: d.kind === 'Task' ? 'task' : 'transform',
+      parameters: (sig.params || []).map((p) => ({ name: p.name, type: typeToEsir(p.type) })),
+      returns: typeToEsir(sig.ret),
+      memoized,
+      calls: facts.calls,
+      effects: facts.effects,
+      serviceCalls: facts.serviceCalls,
+      status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+    };
+  });
+
+  const transformOf = new Map(transforms.map((t) => [t.name, t]));
+
+  // Dependency edges: caller -> callee, restricted to transforms.
+  const dependencies = [];
+  for (const t of transforms) {
+    for (const callee of t.calls) {
+      if (transformOf.has(callee)) dependencies.push({ from: t.name, to: callee });
+    }
+  }
+
+  const constraintNodes = constraints.map((d) => {
+    // A constraint body is a list of *expressions*, not statements.
+    const facts = collectFacts(d.body, userFns, services, 'exprs');
+    return {
+      name: d.name,
+      checks: (d.body || []).length,
+      cfgReads: facts.cfgReads,
+      profileReads: facts.profileReads,
+      effects: facts.effects,
+      // A constraint is a predicate over a sampled configuration. Its
+      // results exist only for configurations the search actually visited.
+      status: STATUS.RUNTIME_CHECKED,
+    };
+  });
+
+  const searchNodes = searches.map((d) => {
+    const objectives = (d.objectives || (d.objective ? [d.objective] : [])).map((o, i) => ({
+      name: o.name || (i === 0 ? 'objective' : `objective_${i + 1}`),
+      direction: o.dir,
+      // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a *declared
+      // model*, not a measurement. `unit` is what the model counts and
+      // `calibration` says whether it has been tied to measured time or
+      // energy. Both default to "uncalibrated" so a program cannot
+      // accidentally imply a measurement it never made.
+      unit: d.cost ? d.cost.unit : 'uncalibrated',
+      calibration: d.cost ? d.cost.calibration : 'none',
+      costModel: d.cost ? d.cost.name : null,
+    }));
+    return {
+      space: d.space,
+      profile: d.profile || null,
+      constraints: [...(d.subjectTo || [])],
+      objectives,
+      mode: d.mode,
+      limit: d.limit ? foldLimit(d.limit) : null,
+      evidenceGranularity: d.evidence,
+      // S-1 from ESIR-v0.1 §8: the guarantee is what the strategy can claim.
+      strategy: 'exhaustive_enumeration',
+      guarantee: 'optimal_over_sampled_points',
+      status: STATUS.RUNTIME_CHECKED,
+    };
+  });
+
+  const costModels = ast.decls.filter((d) => d.kind === 'Cost').map((d) => ({
+    name: d.name, unit: d.unit, calibration: d.calibration,
+  }));
+
+  const inert = ast.decls
+    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Quantity', 'Store', 'Scope'].includes(d.kind))
+    .map((d) => ({ kind: d.kind.toLowerCase(), name: d.name || null, status: STATUS.REGISTERED }));
+
+  const spaceNodes = spaces.map((d) => ({
+    name: d.name,
+    dimensions: (d.dims || []).map((dim) => {
+      const t = dim._type || {};
+      if (t.base === 'enum') {
+        return { name: dim.name, kind: 'enum', variants: [...(t.variants || [])], type: typeToEsir(t) };
+      }
+      if (t.base === 'bool') return { name: dim.name, kind: 'bool', values: [false, true], type: typeToEsir(t) };
+      return {
+        name: dim.name,
+        kind: t.base === 'real' ? 'real' : 'int',
+        bounds: dim.bounds ? [foldLimit(dim.bounds.lo), foldLimit(dim.bounds.hi)] : null,
+        type: typeToEsir(t),
+      };
+    }),
+  }));
+
+  const recordNodes = records.map((d) => ({
+    name: d.name,
+    fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type) })),
+  }));
+
+  const profileNodes = profiles.map((d) => ({
+    name: d.name,
+    fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type), value: f._value ?? null })),
+  }));
+
+  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, checked });
+
+  // Declaration status index (rule S1): one entry per named declaration.
+  const status = {};
+  for (const r of recordNodes) status[`record:${r.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
+  for (const s of spaceNodes) status[`space:${s.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
+  for (const p of profileNodes) status[`profile:${p.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
+  for (const t of transforms) status[`transform:${t.name}`] = t.status;
+  for (const c of constraintNodes) status[`constraint:${c.name}`] = c.status;
+  for (const s of searchNodes) status[`search:${s.space}:${s.mode}`] = s.status;
+  for (const i of inert) status[`${i.kind}:${i.name ?? '?'}`] = i.status;
+  for (const c of costModels) status[`cost:${c.name}`] = STATUS.REGISTERED;
+
+  const ir = {
+    esir: ESIR_VERSION,
+    source,
+    checked,
+    module: {
+      records: recordNodes,
+      spaces: spaceNodes,
+      profiles: profileNodes,
+      transforms,
+      constraints: constraintNodes,
+      searches: searchNodes,
+      costModels,
+      inert,
+    },
+    dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
+    obligations,
+    status: Object.fromEntries(Object.entries(status).sort(([a], [b]) => (a < b ? -1 : 1))),
+    summary: {
+      declarations: ast.decls.length,
+      transforms: transforms.length,
+      memoizedTransforms: transforms.filter((t) => t.memoized).length,
+      transformsWithEffects: transforms.filter((t) => t.effects.length > 0).length,
+      spaces: spaceNodes.length,
+      searches: searchNodes.length,
+      obligations: obligations.length,
+      unenforcedDeclarations: inert.length,
+    },
+  };
+  return ir;
+}
+
+function foldLimit(node) {
+  // Bounds and limits are compile-time constants by the checker's rule; the
+  // checked AST already folded them for simple literals.
+  if (!node) return null;
+  if (node.kind === 'Number') return node.value;
+  return null;
+}
+
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, checked }) {
+  const out = [];
+  let n = 0;
+  const add = (kind, subject, status, discharger, note) => {
+    out.push({ id: `ob${++n}`, kind, subject, status, discharger, note });
+  };
+
+  for (const t of transforms) {
+    add('types', t.name, checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+      'type_checker', 'names, arity, records and promotion are resolved by src/check.mjs');
+    add('dimensions', t.name, checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+      'dimension_checker', 'dimension vectors are enforced across parameters, returns and arithmetic');
+    if (t.memoized) {
+      add('purity', t.name, checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+        'purity_analysis', 'no print/mutation/admit/observe/service call in the transitive call graph');
+    }
+    if (t.effects.length > 0) {
+      add('effects', t.name, STATUS.RUNTIME_CHECKED, 'interpreter',
+        `effects: ${t.effects.join(', ')}; the native backend refuses them by name`);
+    }
+  }
+  for (const c of constraintNodes) {
+    add('constraint_predicate', c.name, STATUS.RUNTIME_CHECKED, 'search',
+      'evaluated per sampled configuration; a true result is evidence for that run, not a proof');
+  }
+  for (const s of searchNodes) {
+    add('finite_objective', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
+      'a non-finite objective refuses the search in both engines');
+    add('optimality_scope', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
+      'optimal over the sampled grid only; no claim about unsampled points');
+  }
+  for (const d of inert) {
+    add('declared_semantics', `${d.kind}:${d.name ?? '?'}`, STATUS.REGISTERED, 'none',
+      'parsed and registered but not enforced by either engine (ESIR-v0.1 §2 S2)');
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+export function serializeEsir(ir) {
+  return JSON.stringify(ir, null, 2);
+}
+
+/** Human-readable summary for `eigenstate esir` / `eigenstate check`. */
+export function describeEsir(ir) {
+  const lines = [];
+  const m = ir.module;
+  lines.push(`ESIR v${ir.esir} session${ir.source ? ` — ${ir.source}` : ''}${ir.checked ? '' : ' (unchecked)'}`);
+  lines.push(`  module: ${m.records.length} record(s), ${m.spaces.length} space(s), ` +
+    `${m.profiles.length} profile(s), ${m.transforms.length} transform(s), ` +
+    `${m.constraints.length} constraint(s), ${m.searches.length} search(es)`);
+  const withEffects = m.transforms.filter((t) => t.effects.length > 0);
+  if (withEffects.length) {
+    lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));
+  }
+  const memo = m.transforms.filter((t) => t.memoized).map((t) => t.name);
+  if (memo.length) lines.push(`  memoized (purity checked): ${memo.join(', ')}`);
+  if (ir.dependencies.length) {
+    lines.push(`  dependencies: ${ir.dependencies.map((d) => `${d.from}→${d.to}`).join(', ')}`);
+  }
+  for (const s of m.searches) {
+    lines.push(`  search '${s.space}' [${s.mode}]: constraints [${s.constraints.join(', ')}] ` +
+      `objectives [${s.objectives.map((o) => `${o.direction} ${o.name} (${o.unit}, calibration ${o.calibration})`).join('; ')}]`);
+    lines.push(`    guarantee: ${s.guarantee} via ${s.strategy}`);
+  }
+  const byStatus = new Map();
+  for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);
+  lines.push('  obligations: ' + [...byStatus.entries()].map(([k, v]) => `${v} ${k}`).join(', '));
+  if (m.inert.length) {
+    lines.push('  registered but unenforced: ' + m.inert.map((i) => `${i.kind} ${i.name ?? ''}`.trim()).join(', '));
+  }
+  return lines.join('\n');
+}
