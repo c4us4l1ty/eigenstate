@@ -23,6 +23,15 @@
 // in this program — the same code in untyped numerical Rust would compile
 // silently. (See examples/orbital_wrong_units.es for a refused variant.)
 //
+//
+// The propagator stack is @derive Memo (pure-function memoization): the
+// search evaluates each constraint and the objective per configuration, and
+// without memoization every RK4 grid would be integrated twice and every
+// Kepler solve repeated up to four times. With it, each distinct argument
+// is propagated once; hits/misses are recorded as evidence in both the
+// interpreter report and the native binary output. Results are unchanged —
+// memoization only reuses pure results.
+
 // Scope of this example: planar equatorial two-body motion for one fixed
 // case (a = 9800 km, e = 0.30, the v0.1 reference orbit), elapsed time
 // 0.37 of a period. It is not a general ephemeris.
@@ -66,6 +75,7 @@ fn case_time_s() -> real<s> {
     return t
 }
 
+@derive Memo
 fn kepler_solve(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>) -> KeplerResult {
     let n = sqrt(mu / (a * a * a))
     let mean_anom = n * t
@@ -88,6 +98,7 @@ fn kepler_solve(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>) -> KeplerR
     return KeplerResult { ecc_anom: ecc_anom, iterations: iterations }
 }
 
+@derive Memo
 fn analytic_state(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>) -> OrbitState {
     let sol = kepler_solve(a, e, mu, t)
     let ecc_anom = sol.ecc_anom
@@ -107,6 +118,7 @@ fn initial_state(a: real<km>, e: real, mu: real<km^3/s^2>) -> OrbitState {
     return OrbitState { x: rp, y: 0.0, vx: 0.0, vy: vp }
 }
 
+@derive Memo
 fn rk4_state(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>, steps: int) -> OrbitState {
     let rp: real<km> = a * (1.0 - e)
     let vp: real<km/s> = sqrt(mu * (2.0 / rp - 1.0 / a))
@@ -162,6 +174,7 @@ fn energy(s: OrbitState) -> real<km^2/s^2> {
     return (s.vx * s.vx + s.vy * s.vy) / 2.0 - mu / r
 }
 
+@derive Memo
 fn final_state(solver: solver, steps: int) -> OrbitState {
     let a = case_a()
     let e = case_e()
@@ -173,12 +186,14 @@ fn final_state(solver: solver, steps: int) -> OrbitState {
     return rk4_state(a, e, mu, t, steps)
 }
 
+@derive Memo
 fn energy_drift_relative(solver: solver, steps: int) -> real {
     let e0 = energy(initial_state(case_a(), case_e(), mu_earth()))
     let e1 = energy(final_state(solver, steps))
     return abs(e1 - e0) / abs(e0)
 }
 
+@derive Memo
 fn position_agreement_km(solver: solver, steps: int) -> real<km> {
     let fs = final_state(solver, steps)
     let exact = analytic_state(case_a(), case_e(), mu_earth(), case_time_s())

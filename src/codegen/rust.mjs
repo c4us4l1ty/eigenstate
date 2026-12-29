@@ -266,7 +266,36 @@ export function compileRust(ast, options = {}) {
     return stmts.map((s) => stmt(s, depth)).join('\n');
   }
 
+  // ---- @derive Memo machinery (emitted only when used) ----
+  const memoDecls = ast.decls.filter((d) =>
+    (d.kind === 'Fn' || d.kind === 'Task') && (d.derives || []).includes('Memo'));
+  if (memoDecls.length > 0) {
+    lines.splice(3, 0,
+      'use std::cell::RefCell;',
+      'use std::collections::{BTreeMap, HashMap};',
+      '');
+    lines.push('thread_local! {');
+    lines.push('    static EIG_MEMO_STATS: RefCell<BTreeMap<String, (usize, usize)>> = RefCell::new(BTreeMap::new());');
+    lines.push('}');
+    lines.push('fn eig_memo_record(name: &str, hit: bool) {');
+    lines.push('    EIG_MEMO_STATS.with(|s| {');
+    lines.push('        let mut m = s.borrow_mut();');
+    lines.push('        let e = m.entry(name.to_string()).or_insert((0, 0));');
+    lines.push('        if hit { e.0 += 1; } else { e.1 += 1; }');
+    lines.push('    });');
+    lines.push('}');
+    lines.push('fn eig_print_memo_stats() {');
+    lines.push('    EIG_MEMO_STATS.with(|s| {');
+    lines.push('        let m = s.borrow();');
+    lines.push('        let parts: Vec<String> = m.iter().map(|(k, (h, miss))| format!("\\"{}\\":{{\\"hits\\":{},\\"misses\\":{}}}", k, h, miss)).collect();');
+    lines.push('        println!("{{\\"memo\\":{{{}}}}}", parts.join(","));');
+    lines.push('    });');
+    lines.push('}');
+    lines.push('');
+  }
+
   // ---- user functions ----
+  let memoIndex = 0;
   for (const decl of ast.decls) {
     if (decl.kind !== 'Fn' && decl.kind !== 'Task') continue;
     const rustName = decl.name === 'main' ? 'eig_user_main' : escIdent(decl.name);
@@ -278,7 +307,29 @@ export function compileRust(ast, options = {}) {
     if (retT && decl.body[decl.body.length - 1]?.kind !== 'Return') {
       tail = `\n    panic!("fallthrough in ${escIdent(decl.name)}")`;
     }
-    lines.push(`fn ${rustName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
+    if ((decl.derives || []).includes('Memo')) {
+      // Wrapper + body split: recursive calls resolve to the wrapper (and
+      // its cache); the body keeps the original statements verbatim.
+      const bodyName = `${rustName}__es_body`;
+      const cacheName = `EIG_MEMO_CACHE_${memoIndex++}`;
+      const retInner = retT ? retT.slice(4) : '()';
+      const argNames = sig.params.map((p) => escIdent(p.name));
+      const keyExpr = argNames.length === 0
+        ? 'String::new()'
+        : `format!("${argNames.map(() => '{:?}').join('|')}", ${argNames.join(', ')})`;
+      lines.push(`fn ${bodyName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
+      lines.push(`fn ${rustName}(${params})${retT} {`);
+      lines.push(`    thread_local! { static ${cacheName}: RefCell<HashMap<String, ${retInner}>> = RefCell::new(HashMap::new()); }`);
+      lines.push(`    let __es_key = ${keyExpr};`);
+      lines.push(`    if let Some(v) = ${cacheName}.with(|c| c.borrow().get(&__es_key).cloned()) { eig_memo_record("${escString(decl.name)}", true); return v; }`);
+      lines.push(`    eig_memo_record("${escString(decl.name)}", false);`);
+      lines.push(`    let __es_result = ${bodyName}(${argNames.join(', ')});`);
+      lines.push(`    ${cacheName}.with(|c| { c.borrow_mut().insert(__es_key, __es_result.clone()); });`);
+      lines.push('    __es_result');
+      lines.push('}');
+    } else {
+      lines.push(`fn ${rustName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
+    }
     lines.push('');
   }
 
@@ -409,6 +460,7 @@ export function compileRust(ast, options = {}) {
     lines.push(`    }`);
     void structName;
   });
+  if (memoDecls.length > 0) lines.push('    eig_print_memo_stats();');
   lines.push('}');
   lines.push('');
   return lines.join('\n');

@@ -15,6 +15,8 @@ export async function evaluateProgram(ast, options = {}) {
     returns: [],
     errors: [],
     thermo: null,
+    memo: null,
+    function_calls: {},
   };
 
   const pendingEigenstates = [];
@@ -61,6 +63,8 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Task': {
         const fn = function (...args) { return rt.callFn(fn, args, {}, rt.services); };
         fn.__eigenstate = true;
+        fn.__esName = decl.name;
+        if ((decl.derives || []).includes('Memo')) fn.__memo = true;
         fn.params = decl.params;
         fn.body = decl.body;
         fn.kind = decl.kind;
@@ -104,6 +108,22 @@ export async function evaluateProgram(ast, options = {}) {
     } catch (e) {
       report.errors.push(`Eigenstate '${decl.space}': ${e.message}`);
     }
+  }
+
+  // 4b. memoization + call-count evidence
+  {
+    const functions = {};
+    let hits = 0;
+    let misses = 0;
+    for (const name of [...rt.memoStats.keys()].sort()) {
+      const s = rt.memoStats.get(name);
+      functions[name] = { hits: s.hits, misses: s.misses };
+      hits += s.hits;
+      misses += s.misses;
+    }
+    report.memo = { functions, hits, misses, entries: rt.memoCache.size };
+    report.function_calls = Object.fromEntries(
+      [...rt.fnCalls.entries()].sort(([a], [b]) => (a < b ? -1 : 1)));
   }
 
   // 5. thermodynamic report

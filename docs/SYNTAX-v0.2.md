@@ -133,9 +133,50 @@ expression today). `limit` truncates after reduction.
 Constraints are executable checks over each configuration. Passing them
 is *evidence for this run*, not a proof about the computation.
 
+### 4.1 Memoized pure functions (`@derive Memo`)
+
+A pure function may be annotated `@derive Memo`. Calls to it are cached by
+canonical argument serialization (records serialize by sorted field name;
+callers receive a clone, preserving value semantics). The cache is the
+dependency-aware mechanism of §4.4 of the research direction, at
+call-graph granularity: when a search evaluates several constraints and an
+objective over the same configuration, a propagator shared by those checks
+executes once per distinct argument instead of once per check.
+
+Rules and evidence:
+
+- **Purity is checked.** The checker builds the user-function call graph
+  and refuses `@derive Memo` on any function that transitively calls
+  `print`/`push`, uses `admit`/`refuse`/`observe`/`fit`/`replay`/
+  `provide`/`race`/`par`/`scope`, or calls a service method. Unknown
+  `@derive` names are warnings, ignored.
+- **Deterministic accounting.** The interpreter dedups *in-flight* calls
+  (the cache stores the pending evaluation), so concurrent objective
+  scoring cannot duplicate a miss. Both engines therefore report identical
+  per-function hit/miss counts, which the interpreter exposes as
+  `report.memo` and compiled binaries print as a trailing
+  `{"memo":{...}}` record (§7). Cache memory is unbounded within a run —
+  entries are never evicted; long-running programs should treat memo sets
+  as declared working sets.
+- **Primitive key caveat.** Native keys use Rust `{:?}` formatting, so
+  `0.0` and `-0.0` are distinct native keys while the interpreter merges
+  them. Results are identical either way (both keys compute the same pure
+  result); only hit/miss *counts* could differ for programs that pass
+  signed zeros as memo arguments.
+
+Worked evidence (orbital example, resolution 16, 2026-12-29): annotating
+the propagator stack (`final_state`, `rk4_state`, `analytic_state`,
+`kepler_solve`, and the two drift functions) reduces propagator executions
+from 120 (33 RK4 integrations + 87 Kepler solves) to 18 (17 + 1), with
+identical search results, and cuts interpreter time on this machine from
+≈4.2 s to ≈1.9 s. Calibrated against a no-memo variant of the same source
+in `bench/crucible_orbital.mjs`; native wall time is process-startup-bound
+at this scale, so the claim is execution counts, not native speedup.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
+`@derive Memo` on an impure function (§4.1),
 unbound identifiers, unknown functions/records/stores/spaces/constraints,
 wrong arity, duplicate declarations/parameters/fields/dimensions,
 non-constant or empty space bounds, non-boolean conditions and constraint
@@ -166,6 +207,8 @@ Limits, stated plainly:
 - arithmetic with checker-inserted promotions, comparisons, boolean
   logic, `print` statements and the `print` built-in;
 - records, field access, record parameters (cloned at call sites);
+- `@derive Memo` pure-function memoization (per-function caches, printed
+  hit/miss evidence, §4.1);
 - the full design-space core of §4: space structs, samplers, constraint
   predicates, objective, search reduction, and a JSON evidence record
   per search (see §7).
@@ -204,6 +247,10 @@ interpreter's order — then prints one JSON object per line per
 ```json
 {"space":"orbital","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"proofs":[{"constraint":"energy_fidelity","satisfied":true}]}]}
 ```
+
+When the program uses `@derive Memo`, one further line follows the search
+records: `{"memo":{"kepler_solve":{"hits":17,"misses":1}, ...}}` with
+per-function counts sorted by name.
 
 `objective` is always an f64 (`5.0`); `config` field types follow the
 space declaration (enum fields are strings). These records are the

@@ -29,9 +29,12 @@ npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust co
 
 Capabilities the Rust-only workflow does not have, exercised by the example:
 the search discovers the least-work admissible configuration (and rejects
-coarse RK4 grids) from declarations alone, and the checker refuses
+coarse RK4 grids) from declarations alone, the checker refuses
 dimensionally inconsistent arithmetic that untyped f64 code accepts
-silently. What is *not* claimed: speedups over optimized Rust (both native
+silently, and `@derive Memo` pure-function memoization collapses repeated
+propagator evaluations across constraints/objective (120 → 18 propagator
+executions on this workload, identical results, hit/miss evidence in both
+engines — see `docs/SYNTAX-v0.2.md` §4.1). What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
 local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,

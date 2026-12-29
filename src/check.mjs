@@ -193,6 +193,73 @@ export function checkProgram(ast) {
     }
   }
 
+  // ---------- @derive Memo purity analysis ----------
+  // A memoized function must be pure: no output, no admission/observation,
+  // no service calls, no mutation — transitively through user functions.
+  // The native backend enforces the same boundary by refusing services;
+  // here the checker refuses to let a cache key stand in for effects.
+  {
+    const IMPURE_STMTS = new Set([
+      'PrintStmt', 'Admit', 'Refuse', 'Observe', 'Fit', 'Replay', 'Provide',
+      'race', 'par', 'Race', 'Par', 'Scope',
+    ]);
+    const KNOWN_DERIVES = new Set(['Memo', 'Serialize', 'Equal', 'Debug', 'Clone']);
+    const walk = (node, visit) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach((n) => walk(n, visit)); return; }
+      visit(node);
+      for (const [k, v] of Object.entries(node)) {
+        if (k === '_type' || k === '_sig') continue;
+        walk(v, visit);
+      }
+    };
+    const callEdges = new Map();
+    const impure = new Set();
+    for (const [name, sig] of ctx.fns) {
+      const edges = new Set();
+      let direct = false;
+      walk(sig.decl.body, (n) => {
+        if (IMPURE_STMTS.has(n.kind)) direct = true;
+        if (n.kind === 'Call') {
+          if (n.callee?.kind === 'Ident') {
+            const cn = n.callee.name;
+            if (cn === 'print' || cn === 'push') direct = true;
+            else if (ctx.fns.has(cn)) edges.add(cn);
+            else if (!BUILTIN_NAMES.has(cn)) direct = true; // service/unknown: not provably pure
+          } else if (n.callee?.kind === 'Field') {
+            direct = true; // service method call
+          }
+        }
+      });
+      callEdges.set(name, edges);
+      if (direct) impure.add(name);
+      for (const d of sig.decl.derives || []) {
+        if (!KNOWN_DERIVES.has(d)) warnings.push(`unknown @derive '${d}' on '${name}' (ignored)`);
+      }
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [name, edges] of callEdges) {
+        if (impure.has(name)) continue;
+        for (const e of edges) {
+          if (impure.has(e)) { impure.add(name); changed = true; break; }
+        }
+      }
+    }
+    for (const [name, sig] of ctx.fns) {
+      if (!(sig.decl.derives || []).includes('Memo')) continue;
+      if (impure.has(name)) {
+        err(`@derive Memo on '${name}': function is not pure (it transitively calls print/push, admission/observation constructs, or service methods); memoization requires purity`);
+      }
+      for (const p of sig.params) {
+        if (p.type.base === 'any') {
+          err(`@derive Memo on '${name}': parameter '${p.name}' has no static type to key the cache`);
+        }
+      }
+    }
+  }
+
   // ---------- helpers bound to ctx/err ----------
   function literalAdopt(node, expected) {
     // Bare numeric literals adopt the expected dimension (and, for an

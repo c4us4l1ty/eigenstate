@@ -205,11 +205,54 @@ The v0.1 orbit-lab track is unchanged by this work; its Rust 1.83 CI
 gate remains the authority for that dialect. This sandbox has no Cargo
 toolchain, so `cargo test` was not re-run here.
 
+### 2026-12-29 (later) — Incremental gate: `@derive Memo` pure-function memoization
+
+The dependency-aware recomputation hypothesis (§4.4 of the research
+direction) now has a first, measured instantiation: explicit, checker-verified
+memoization of pure functions. The orbital search evaluates two constraints
+and an objective per configuration; before this change every RK4 grid was
+integrated once per constraint that read it and every Kepler solve repeated
+up to four times.
+
+**Built:**
+
+- `@derive Memo` semantics in interpreter and native backend: canonical
+  argument keys (records by sorted fields), clone-on-return value semantics,
+  in-flight dedup in the interpreter so concurrent objective scoring cannot
+  duplicate a miss — hit/miss counts are therefore deterministic and
+  identical across engines.
+- Checker purity analysis over the user-function call graph: memoizing a
+  function that transitively prints, admits/observes, mutates (`push`), or
+  calls a service is a compile-time error.
+- Evidence plumbing: `report.memo` + `report.function_calls` in the
+  interpreter, a trailing `{"memo":{...}}` JSON record in compiled binaries.
+- The orbital propagator stack annotated (`final_state`, `rk4_state`,
+  `analytic_state`, `kepler_solve`, both drift functions); Crucible gains a
+  no-memo A/B variant and cross-engine memo-parity checks.
+
+**Measured evidence** (2026-12-29, same sandbox profile; `npm run crucible`):
+
+- Results identical with and without memo (same chosen configuration,
+  counts, and objective); per-function memo stats identical between
+  interpreter and native binary.
+- Propagator executions: **120 → 18** (RK4 integrations 33 → 17 — one per
+  sampled step count; Kepler solves 87 → 1 — one per distinct case).
+- Interpreter time at resolution 16: ≈4.16 s → ≈1.88 s. Native wall time
+  remains process-startup-bound (≈5 ms), so the claim is execution counts
+  and interpreter time — no native speedup is claimed at this scale.
+
+**Honest boundary:** this is call-graph memoization, not general
+self-adjusting computation: there is no dependency graph, no change
+propagation through mutable state, and caches are unbounded per run. It
+covers the dominant redundancy in *pure search workloads* (the shape of
+every design-space evaluation we have). General incremental state remains
+future work behind its own gate.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
-**v0.2 track (2026-12-29):** checker + native compile gate passed (see
-progress journal above). Next: incremental recomputation measured on the
-orbital workload, then profiles/multi-objective search — each behind its
-own evidence gate, none by syntax first.
+**v0.2 track (2026-12-29):** checker + native compile gate passed, and the
+incremental gate followed the same day (see progress journal above). Next:
+profiles/multi-objective Pareto search tied to comparable measurements —
+behind its own evidence gate, not by syntax first.

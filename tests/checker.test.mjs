@@ -101,3 +101,38 @@ test('checker: shipped design_space example passes with no errors', () => {
   const src = readFileSync(new URL('../examples/design_space.es', import.meta.url), 'utf8');
   assert.deepEqual(errorsOf(src), []);
 });
+
+// ---- @derive Memo purity ----
+
+test('checker: @derive Memo on a pure function is accepted', () => {
+  ok(`
+    @derive Memo
+    fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }
+    fn main { print fib(10) }
+  `);
+});
+
+test('checker: @derive Memo on a printing function is refused', () => {
+  bad(`
+    @derive Memo
+    fn loud(x: real) -> real { print x return x }
+    fn main { print loud(1.0) }
+  `, /not pure/);
+});
+
+test('checker: @derive Memo impurity is transitive through helpers', () => {
+  bad(`
+    fn helper(x: real) -> real { print x return x }
+    @derive Memo
+    fn f(x: real) -> real { return helper(x) }
+    fn main { print f(1.0) }
+  `, /not pure/);
+});
+
+test('checker: @derive Memo on an admitting function is refused', () => {
+  bad(`
+    @derive Memo
+    fn f(x: real) -> real { admit y = x return y }
+    fn main { print f(1.0) }
+  `, /not pure/);
+});

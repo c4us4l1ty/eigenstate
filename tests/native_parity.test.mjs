@@ -20,9 +20,12 @@ const workDir = mkdtempSync(join(tmpdir(), 'es-parity-test-'));
 const toolchain = detectRustc();
 
 function jsonLine(stdout) {
-  const lines = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'));
-  assert.equal(lines.length, 1, `expected exactly one JSON record, got stdout:\n${stdout}`);
-  return JSON.parse(lines[0]);
+  // One JSON record per search, plus a trailing memo record when the
+  // program uses @derive Memo. Select the (single) search record.
+  const parsed = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  const searches = parsed.filter((r) => r.space);
+  assert.equal(searches.length, 1, `expected exactly one search JSON record, got stdout:\n${stdout}`);
+  return searches[0];
 }
 
 function compileEs(src, { resolution = 8, name = 'prog' } = {}) {
@@ -106,6 +109,45 @@ test('codegen: constructs without a native lowering are refused by name', () => 
     }
   `;
   assert.throws(() => compileRust(parse(src), {}), /does not yet lower: admit/);
+});
+
+test('memo: interpreter and native agree on @derive Memo hits/misses (fib)', async () => {
+  if (!toolchain) return;
+  const src = `
+    @derive Memo
+    fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }
+    fn main { print fib(20) }
+  `;
+  const report = await evaluateProgram(parse(src));
+  assert.deepEqual(report.errors, []);
+  assert.equal(report.memo.functions.fib.misses, 21); // fib(0..20) each computed once
+  assert.ok(report.memo.functions.fib.hits > 0);
+
+  const built = compileEs(src, { name: 'fib_memo' });
+  const out = runBinary(built.binary);
+  assert.ok(out.split('\n').some((l) => l.trim() === '6765'), `expected fib(20)=6765 in:\n${out}`);
+  const lines = out.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  const memoLine = lines.find((l) => l.memo);
+  assert.ok(memoLine, 'native binary must emit a memo stats record');
+  assert.deepEqual(memoLine.memo, report.memo.functions);
+});
+
+test('memo: orbital memo stats match across interpreter and native', async () => {
+  if (!toolchain) return;
+  const src = readFileSync(new URL('../examples/orbital_design.es', import.meta.url), 'utf8');
+  const report = await evaluateProgram(parse(src), { resolution: 8 });
+  assert.deepEqual(report.errors, []);
+  // The cache must actually engage on the propagator stack.
+  assert.ok(report.memo.functions.rk4_state.misses >= 1);
+  assert.ok(report.memo.functions.kepler_solve.hits > 0);
+  assert.equal(report.memo.functions.kepler_solve.misses, 1);
+
+  const built = compileEs(src, { resolution: 8, name: 'orbital_memo' });
+  const out = runBinary(built.binary);
+  const lines = out.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  const memoLine = lines.find((l) => l.memo);
+  assert.ok(memoLine, 'native binary must emit a memo stats record');
+  assert.deepEqual(memoLine.memo, report.memo.functions);
 });
 
 test('codegen: dimensionally wrong programs never reach rustc', () => {

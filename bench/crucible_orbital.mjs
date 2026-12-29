@@ -62,12 +62,16 @@ console.log('checker:    examples/orbital_design.es OK (0 errors)');
 console.log('\n[1/3] reference interpreter (resolution 16) ...');
 const interpTimes = [];
 let interpResult = null;
+let interpMemo = null;
+let interpCalls = null;
 for (let run = 0; run < 2; run++) {
   const t0 = performance.now();
   const report = await evaluateProgram(parse(src), { resolution: RESOLUTION });
   interpTimes.push(performance.now() - t0);
   if (report.errors.length > 0) fail(`interpreter errors: ${report.errors.join('; ')}`);
   interpResult = report.eigenstates[0];
+  interpMemo = report.memo;
+  interpCalls = report.function_calls;
 }
 const interpMs = median(interpTimes);
 console.log(`  total=${interpResult.total} admissible=${interpResult.admissible}`);
@@ -79,6 +83,7 @@ console.log('\n[2/3] Eigenstate-compiled native binary (resolution 16) ...');
 const rustSrc = compileRust(parse(src), { source: 'examples/orbital_design.es', resolution: RESOLUTION });
 const native = compileNative(rustSrc, { out: join(workDir, 'orbital_eigenstate') });
 let nativeResult = null;
+let nativeMemo = null;
 let nativeMs = null;
 {
   const times = [];
@@ -87,8 +92,10 @@ let nativeMs = null;
     const out = execFileSync(native.binary, { encoding: 'utf8' });
     times.push(performance.now() - t0);
     const parsed = jsonLines(out);
-    if (parsed.length !== 1) fail(`native binary emitted ${parsed.length} JSON records, expected 1`);
-    nativeResult = parsed[0];
+    nativeResult = parsed.find((r) => r.space);
+    nativeMemo = parsed.find((r) => r.memo);
+    if (!nativeResult) fail('native binary emitted no search JSON record');
+    if (!nativeMemo) fail('native binary emitted no memo JSON record (flagship is @derive Memo)');
   }
   console.log(`  binary=${native.bytes} bytes (${native.rustcVersion}, via ${native.toolchainVia})`);
   nativeMs = median(times);
@@ -144,7 +151,36 @@ if (rk4Admissible.length > 0) {
   console.log(`  admissible RK4 steps: ${rk4Admissible.join(', ')}`);
 }
 
+// --- memo parity (interpreter vs native) -------------------------------------
+console.log('\n== memo parity: interpreter vs native (@derive Memo stats) ==');
+if (JSON.stringify(interpMemo.functions) !== JSON.stringify(nativeMemo.memo)) {
+  fail(`memo stats differ:\n  interpreter: ${JSON.stringify(interpMemo.functions)}\n  native:      ${JSON.stringify(nativeMemo.memo)}`);
+}
+console.log('MEMO PARITY: per-function hits/misses identical across engines');
+for (const [name, st] of Object.entries(interpMemo.functions)) {
+  console.log(`  ${name}: ${st.hits} hits / ${st.misses} misses`);
+}
+
+// --- A/B: propagator executions with vs without memo (interpreter) -----------
+console.log('\n== A/B: propagator executions (interpreter, resolution 16) ==');
+const srcNoMemo = src.replace(/@derive Memo\n/g, '');
+const tNoMemo = performance.now();
+const reportNoMemo = await evaluateProgram(parse(srcNoMemo), { resolution: RESOLUTION });
+const noMemoMs = performance.now() - tNoMemo;
+if (reportNoMemo.errors.length > 0) fail(`no-memo interpreter errors: ${reportNoMemo.errors.join('; ')}`);
+const chosenNoMemo = reportNoMemo.eigenstates[0].eigenstates[0];
+if (JSON.stringify(chosenNoMemo.config) !== JSON.stringify(ic)) fail('no-memo variant chose a different configuration');
+eq(chosenNoMemo.objective, interpResult.eigenstates[0].objective, 'no-memo vs memo objective');
+const baselineProps = (reportNoMemo.function_calls.rk4_state || 0) + (reportNoMemo.function_calls.kepler_solve || 0);
+const memoProps = interpMemo.functions.rk4_state.misses + interpMemo.functions.kepler_solve.misses;
+console.log(`  results identical with and without memo (chosen ${JSON.stringify(ic)})`);
+console.log(`  propagator executions (RK4 integrations + Kepler solves):`);
+console.log(`    no-memo: ${baselineProps}  (rk4_state calls=${reportNoMemo.function_calls.rk4_state}, kepler_solve calls=${reportNoMemo.function_calls.kepler_solve})`);
+console.log(`    memo:    ${memoProps}  (rk4_state misses=${interpMemo.functions.rk4_state.misses}, kepler_solve misses=${interpMemo.functions.kepler_solve.misses})`);
+console.log(`  interpreter time: no-memo ${noMemoMs.toFixed(0)} ms vs memo ${interpMs.toFixed(0)} ms (median of 2)`);
+
 console.log('\n== summary (this machine only; re-run to reproduce) ==');
 console.log(`interpreter:          ${interpMs.toFixed(1)} ms`);
 console.log(`Eigenstate native:    ${nativeMs !== null ? nativeMs.toFixed(2) : '?'} ms (process startup included)`);
+console.log(`propagator executions: ${baselineProps} no-memo -> ${memoProps} memo (interpreter A/B)`);
 console.log('Crucible: PASS');

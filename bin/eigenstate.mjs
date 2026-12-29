@@ -232,6 +232,12 @@ function printReport(report) {
       console.log(`  ${es.space} [${es.mode}]: ${es.admissible}/${es.total} admissible, ${es.returned} returned`);
     }
   }
+  if (report.memo && report.memo.entries > 0) {
+    console.log(`\nMemo (@derive Memo): ${report.memo.hits} hits, ${report.memo.misses} misses, ${report.memo.entries} entries`);
+    for (const [name, s] of Object.entries(report.memo.functions)) {
+      console.log(`  ${name}: ${s.hits} hits / ${s.misses} misses`);
+    }
+  }
   if (report.thermo) {
     const t = report.thermo;
     console.log(`\nThermo: ${t.operations} ops, ${t.bits_erased} bits erased, ` +
