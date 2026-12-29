@@ -32,7 +32,8 @@ A v0.2 program is a sequence of declarations:
   search that names it (§4.8);
 - `contract` — `requires`/`ensures` on one named function, checked at every
   call and return by both engines (§4.9);
-- `store` — a registration-level declaration with no executable effect yet (§6);
+- `store` — a chained log both engines keep, in the same file, with the same
+  digest rule (§4.10);
 - `capability` — registered, with one load-bearing part: its name is the
   authority a `requires` clause names (§4.6b), checked at every gated call
   site. Its grants are recorded and never enforced. A `scope` block is
@@ -434,7 +435,7 @@ claims that the count is a time.
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
 | `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint`, `law` (§4.8) and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
-| `registered` | parsed and recorded, **not enforced** by either engine: `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity`, `budget`, `law` and `contract` have all left this row — see the `runtime_checked` row above and §4.7–§4.9. |
+| `registered` | parsed and recorded, **not enforced** by either engine: `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity`, `budget`, `law`, `contract` and `store` have all left this row — see the `runtime_checked` row above and §4.7–§4.10. |
 
 `registered` is a statement about the implementation, not a promise. A `store`
 in a program today documents intent; it does not constrain anything, and the
@@ -770,11 +771,73 @@ caller written later is checked without knowing the contract exists.
   search objective, is checked too.
 - **A memoized contract checks the call that computed the value.** A cache hit
   re-checks neither clause: the value passed them for the same arguments.
-- **Checked is not proved.** The IR carries `precondition` and `postcondition`
-  obligations (`runtime_checked`, discharged by `both_engines`) and a `proof`
-  obligation that stays `registered` with no discharger. This is a runtime
-  assertion layer with an honest status, not the prover of `docs/ARCHITECTURE-v1.md`
-  §8 I3 — which is why `contract` still has no static discharge.
+- **Checked, and proved where a proof exists.** The IR carries `precondition`
+  and `postcondition` obligations (`runtime_checked`, discharged by
+  `both_engines`) and a `proof` obligation that `src/discharge.mjs` fills: over
+  straight-line arithmetic and the domain `requires` allows, `ensures` is
+  `proved` for every input (or `refuted` for every input, or `open` with the
+  reason). A proof never removes the runtime check — the guard is what stands
+  between a proof about a domain and a call that arrives outside it. The parts
+  that need more than arithmetic (branches, loops, calls) stay unproved, which is
+  the rest of `docs/ARCHITECTURE-v1.md` §8 I3.
+
+### 4.10 Stores: one chain rule, two engines, one file
+
+```
+store log chained {
+  record x = 1
+  record y = 2
+  record label = "boot"
+}
+
+fn main {
+  print replay log      // the chain head, as an int
+}
+```
+
+`store` was `registered` for the whole of v0.2, and the reason was mechanical
+rather than editorial: the chain lived inside `src/program.mjs` as JavaScript
+over JSON, so the emitted binary could not reproduce it and the backend refused
+`store` by name. One engine enforcing what the other refuses is not enforcement.
+`src/store.mjs` now owns the rule and both engines implement it.
+
+- **The encoding carries tags and exact payloads, never a formatted float.** A
+  record's value is an int (decimal digits), a bool (`true`/`false`) or a string
+  (hex of its UTF-8 bytes); a real is refused at check time (`ES0407`) because
+  `1e21`, `1e-7` and `0.1` render differently in JavaScript and Rust, and a
+  digest computed from a drifting rendering is a chain that breaks for no
+  reason.
+- **The chain is FNV-1a over ASCII.** `digest = fnv1a32(prev|name|type|payload)`
+  in eight lowercase hex digits, with `prev` the previous digest or `--------`
+  for the first record. Both languages xor and multiply a `u32`; there is
+  nothing to round.
+- **A log is a text file, one record per line**: `digest prev name type
+  payload`, at `<dir>/<store>.log` for `--store <dir>`. A record edited in place
+  no longer hashes to its own digest (`an edit was detected at record N`); a
+  deleted record breaks the `prev` link (`the chain does not link …`). Both are
+  one sentence, identical in both engines.
+- **A durable store is seeded once.** If the file exists, its first records must
+  equal the program's declaration records — a log written by a different program
+  is refused, not adopted — and a second run does not append a second copy, so
+  it prints the same head.
+- **The file system is the one part a store does not decide.** A `--store` that
+  names a file, a log path that is a directory, a read-only parent: both engines
+  exit 1 with one sentence naming the store and the path
+  (`store 'log': cannot create /p: …`). The prefix is identical in both; the
+  trailing reason is the host's own wording, because Node and Rust do not word an
+  `errno` the same way and claiming otherwise would be a lie in the one place a
+  reader is already debugging. Nothing is written half-way.
+- **`replay` is a statement and a value.** As a value it yields the head digest
+  as an int (0 for an empty log), which is the observable the two engines are
+  compared on; as a statement it verifies and discards. A replay re-reads the
+  file, so tampering between runs is caught at the next run.
+- **Durability needs `--store <dir>`.** Without it the log lives in memory for
+  the length of the run: the chain is still computed and verified, but nothing
+  outlives the process, and the spec says so rather than implying otherwise. The
+  compiled binary bakes the directory in at compile time.
+- **The digest is not cryptographic.** It detects an edit or a deletion, which
+  are the two things a log gets wrong; it does not claim to detect a rewrite by
+  someone who can rewrite the chain too.
 
 ## 5. Checker guarantees and limits
 
@@ -851,9 +914,13 @@ Limits, stated plainly:
   predicates, objective, search reduction, and a JSON evidence record
   per search (see §7).
 
+- the store chain of §4.10: the same `fnv1a32` records, the same file, the same
+  sentences, and the same seeding rule (`--store <dir>` is baked in at compile
+  time);
+
 Refused by name at compile time (never silently dropped): `admit`,
-`refuse`, `observe`, `fit`, `replay`, `provide`, `race`, `par`,
-`service`, `store`, `len`, `push`, non-range `for` iterables, and named types
+`refuse`, `observe`, `fit`, `provide`, `race`, `par`,
+`service`, `len`, `push`, non-range `for` iterables, and named types
 with no meaning (`named` types other than records/enums). Indexing is no longer
 refused; what the checker refuses instead is an array the backend cannot copy
 element-wise (§3).
@@ -932,6 +999,9 @@ interpreter's order — then prints one JSON object per line per
  "strategy":"grid","guarantee":"optimal_over_sampled_points","sample":null,"considered":34,
  "cost_model":{"name":"work_model","unit":"newton_iteration_equivalent","calibration":"none"},
  "provenance":{"backend":"native","esir":"0.2.0","resolution":16,"profile":"workstation","source":"examples/orbital_design.es"},
+ "lineage":{"key":"7a36d445…","self":"Eigenstate:#22","decl":"75b3bd1b…","resolution":16,
+            "tool":{"version":"0.2.0","esir":"v0.2.0","lineage":1},
+            "closure":[{"decl":"Constraint:energy_fidelity","digest":"cbce79f8…"},"…"]},
  "eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"work":5.0},
    "constraint_results":[{"constraint":"energy_fidelity","checks":[{"check":"energy_drift_relative(cfg.solver, cfg.steps) <= profile.energy_bound","satisfied":true}],"allSatisfied":true,"evidenceKind":"runtime_check"}],
    "classification":{"energy_fidelity":"runtime_check"}}]}
@@ -964,8 +1034,11 @@ and `null` otherwise; `certified` carries the run's proof (status, proven gap,
 box and evaluation counts) and is `null` for the sampling strategies;
 `considered` is how many points the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
 records which backend, which ESIR version, which resolution, profile and source
-produced the record. A record is reproducible from those fields or it is not
-evidence. A refused search (non-finite objective, §4.2) emits
+produced the record; `lineage` records what the result is a *function of* — the
+digest `solve --cache` stores it under (`key`), the search's own closure digest,
+and every declaration that digest folds in with its own digest
+(`docs/ESIR-v0.2.md` §1.15). A record is reproducible from those fields or it is
+not evidence. A refused search (non-finite objective, §4.2) emits
 `{"space":…,"error":…}` and exits 1 instead. `config` field types follow the
 space declaration (enum fields are strings). These records are the
 evidence a compiled program produces about its own search; comparing

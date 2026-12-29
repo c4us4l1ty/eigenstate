@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
 // Subcommands: run · check · solve · compile · esir · lineage
-//   eigenstate run <file.es> [--resolution N] [--json]
+//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>]
 //   eigenstate check <file.es>
-//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>]
+//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>]
 //   eigenstate lineage <file.es> [--json]
 //   eigenstate compile <file.es> [--backend rust] [--out <binary>]
 //                             [--resolution N] [--emit-rust <path.rs>]
@@ -63,15 +63,15 @@ function usage() {
   console.log(`Eigenstate v0.2.0
 
 Usage:
-  eigenstate run <file.es> [--resolution N] [--json]
+  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>]
      Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
      Parse and statically check (types, dimensions, names) without running.
-  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>]
+  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>]
      Check, then run the eigenstate design-space searches. With --cache, a
      search is reused only when the digest of its whole dependency closure is
      unchanged (src/cache.mjs); otherwise the report names what changed.
-  eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>]
+  eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>]
      Compile to a standalone native binary via the Rust backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
@@ -92,6 +92,10 @@ For agents: also see skills/eigenstate/SKILL.md and AGENTS.md. The check
 command with --json returns stable diagnostic codes, lines and fixes, plus
 whether the native backend lowers the program.
 
+  --store <dir> makes a 'store' durable: its log is <dir>/<name>.log, written
+     and verified identically by the interpreter and the compiled binary
+     (docs/SYNTAX-v0.2.md §4.10). Without it the log lives for one run.
+
 The line-oriented v0.1 orbit-lab dialect (examples/kepler_period.es) is
 evaluated by the Rust binary instead: cargo run -- examples/kepler_period.es
 `);
@@ -110,6 +114,7 @@ function parseFlags(args) {
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
     else if (a === '--cache') { flags.cache = args[++i]; }
+    else if (a === '--store') { flags.store = args[++i]; }
     else files.push(a);
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
@@ -209,6 +214,7 @@ async function runCmd(args) {
     report = await evaluateProgram(ast, {
       resolution: flags.resolution ?? 16,
       source: files[0],
+      storeDir: flags.store || null,
       cache: flags.cache || null,
     });
   } catch (e) {
@@ -293,6 +299,27 @@ async function checkCmd(args) {
   console.log(`  ESIR v${ir.esir}: ${ir.summary.transforms} transform(s), ` +
     `${ir.dependencies.length} dependency edge(s), obligations: ` +
     Object.entries(byStatus).map(([k, v]) => `${v} ${k}`).join(', '));
+  // What the static analysis settled, and what it refused to claim. Printed
+  // next to the obligation counts because it is the answer to the question the
+  // counts raise: "how many of these proofs are open?"
+  const proofs = ir.module.proofs;
+  if (proofs && proofs.total > 0) {
+    const parts = [];
+    if (proofs.proved) parts.push(`${proofs.proved} proved`);
+    if (proofs.refuted) parts.push(`${proofs.refuted} refuted`);
+    if (proofs.open) parts.push(`${proofs.open} open`);
+    console.log(`  proofs: ${parts.join(', ')} (interval arithmetic; the runtime check stays)`);
+    for (const c of ir.module.contracts) {
+      if (c.proof && c.proof.status !== 'open') {
+        console.log(`    contract '${c.name}': '${c.proof.subject}' ${c.proof.status} — ${c.proof.domain}`);
+      }
+    }
+    for (const l of ir.module.laws) {
+      if (l.proof && l.proof.status !== 'open') {
+        console.log(`    law '${l.name}': '${l.proof.subject}' ${l.proof.status} — ${l.proof.domain}`);
+      }
+    }
+  }
   if (ir.module.inert.length) {
     console.log(`  registered but unenforced: ` +
       ir.module.inert.map((i) => `${i.kind}${i.name ? ' ' + i.name : ''}`).join(', '));
@@ -336,6 +363,17 @@ function checkPayload(file, ast, ir, diagnostics, warnings, exit) {
     warnings,
     declarations: statusRows(ir, ast),
     obligations: ir ? countBy(ir.obligations.map((o) => o.status)) : {},
+    // The discharge records themselves, not only the count: an agent asking
+    // "was anything proved, and what stopped the rest" needs the reasons.
+    proofs: ir
+      ? {
+        summary: ir.module.proofs,
+        records: [
+          ...ir.module.contracts.map((c) => ({ kind: 'contract', name: c.name, function: c.function, ...c.proof })),
+          ...ir.module.laws.map((l) => ({ kind: 'law', name: l.name, ...l.proof })),
+        ],
+      }
+      : null,
     native: native
       ? {
         backend: 'native',
@@ -412,6 +450,7 @@ async function solveCmd(args) {
     report = await evaluateProgram(ast, {
       resolution: flags.resolution ?? 16,
       source: files[0],
+      storeDir: flags.store || null,
       cache: flags.cache || null,
     });
   } catch (e) {
@@ -452,7 +491,13 @@ async function solveCmd(args) {
       console.log(`\ncache: ${c.reused} reused, ${c.computed} computed (${c.dir})`);
       for (const inv of c.invalidated) console.log(`  ${inv.search}: ${inv.reason}`);
     }
-    if (report.eigenstates.length === 0) console.log('(no eigenstate directives found)');
+    // Only when the program really declares none: a search that *failed* (a
+    // crossed budget, an infeasible space) also leaves `eigenstates` empty, and
+    // telling the author there is no search in their file is the wrong sentence
+    // in the one case they are already debugging. The error follows on stderr.
+    if (report.eigenstates.length === 0 && report.errors.length === 0) {
+      console.log('(no eigenstate directives found)');
+    }
   }
   if (report.errors.length > 0) {
     // A runtime error under `solve` was invisible: the loop above prints
@@ -503,7 +548,7 @@ async function compileCmd(args) {
   const resolution = flags.resolution ?? 16;
   let rustSrc;
   try {
-    rustSrc = compileRust(ast, { resolution, source: files[0] });
+    rustSrc = compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null });
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);

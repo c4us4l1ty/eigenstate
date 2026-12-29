@@ -319,17 +319,83 @@ what a *runtime* check can enforce; the static discharge that needs a prover is
 still I3, and §8's ordering note is what that costs: `contract` is enforced at
 run time today, not proved.
 
-`store` and `scope` are the two remaining kinds, and both are blocked by layers
-rather than by effort — which is exactly what this section's ordering rationale
-predicted. `store` already has real interpreter semantics (`src/program.mjs`
-appends declaration records to a chained log and `replay` re-derives the chain,
-throwing on an edit or a deletion), but the native backend refuses it by name,
-so its status cannot honestly become `runtime_checked` until the persistence
-layer (I2) gives the binary the same log. `scope` is refused by the checker
-because no engine executes one; it needs the isolation layer (I5). Until then
-both stay `registered`/refused in ESIR, which is the truthful record — and the
-next slice is `store`: lower the chained log in the native backend, then flip
-the status with a parity test, which is the same shape every slice above had.
+### I3, in the fragment that carries a proof
+
+I3 is "a prover". What shipped is `src/discharge.mjs`, and the honest way to
+describe it is by what it decides and what it refuses
+(`docs/ESIR-v0.2.md` §1.22):
+
+- **Decided:** a contract postcondition over a straight-line body and a law
+  invariant over a declared box, when the clause is arithmetic (`+ - *`,
+  division by a nonzero constant, `abs`, `min`, `max`) over parameters bounded
+  by `requires` and `cfg` fields bounded by their space.
+- **How:** round-to-nearest interval arithmetic that widens a result only when
+  the operation actually rounds (`twoSum`, Dekker's `twoProd`), so the enclosure
+  is of the floats the binary evaluates and an exact boundary is decided; plus a
+  monotone-rounding rule for one-sided domains, where no magnitude is bounded.
+- **Refused by name:** branches, loops, calls to user functions, arrays, records,
+  truncating casts, every other builtin, unbounded parameters and unsatisfiable
+  preconditions. `open` carries the reason; the runtime check stays.
+- **Refuted, and reported:** a clause or invariant false for the whole analysed
+  domain is `ES0406`, because "this can never hold" is the most useful thing a
+  proof attempt produces.
+
+The obligations move from `registered`/`none` to `statically_checked`/
+`interval_arithmetic` — **not** to `formally_proven`. The lattice entry stays
+unused: the argument is a trusted kernel, not a machine-checked derivation, and
+this project does not spend a status it has not earned.
+
+What remains of I3 is the part that needs more than arithmetic: path-sensitive
+reasoning (so a branched body can be proved), a call graph (so a proved callee
+can discharge a caller), and a machine-checked kernel (so `formally_proven`
+could be claimed). Each of those is a project, not a slice.
+
+### I2, for `store`
+
+The blocker recorded above was exact: "the native backend refuses it by name, so
+its status cannot honestly become `runtime_checked` until the persistence layer
+(I2) gives the binary the same log." That layer shipped, and `store` is now
+`runtime_checked` in both engines:
+
+- `src/store.mjs` owns the encoding, the chain and the sentences: FNV-1a over
+  `prev|name|type|payload`, tags and exact payloads (int, bool, string — a real
+  is refused with a reason), one record per line in `<dir>/<store>.log`.
+- Both engines write that file, verify it on `replay`, and use the same
+  sentences — byte-identical logs, compared by `tests/persistence.test.mjs`.
+- `replay <store>` became an expression, so the chain head is observable. That
+  was the missing piece: a feature whose only trace is "no crash" cannot be shown
+  to be enforced, which is why this kind sat in `registered` for so long.
+- Seeding is idempotent: a second run reads the same head; a log written by a
+  different program is refused rather than adopted.
+
+What I2 still does not carry: concurrency control, compaction, and migration of
+an existing log to a new format.
+
+`scope` is the remaining kind, and it is blocked by a layer rather than by
+effort — which is exactly what this section's ordering rationale predicted.
+`scope` is refused by the checker because no engine executes one; it needs the
+isolation layer (I5). Until then it stays `registered`/refused in ESIR, which is
+the truthful record. Five of the six kinds have now flipped the same way `store`
+did: a runtime check in the interpreter, the same check in the binary, a parity
+test, then the status.
+
+### The record says what it is a function of
+
+The other half of the persistence item was lineage inside the evidence record,
+and it landed as the §1.15 note said it would. Every search record now carries
+`lineage`: the digest it is keyed under, its own closure digest, and every
+declaration that digest folds in with that declaration's digest
+(`src/lineage.mjs`). The interpreter computes it from its tree; the compiler
+bakes the identical block into the binary, because it is a property of the
+source rather than of the run — only the resolution is added when the record is
+produced, and the unit that carries everything else is the IR
+(`tests/esir_expr.test.mjs` still compiles with the AST stripped and requires
+byte-identical Rust).
+
+Still absent on both counts, and not claimed: *candidate* lineage — parent,
+transformation history, promotion state — which is a different entity from the
+declaration lineage now in the record, and a per-module graph, because the
+language has no imports.
 
 **Risk:** law semantics can silently overfit one example. Mitigation: a law
 is only admitted for a search if its invariant is *evaluated* by the search
@@ -671,7 +737,8 @@ withdrawn, not reworded):
 
 **Principal risks and their mitigations:** the graph becoming an interpreter
 (§10 rule); proof obligations accumulating without a prover (I1 keeps them
-recorded, never discharged by implication); representation search overfitting
+recorded, discharged statically only where the fragment of §8 I3 reaches);
+representation search overfitting
 (witness + differential domain testing); scope explosion (defer table + gate
 evidence rule); the temptation to publish regime A results as regime B/C
 claims (§3 separation rule).

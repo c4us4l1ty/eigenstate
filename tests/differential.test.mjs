@@ -176,6 +176,12 @@ async function compareSearch(seed, src, file, bin) {
   assert.deepEqual(nat.cost_model, es.cost_model, `seed ${seed}: cost model`);
   assert.equal(nat.provenance.esir, es.provenance.esir, `seed ${seed}: esir version`);
   assert.equal(nat.provenance.resolution, es.provenance.resolution, `seed ${seed}: resolution`);
+  // Lineage is part of the record now (ESIR-v0.2 §1.15): the interpreter
+  // computes it from its tree, the binary bakes it in from the IR, and a
+  // disagreement here means the two disagree about what the result is a
+  // function of — which no number would reveal.
+  assert.deepEqual(nat.lineage, es.lineage, `seed ${seed}: declaration lineage`);
+  assert.match(String(es.lineage?.key), /^[0-9a-f]{64}$/, `seed ${seed}: lineage key shape`);
 
   for (let i = 0; i < es.eigenstates.length; i++) {
     const a = es.eigenstates[i];
@@ -265,9 +271,9 @@ test('differential: every effects variant is actually generated', () => {
     const g = generate(s);
     if (g.shape === 'effects') seen.add(g.constructs.join(','));
   }
-  const required = ['admit', 'observe', 'fit', 'replay', 'service', 'admit,observe,fit,replay,service,store'];
+  const required = ['admit', 'observe', 'fit', 'service', 'admit,observe,fit,service'];
   for (const r of required) {
-    if (r === 'admit,observe,fit,replay,service,store') continue; // 'all' also names store
+    if (r === 'admit,observe,fit,service') continue; // 'all' names every variant at once
     assert.ok([...seen].some((k) => k.includes(r)), `effects variant '${r}' never generated (saw: ${[...seen].join(' | ')})`);
   }
 });

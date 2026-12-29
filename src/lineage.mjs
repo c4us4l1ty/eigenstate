@@ -132,6 +132,10 @@ function referencesOf(node, out = new Set()) {
   }
   if (node.kind === 'Ident' && typeof node.name === 'string') out.add(node.name);
   if (node.kind === 'Call' && node.callee && node.callee.name) out.add(node.callee.name);
+  // `replay log` names a store without using an `Ident` node: `store` is its own
+  // field. A constraint can read a store's head, and the head is a function of
+  // the store's declaration, so the store is a dependency like any other.
+  if (node.kind === 'Replay' && typeof node.store === 'string') out.add(node.store);
   if (typeof node.name === 'string' && node.kind === 'EnumLit') out.add(node.name);
   for (const [k, v] of Object.entries(node)) {
     if (isAnnotation(k)) continue;
@@ -205,6 +209,21 @@ export function buildLineage(program) {
     node.unknownDeps = [...new Set(node.unknownDeps)].sort();
   }
 
+  // A budget is program-wide, not per search: the binding one is the smallest
+  // limit across the whole program (src/budget.mjs), and the counter spans every
+  // search. So it belongs to every search's closure even though no search names
+  // it — and leaving it out was not a theoretical gap: with a warm cache, a
+  // program whose budget was lowered from 64 to 10 reused the result computed
+  // under 64 and reported a winner for a run that is refused as a budget
+  // crossing. tests/lineage.test.mjs pins the fix.
+  const budgetIds = nodes.filter((n) => n.kind === 'Budget').map((n) => n.id);
+  if (budgetIds.length > 0) {
+    for (const node of nodes) {
+      if (node.kind !== 'Eigenstate') continue;
+      node.deps = [...new Set([...node.deps, ...budgetIds])].sort();
+    }
+  }
+
   // Closure digests, computed over strongly connected components so that
   // recursion (a function calling itself, or a mutually recursive pair) is a
   // graph rather than an infinite loop. A cycle's digest folds in the digests of
@@ -273,6 +292,61 @@ export function searchKey(search, options = {}) {
     resolution,
     tool: TOOL,
   });
+}
+
+/**
+ * The resolution-free part of a search's lineage: what the search lives in, and
+ * every declaration it is a function of with its own digest.
+ *
+ * Split from `evidenceLineage` because it is the part the *IR* can carry: the
+ * resolution is a flag of the run (or of the compile), not of the source, and
+ * the native backend has only the IR when it emits the record — reaching for
+ * the AST there would break the "codegen reads the IR alone" invariant
+ * (`tests/esir_expr.test.mjs`). Returns `null` when the index names no
+ * declaration: a block with no digest would be a claim dressed as a reading.
+ */
+export function closureBlock(graph, where = {}) {
+  // A search written inside a body has no declaration of its own, and the
+  // checker refuses it outright ("no engine runs a search statement"), so there
+  // is no closure to report and none is invented. `in` is read here rather than
+  // ignored, so the day that changes this is the place that has to decide.
+  if (where.in) return null;
+  const node = graph.nodes.find((n) => n.index === where.declIndex);
+  if (!node) return null;
+  const closure = [...closureDigests(node, graph.byId)]
+    .map(([decl, d]) => ({ decl, digest: d }))
+    .sort((a, b) => (a.decl < b.decl ? -1 : a.decl > b.decl ? 1 : 0));
+  return { self: node.id, decl: node.closure, closure };
+}
+
+/**
+ * The lineage block a search's *evidence record* carries (ESIR-v0.2 §1.15).
+ *
+ * Declaration lineage used to exist only behind `eigenstate lineage` and inside
+ * the cache key. This is the same closure inside the record a run produces, so
+ * a report answers "what is this result a function of" without a second
+ * command — and, because the answer is a property of the source rather than of
+ * the run, the compiled binary bakes in the identical block at compile time
+ * instead of computing anything at runtime.
+ *
+ * The `key` is exactly the digest `solve --cache` stores the result under, so
+ * the record can be checked against the cache rather than merely resembling it:
+ * whatever else a record is, it is not a second opinion about the key.
+ */
+export function evidenceLineage(block, options = {}) {
+  if (!block) return null;
+  const resolution = options.resolution ?? 16;
+  // Same inputs as `searchKey` (plus the enclosing function when the search has
+  // no declaration of its own), so the two cannot disagree about a key.
+  const key = digest({ line: LINEAGE_VERSION, decl: block.decl, resolution, tool: TOOL });
+  return {
+    key,
+    self: block.self,
+    decl: block.decl,
+    resolution,
+    tool: TOOL,
+    closure: block.closure,
+  };
 }
 
 /**

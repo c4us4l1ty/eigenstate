@@ -657,6 +657,11 @@ export async function solveEigenstate(decl, rt, options = {}) {
       profile: decl.profile || null,
       source: options.source ?? null,
     },
+    // Declaration lineage (ESIR-v0.2 §1.15): what this result is a function of.
+    // `key` is the digest `solve --cache` stores the result under, `closure` is
+    // every declaration in it with its own digest. The native backend bakes in
+    // the identical block, so the two records stay comparable byte for byte.
+    lineage: options.lineage ?? null,
     eigenstates,
   };
 }

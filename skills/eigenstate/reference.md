@@ -18,7 +18,8 @@ Companion to `SKILL.md`. Normative sources: `docs/SYNTAX-v0.2.md`,
 | `capability` | name is authority for `requires`; grants recorded, not enforced | `registered` |
 | `quantity` | checked dimension alias with checked constants; no code | `statically_checked` |
 | `budget` | a configuration bound both engines count, one sentence when crossed | `runtime_checked` |
-| `law` | a named predicate both engines evaluate per configuration; proof never discharged | `runtime_checked` + open `proof` |
+| `store` | a chained log both engines keep (`src/store.mjs`): FNV-1a over tagged records, one file, same sentences; `--store <dir>` for durability | `runtime_checked` |
+| `law` | a named predicate both engines evaluate per configuration; `proof` is settled statically over the declared box when the analysis can, and `open` with a reason when it cannot | `runtime_checked` + `proof` (`statically_checked` or `registered`) |
 | `contract` | requires/ensures on one named function, checked at every call and return | `runtime_checked` + open `proof` |
 | `store` | parsed and recorded; nothing executes it | `registered` |
 | `scope` | **refused at check time** | — |
@@ -63,6 +64,9 @@ sqrt pow sin cos exp log print`. Interpreter-only: `len push`.
                "calibration":"none"},
  "provenance":{"backend":"native","esir":"0.2.0","resolution":16,
                "profile":"workstation","source":"examples/orbital_design.es"},
+ "lineage":{"key":"7a36d445…","self":"Eigenstate:#22","decl":"75b3bd1b…",
+            "resolution":16,"tool":{"version":"0.2.0","esir":"v0.2.0","lineage":1},
+            "closure":[{"decl":"Constraint:energy_fidelity","digest":"cbce79f8…"},"…"]},
  "eigenstates":[{"config":{"solver":"analytic","steps":100},
                  "objective":5.0,"objectives":{"work":5.0},
                  "constraint_results":[{"constraint":"energy_fidelity",
@@ -72,12 +76,17 @@ sqrt pow sin cos exp log print`. Interpreter-only: `len push`.
 ```
 
 The interpreter emits the same shape (plus memo counters and, for `certify`,
-the proof). `tests/differential.test.mjs` compares the whole record.
+the proof). `tests/differential.test.mjs` compares the whole record, `lineage`
+included. `lineage.key` is the digest `solve --cache` stores the result under, so
+the record says which digest it is keyed by and every declaration that digest
+folds in — what the result is a function of, not just where it came from.
 
 ## Lineage and cache
 
 - Every declaration gets a content digest; a search's key is the digest of its
   whole dependency closure (declarations reached + resolution + tool identity).
+- A run's record carries that closure under `lineage` (both engines), so you can
+  read what a result is a function of without `eigenstate lineage`.
 - `solve --cache <dir>` reuses a stored result **only** on exact key equality;
   otherwise it names what changed (`profile workstation changed`,
   `resolution changed (16 → 8)`). A cache entry that will not parse is an

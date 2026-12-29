@@ -1030,6 +1030,20 @@ class Parser {
     return { kind: 'Replay', store };
   }
 
+  /**
+   * `replay <store>` as an *expression*: the chain head, as an int.
+   *
+   * The statement form throws its value away, which left the store with no
+   * observable result at all — so no test could tell the two engines' chains
+   * apart, and the feature stayed `registered` for exactly that reason. As an
+   * expression it can be printed, compared and stored in a variable.
+   */
+  parseReplayExpr() {
+    this.expectKw('replay');
+    const store = this.expect(TT.IDENT).value;
+    return { kind: 'Replay', store, asExpr: true };
+  }
+
   parseEigenstateStmt() {
     return this.parseEigenstate();
   }
@@ -1149,6 +1163,10 @@ class Parser {
 
   parsePrimaryBody() {
     const t = this.cur();
+    // `replay <store>` is also an expression: its value is the chain head as an
+    // int (docs/SYNTAX-v0.2.md §4.10). The statement form stays, so an existing
+    // `replay log` on its own line keeps its meaning.
+    if (t.type === TT.KEYWORD && t.value === 'replay') return this.parseReplayExpr();
     if (t.type === TT.NUMBER) {
       this.eat();
       // Keep the spelling: `1.0` and `1e21` are real by how they are

@@ -57,11 +57,13 @@ reads); their *typing* is not re-derived — the checker owns that.
   obligations: 36 statically_checked, 5 runtime_checked
 ```
 
-A `law`, `contract`, `budget`, `capability`, `quantity`, `store` or `scope`
-prints `registered`, and each produces a `declared_semantics` obligation whose
-`discharger` is `none`. A reader can therefore see from the CLI that the
-language parses these constructs without enforcing them; the earlier
-documentation-only confession is now a machine-readable field.
+A `capability`, a `scope`, or a `cost` model nobody names prints `registered`,
+and each produces a `declared_semantics` obligation whose `discharger` is
+`none`. A reader can therefore see from the CLI that the language parses these
+constructs without enforcing them; the earlier documentation-only confession is
+now a machine-readable field. `budget`, `law`, `contract` and `store` have left
+that list — each is executed by both engines, prints `runtime_checked`, and
+names `both_engines` as the obligation's discharger.
 
 The lattice (weakest first): `registered` < `unchecked` < `runtime_checked` <
 `statically_checked` < `formally_proven` < `empirically_validated`.
@@ -426,7 +428,7 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
 
-### 1.20 Contracts: two clauses, two obligations, one open proof
+### 1.20 Contracts: two clauses, two obligations, and a proof when one exists
 
 `contract C for f { requires <bool>, ensures <bool> }` was the fourth
 register-only declaration in I1, and its clauses were checked in an *opaque*
@@ -438,9 +440,12 @@ mode where a free identifier was tolerated — so `requires a` was accepted.
   `module.contracts[]` lists `{name, function, requires, ensures, status}`.
 - **Two obligations, one proof.** `precondition` guards the body at every call;
   `postcondition` describes every returned value; both are `runtime_checked`
-  with `both_engines` as the discharger. `proof` is `registered` with
-  discharger `none`: the clauses are checked on the arguments and results that
-  occur, and nothing proves them for all inputs.
+  with `both_engines` as the discharger. `proof` is what the static analysis
+  makes of it (§1.22): `statically_checked` with `interval_arithmetic` as the
+  discharger when the analysis settles the postcondition for every input in its
+  domain, `registered` with `none` when it does not — and then the note carries
+  the analysis's own reason. Either way the clause itself stays
+  `runtime_checked`: a proof informs a reader, it never removes a check.
 - **`status['contract:<name>']` is `runtime_checked`**, and `contract` leaves
   `module.inert`.
 - **Refused rather than recorded** (`ES0405`): no target function, an unknown
@@ -464,6 +469,127 @@ as passed and the value returned, so the interpreter now snapshots the arguments
 evaluates `ensures` against `{...args, result}`. Both engines give the same
 answer, and `tests/hunt.test.mjs` pins it.
 
+### 1.22 A prover for the fragment that can carry a proof
+
+Every contract and every law used to carry the same `proof` record: status
+`registered`, discharger `none`, note "nothing proves them for all inputs". That
+was true, and it is the gap §8 of `docs/ARCHITECTURE-v1.md` calls I3. What is
+now built is the fragment of a prover that can be trusted rather than the whole
+of one: `src/discharge.mjs`.
+
+**The enclosure is of the program, not of an idealisation.** Interval arithmetic
+that encloses an expression over the *reals* says nothing about the floats the
+binary evaluates, so a verdict taken from it would be a claim about a language
+nobody runs. Every operation here is round-to-nearest interval arithmetic and
+widens by one representable float **only when the operation actually rounds** —
+`twoSum` for addition, Dekker's `twoProd` for multiplication, and division by a
+power of two is exact while any other divisor keeps the ulp. Widening is sound
+because round-to-nearest is monotone and a float is its own rounding: if the
+exact result lies in `[s_lo, s_hi]` with float ends, the rounded result does too.
+The payoff is the boundary clause, which is how contracts are usually written:
+`ensures result <= 2.0` on `return x + 1.0` over `x ∈ [0, 1]` is decided exactly,
+because `1 + 1` is exactly `2`. A blanket ulp of slack would report `open`, and
+blanket slack is what an implementation gets if it does not test for exactness.
+
+**The second rule exists for one-sided domains.** `requires x >= 0.0` bounds `x`
+below and not above, so no magnitude is bounded and no absolute rounding error
+is a number; interval arithmetic cannot decide `result >= x` for
+`return x + 0.5`, even though the difference is `0.5` everywhere. The
+monotone-rounding rule decides it: round-to-nearest is monotone, `x + 0.5 ≥ x`
+exactly, so `fl(x + 0.5) ≥ fl(x) = x`. The rule concludes only *true* — it does
+not refute the converse, because at large magnitudes `fl(x + 0.5)` *is* `x`.
+
+**Three outcomes, and the third is the feature.**
+
+| verdict | meaning |
+|---|---|
+| `proved` | true for every input in the analysed domain, in the arithmetic the binary executes |
+| `refuted` | false for every input in the analysed domain — a clause that can never hold |
+| `open` | not settled, with the reason: a branch, a loop, a call, an array, an unbounded parameter, a truncating cast, or an enclosure that straddles the comparison |
+
+`open` is not a failure. It is the analysis declining to make a claim it cannot
+support, and every clause left `open` keeps exactly the runtime check it had.
+`refuted` is the outcome a proof attempt is best at producing — a postcondition
+no input can satisfy, or an invariant that makes a search admit nothing — and it
+is reported as the `ES0406` warning rather than left for a run to discover.
+
+**What the record carries.** `module.contracts[].proof` and
+`module.laws[].proof` hold `{kind, subject, status, method, domain, margin,
+rule, because, reason}`: the clause as the author wrote it, the domain the claim
+is quantified over, the rule that decided it (`interval_enclosure` or
+`monotone_rounding`), the margin, and — when `because` is present — the argument
+in one sentence, so a reader can disagree with it. `module.proofs` counts them;
+`check --json` carries `proofs.summary` and every record.
+
+**The honest non-claims, which are the point.**
+
+- `formally_proven` stays in the status lattice and stays **unused**. The
+  argument is a trusted small kernel, not a machine-checked derivation;
+  calling it formally proven would be exactly the overclaim this project refuses
+  everywhere else. The obligation is `statically_checked`.
+- The fragment is arithmetic: `+ - *`, division by a nonzero constant, `abs`,
+  `min`, `max`, literals, parameters, and `cfg` fields bounded by their space.
+  A branch, a loop, a call to a user function, an array, a record, a truncating
+  cast or any other builtin is refused **by name**, not approximated.
+- A proof covers the postcondition under the precondition, which is what a
+  contract means. An unsatisfiable precondition makes the implication vacuous,
+  so it is refused rather than proved from.
+- Nothing here reasons about more than one call, so `@derive Memo` purity and
+  the `store` log are untouched by it.
+
+Two defects fell out of building it. `provePostcondition` called `describeExpr`
+on a null `ensures` before checking for it, which crashed `check` on a
+`requires`-only contract (`tests/contracts.test.mjs` caught it in seconds).
+And the first version of the analysis tracked a symbolic rounding error instead
+of exactness, which made `ensures result <= 2.0` on `x + 1.0` `open` by one ulp —
+a prover that cannot decide the boundary case a contract is written against is
+not worth the name, so the kernel was rebuilt around error-free transformations.
+
+### 1.23 Stores: the chain rule both engines compute
+
+`store` was the last kind in the `inert` list that anybody expected to leave it
+by accident: the interpreter had real semantics (records chained, `replay`
+re-deriving the chain), and the emitted binary refused `store` by name. The
+obstacle was not effort but *placement* — the chain was JavaScript over
+`JSON.stringify`, so no Rust program could reproduce it.
+
+`src/store.mjs` now owns it, and the rule was chosen so that parity is
+structural rather than a coincidence of two formatters:
+
+- **Tags and exact payloads.** A record value is an int (decimal), a bool
+  (`true`/`false`) or a string (hex of its UTF-8 bytes). A real is refused by
+  the checker (`ES0407`) — `1e21`, `1e-7` and `0.1` have no text form both
+  languages agree on, and a digest over a drifting rendering is a chain that
+  breaks for no reason. This is a real language restriction, and it exists for a
+  real reason.
+- **FNV-1a 32 over ASCII.** `digest = fnv1a32(prev|name|type|payload)`, eight
+  lowercase hex digits, `prev = --------` for the first record. Two operations,
+  no rounding, no locale.
+- **A log is a file** (`<dir>/<store>.log`, one record per line) behind
+  `--store <dir>` / `run --store <dir>` / `compile --store <dir>`. A record
+  edited in place stops hashing to its own digest; a deleted record breaks the
+  `prev` link. One sentence each, identical in both engines, and no stack trace
+  on either side.
+- **Seeded once.** If the file exists its first records must equal the
+  program's own; a log written by a different program is refused rather than
+  adopted, and a re-run reads the same head instead of appending.
+- **Observable, at last.** `replay <store>` is now an expression as well as a
+  statement: its value is the head digest as an int, so the two engines can be
+  compared on something other than "both did not crash". That was the missing
+  half — a feature with no observable result cannot be shown to be enforced.
+
+IR: `module.stores[]` carries `{name, chained, encoding, records[{name, type,
+value}], status}`; `status['store:<name>']` is `runtime_checked`; the obligation
+is `persistence`, discharged by `both_engines`; `store` leaves `module.inert`
+and `support.native.lowered`.
+
+**The honest non-claims.** The digest is not cryptographic — it detects an edit
+or a deletion, not a rewrite by someone who can rewrite the chain. Durability
+needs `--store <dir>`; without it the log lives for the length of the run, and
+the note says so. There is no concurrency control, no compaction and no
+migration: a log's format is its format, and a store whose records changed is
+refused rather than upgraded.
+
 ### 1.21 A search inside a function body: refused, not skipped
 
 `fn go() { eigenstate { ... } }` parsed, checked — and then did nothing. The
@@ -484,7 +610,7 @@ enclosing function, and the status key is `search:<space>:<mode>@<fn>`), because
 `check --json` has to be useful *while* reporting the refusal, and
 `support.native.refused` lists it by name.
 
-### 1.19 Laws: a named predicate, and the obligation nobody discharges
+### 1.19 Laws: a named predicate, and a proof over the declared box
 
 `law` was the third register-only declaration in I1. Its enforceable form is one
 predicate both engines can evaluate:
@@ -501,10 +627,12 @@ law L { invariant { <boolean over cfg> } }
 - **Two obligations, deliberately unequal.** `law_invariant` is
   `runtime_checked` with `both_engines` as the discharger: the predicate is
   evaluated for every configuration each naming search visits, in the
-  interpreter and in the binary. `proof` is `registered` with discharger
-  `none`: nothing proves the invariant, so a true result covers the visited
-  configurations and no others. The proof obligation is *recorded*, which is the
-  difference between "not proved" and "not mentioned".
+  interpreter and in the binary. `proof` is the second claim, and it is a claim
+  about *every* configuration in the declared box rather than the visited ones
+  (§1.22): `statically_checked` when interval arithmetic settles the predicate
+  over the box, `registered` with a stated reason when it does not. `cfg.x >= 0`
+  over `x ∈ [0, 1]` is proved; `cfg.x >= 0.5` over the same box is not, and the
+  record says which enclosure stopped it.
 - **The evidence names its origin.** `constraint_results[]` entries carry
   `origin`, so a run record cannot be read as a `constraint` declaration when it
   was a law.
@@ -814,6 +942,22 @@ Two properties are load-bearing and are tested:
   graph builder. Reformatting and comments change nothing (the lexer dropped them
   already); a literal, operator or type changes the digest.
 
+**The closure is what can change the result, not what the search names.** Two
+declarations were missing from it, and both misses were wrong answers rather than
+slow ones:
+
+- **A budget is program-wide.** The binding limit is the smallest across the
+  program and the counter spans every search (`src/budget.mjs`), so no search
+  names it — and with a warm cache, lowering `budget work` from 64 to 10 reused
+  the result computed under 64, reporting a winner for a run that is refused as a
+  budget crossing.
+- **`replay <store>` names a store without an `Ident` node.** A constraint may
+  read a chain head, which is a function of the store's declaration, so the store
+  is a dependency like any other; the reference now resolves.
+
+Both are in every applicable search's closure, and `tests/lineage.test.mjs`
+holds them there: a lowered budget must miss the cache and fail honestly.
+
 **Reuse is exact; a miss explains itself.** `eigenstate solve <file> --cache <dir>`
 stores each search's result under the digest of *(its closure, the resolution, the
 tool identity)* and reuses it only on equality — there is no time-based staleness
@@ -832,6 +976,31 @@ A cache entry that cannot be parsed, or whose contents disagree with its own
 filename, is an **error** (`CacheError`, exit 1), not a silent recompute: a
 corrupted cache is exactly where "just do it again" hides a bug in the cache.
 
+**In the record.** Each search record now carries the block the cache keys off,
+so a run's own JSON answers *what is this result a function of* without a second
+command — and the compiled binary carries the identical block:
+
+```json
+"lineage": {
+  "key": "9a600899…",                     // the digest `solve --cache` stores it under
+  "self": "Eigenstate:#5",                // the declaration this describes
+  "decl": "8745cc2a…",                    // that declaration's closure digest
+  "resolution": 16,
+  "tool": { "version": "0.2.0", "esir": "v0.2.0", "lineage": 1 },
+  "closure": [ { "decl": "Constraint:fast_enough", "digest": "d681f238…" },
+               { "decl": "Space:cruise",           "digest": "fe98bfcf…" }, … ]
+}
+```
+
+`key` is not a lookalike: it is produced by the same function from the same
+inputs the cache uses, so the record can be *checked against* the cache rather
+than merely agreeing with it by accident (`tests/lineage.test.mjs` asserts the
+equality). Everything except the resolution is in the IR — the closure is a
+property of the source, the resolution a flag of the run — which is what lets the
+native backend emit the block from the IR alone: the compiler bakes it in at
+compile time rather than shipping a digest implementation, and
+`tests/differential.test.mjs` compares the field with the rest of the record.
+
 **Measured.** `examples/units_and_conversion.es` and `examples/orbital_design.es`:
 the second run of either reuses; editing one profile bound of the orbital example
 invalidates it with `profile workstation changed`; editing `main`'s print does
@@ -849,9 +1018,12 @@ that one. A reused result is byte-identical to the computed one apart from the
   lineage because the language has no imports.
 - Searches are cached; `main`'s side effects are not, so `--cache` is a `solve`
   flag and not a property of `run`.
-- The lineage is **not yet inside the evidence record**, so a compiled binary's
-  JSON does not carry it (the native backend is unaffected by this gate). That is
-  the next step for this entity, not a claim it is done.
+- The record carries *declaration* lineage only — never candidate lineage, which
+  is the first bullet above and remains absent.
+- A search *statement* inside a function would have no declaration of its own to
+  describe. The checker refuses that form outright ("no engine runs a search
+  statement"), and `src/lineage.mjs` refuses to invent a closure for it rather
+  than describing the enclosing function as if it were the search.
 - No pruning or garbage collection: entries are keyed by content, and deleting
   the directory is the documented way to forget.
 
@@ -879,30 +1051,35 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
-| 6. Differential testing | **Done** across thirteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
+| 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, listed so it is not forgotten: proof discharging (obligations
-are recorded, never consumed by a checker), capability grants, attenuation or
-revocation (§1.11), candidate lineage/promotion (§1.15 builds *declaration*
-lineage only), and branch and bound outside the interpreter — `certify`'s
-guarantee is real but only the interpreter can produce it, which is a gap the
-next slice should close rather than a footnote.
+Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
+sense — parent candidate, transformation history, promotion state — including
+inside the evidence record, which now carries declaration lineage (§1.15), a
+*complete* prover
+(§1.22 discharges contract postconditions and law invariants over straight-line
+arithmetic and declared boxes, and refuses everything else by name — branches,
+loops, calls, arrays and the rest of the builtin surface are not analysed, and
+nothing is machine-checked), capability grants, attenuation or revocation
+(§1.11), candidate lineage/promotion (§1.15 builds *declaration* lineage only),
+and branch and bound outside the interpreter — `certify`'s guarantee is real but
+only the interpreter can produce it, which is a gap the next slice should close
+rather than a footnote.
 
-The generator's remaining surface is named in the table above. It now emits
-records, strings, recursion, dimensional signatures and memoized chains — the
-region where H0b found three bugs — but not enums, services, effects (`admit`, `observe`,
-`fit`, `replay`) or memoized functions, which is the next slice.
+The generator now covers every shape in the table above, including stores: with
+both engines keeping the same chain, a store program is compared for *agreement*
+(the head digest one engine prints must be the other's) rather than for the
+asymmetric refusal it used to be. What it still does not generate is `race`/`par`
+blocks, `contract`-annotated functions, and `requires`-gated programs — covered by
+checker, runtime and ESIR tests instead.
 
 ## 4. Reproducing
 
 ```bash
-node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
-            tests/native_parity.test.mjs tests/esir.test.mjs \
-            tests/esir_expr.test.mjs tests/certified_search.test.mjs \
-            tests/differential.test.mjs        # 169 tests in total via npm test
-node tests/differential.test.mjs --fuzz 250    # ~84 s, 0 divergences
+npm test                                  # 375 tests, native parity included
+node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 5 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 12 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
@@ -913,7 +1090,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **169/169 tests**, 250 fuzz
+Measured on this machine at the time of writing: **375/375 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

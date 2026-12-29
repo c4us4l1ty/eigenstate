@@ -169,6 +169,10 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         };
       case 'Range':
         return { k: 'range', lo: expr(node.lo), hi: expr(node.hi), t: typeToEsir(node._type) };
+      // `replay log` in expression position: the chain head as an int
+      // (docs/ESIR-v0.2.md §1.23).
+      case 'Replay':
+        return { k: 'replay', store: node.store, value: true, t: typeToEsir(node._type) };
       case 'Index':
         return { k: 'index', obj: expr(node.object), idx: expr(node.index), t: typeToEsir(node._type) };
       default:
@@ -220,7 +224,11 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         };
       // Constructs the native backend refuses by name still have to *lower*, so
       // that ESIR describes the whole language rather than one backend's subset.
-      case 'Admit': case 'Refuse': case 'Observe': case 'Fit': case 'Replay': case 'Provide':
+      // A store is named, not valued: `replay log` carries the store's name,
+      // which is what the backend needs to find the log (docs/ESIR-v0.2.md §1.23).
+      case 'Replay':
+        return { k: 'replay', store: node.store, value: Boolean(node.asExpr) };
+      case 'Admit': case 'Refuse': case 'Observe': case 'Fit': case 'Provide':
         return {
           k: node.kind.toLowerCase(),
           name: node.name,

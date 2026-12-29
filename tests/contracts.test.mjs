@@ -245,9 +245,17 @@ test('contract: ESIR records the clauses, the obligations and the open proof', (
   assert.equal(transform.contract.name, 'non_negative');
   assert.equal(ir.obligations.filter((o) => o.kind === 'precondition' && o.subject === 'non_negative')[0].discharger, 'both_engines');
   assert.equal(ir.obligations.filter((o) => o.kind === 'postcondition' && o.subject === 'non_negative')[0].discharger, 'both_engines');
+  // The postcondition `result >= x` on a body of `x + 0.5` is settled by the
+  // monotone-rounding rule (docs/ESIR-v0.2.md §1.22), so the proof obligation —
+  // not the clause — moves to `statically_checked`. The clause itself stays
+  // `runtime_checked`: a proof never removes a check.
   const proof = ir.obligations.find((o) => o.kind === 'proof' && o.subject === 'non_negative');
-  assert.deepEqual([proof.status, proof.discharger], ['registered', 'none']);
-  assert.match(proof.note, /nothing proves them for all inputs/);
+  assert.deepEqual([proof.status, proof.discharger], ['statically_checked', 'interval_arithmetic']);
+  assert.match(proof.note, /proved for every input/);
+  assert.match(proof.note, /runtime check stays/);
+  assert.equal(ir.module.contracts[0].proof.status, 'proved');
+  assert.equal(ir.module.contracts[0].proof.rule, 'monotone_rounding');
+  assert.deepEqual(ir.module.proofs, { proved: 1, refuted: 0, open: 0, total: 1 });
   assert.deepEqual(ir.module.inert, []);
   assert.deepEqual(ir.support.native.refused, []);
   assert.ok(ir.support.native.lowered.includes('contract'));

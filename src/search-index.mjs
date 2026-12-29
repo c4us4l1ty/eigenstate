@@ -31,7 +31,11 @@ export function forEachStatement(stmts, visit) {
 /**
  * Every search in the program, in source order.
  *
- * Each entry is `{ node, in: <enclosing fn name or null> }` — `in` is what lets
+ * Each entry is `{ node, in: <enclosing fn name or null>, decl }` — `decl` is the
+ * top-level declaration the search lives in (itself, for a declared search; the
+ * enclosing function, for a statement search), which is what declaration
+ * lineage digests: a search with no declaration of its own is a function of the
+ * function that runs it. `in` is what lets
  * the IR name a statement search without colliding with a declaration over the
  * same space and mode, and what tells a reader that the search happens when
  * that function is called rather than when the program starts.
@@ -39,12 +43,12 @@ export function forEachStatement(stmts, visit) {
 export function allSearches(ast) {
   const out = [];
   for (const d of ast.decls) {
-    if (d.kind === 'Eigenstate') out.push({ node: d, in: null });
+    if (d.kind === 'Eigenstate') out.push({ node: d, in: null, decl: d });
   }
   for (const d of ast.decls) {
     if (d.kind !== 'Fn' && d.kind !== 'Task') continue;
     forEachStatement(d.body, (st) => {
-      if (st.kind === 'Eigenstate') out.push({ node: st, in: d.name });
+      if (st.kind === 'Eigenstate') out.push({ node: st, in: d.name, decl: d });
     });
   }
   return out;

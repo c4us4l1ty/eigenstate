@@ -17,9 +17,12 @@ function mulberry32(a) {
   };
 }
 
-export const EFFECT_VARIANTS = ['admit', 'observe', 'fit', 'replay', 'service', 'all'];
+// `replay`/`store` left this list with the persistence slice: both engines keep
+// the chain now, so a store program is compared for *agreement* (shape
+// 'store'), not for an asymmetric refusal.
+export const EFFECT_VARIANTS = ['admit', 'observe', 'fit', 'service', 'all'];
 
-export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused', 'arrays'];
+export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused', 'arrays', 'store'];
 
 /** Generate one program from a seed. */
 export function generate(seed) {
@@ -42,6 +45,7 @@ export function generate(seed) {
     case 'effects': return generateEffects(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
     case 'arrays': return generateArrays(rnd, pick, int, seed);
+    case 'store': return generateStore(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
 }
@@ -372,6 +376,30 @@ fn main {
  * refusal that stops naming the construct — or a compiler that silently
  * accepts one — is the defect (the H0b `admit`-as-a-comment bug).
  */
+/**
+ * A store: records seeded from literals of each encodable kind, then the chain
+ * head printed. Both engines must print the same integer and (with --store)
+ * write the same file, so this shape is compared like any other program.
+ */
+function generateStore(rnd, pick, int, seed) {
+  const a = int(1, 99);
+  const b = int(0, 1) === 1;
+  const label = pick(['"boot"', '"idle"', '"warm"']);
+  return {
+    shape: 'store',
+    expect: null,
+    src: `${header(seed, 'store')}store log chained {
+    record first = ${a}
+    record flag = ${b}
+    record label = ${label}
+}
+fn main {
+    print replay log
+}
+`,
+  };
+}
+
 function generateEffects(rnd, pick, int, seed) {
   // Variant chosen by seed block (not by rnd) so that consecutive effect seeds
   // cover the variants instead of repeating one at random.
@@ -392,13 +420,7 @@ function generateEffects(rnd, pick, int, seed) {
     stmts.push('fit model from a, b', 'print "fitted"');
     constructs.add('fit');
   }
-  if (use === 'replay' || use === 'all') {
-    store = `store log { record first = ${value} }
-`;
-    stmts.push('replay log', 'print "replayed"');
-    constructs.add('replay');
-    constructs.add('store');
-  }
+
   if (use === 'service') {
     // A service method is callable in the interpreter (its body runs) and the
     // native backend refuses `service` by name. The call is ungated: capability

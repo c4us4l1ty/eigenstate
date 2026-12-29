@@ -88,13 +88,21 @@ than pretending the invariant was proved
 `contract non_negative for step { requires x >= 0.0, ensures result >= x }`
 names the function it constrains, so both engines check the clause at every call
 and on every value returned — the failing clause is quoted in one sentence, and
-the IR keeps the `proof` obligation open rather than implying one
-([`examples/contract_checked.es`](examples/contract_checked.es)). `store` and
-`scope` are still registered-only, and the status table says so.
+and — over straight-line arithmetic — `src/discharge.mjs` *proves* the
+postcondition for every input in the domain the precondition allows, while the
+runtime check stays in place rather than being removed
+([`examples/contract_checked.es`](examples/contract_checked.es)).
+
+`store log chained { ... }` is a chained log both engines keep, in the same file
+with the same rule: FNV-1a over tagged records, byte-identical between the
+interpreter and the binary, seeded once, and refused on replay if a record was
+edited or deleted ([`examples/store_chain.es`](examples/store_chain.es),
+`--store <dir>` for durability). `scope` and `capability` grants are still
+registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts (317 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs (375 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -152,7 +160,10 @@ the tool identity — is unchanged, and otherwise names what changed
 calling the result stale. There is no time-based or filename-based reuse: those
 are ways to return a number that was true of a different program. A cache entry
 that will not parse is an error, not a silent recompute. See
-`docs/ESIR-v0.2.md` §1.15.
+`docs/ESIR-v0.2.md` §1.15. A run's own record now carries that closure under
+`lineage` — the digest it is keyed under and every declaration that digest folds
+in — in both engines, because the compiler bakes it in: what a result is a
+function of is a property of the source, not of the run.
 
 Three search strategies exist and none of them lies about what it did: `grid`
 evaluates the enumerated space, `subsample k` evaluates `k` seeded points, and
@@ -171,7 +182,7 @@ the same data.
 esir` prints the semantic graph: transforms with their effects and
 dependencies, constraints with the `cfg`/`profile` fields they read, and each
 search's strategy, guarantee and cost model. Declarations the engine parses but
-does not enforce (`capability`, `store`, `scope`) print
+does not enforce (`capability`, `scope`) print
 `registered`, not `checked` — see
 [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
@@ -199,12 +210,11 @@ What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
 local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,
-`race`, services, stores), which the native backend refuses by name. Units have
-no offset form (`degC`) and no conversion function to call explicitly: a
-conversion exists only where a type declares one. Lineage covers *declarations*,
-not candidates: nothing promotes or versions a candidate, and the compiled
-binary's JSON does not carry lineage yet — only the interpreter's `--cache` path
-does. See
+`race`, services), which the native backend refuses by name. Units have no
+offset form (`degC`) and no conversion function to call explicitly: a conversion
+exists only where a type declares one. Lineage covers *declarations*, not
+candidates: nothing promotes or versions a candidate, and there is no per-module
+graph because the language has no imports. See
 `docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
 
 ## Orbit-lab v0.1 (Rust) — the original design-space pilot

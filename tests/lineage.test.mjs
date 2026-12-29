@@ -22,7 +22,10 @@ import { join } from 'node:path';
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { evaluateProgram } from '../src/program.mjs';
-import { buildLineage, searchKey, searchParts, canonical, digest, TOOL } from '../src/lineage.mjs';
+import {
+  buildLineage, searchKey, searchParts, canonical, digest, closureBlock, evidenceLineage, TOOL,
+} from '../src/lineage.mjs';
+import { buildEsir } from '../src/esir.mjs';
 import { openCache, CacheError } from '../src/cache.mjs';
 
 const workDir = mkdtempSync(join(tmpdir(), 'es-lineage-test-'));
@@ -338,4 +341,158 @@ test('cache: the stored entry carries the closure it was computed from', async (
   // The key is a function of the parts, not of the file name or the clock.
   assert.equal(entry.key, searchKey(search, { resolution: 16 }));
   assert.deepEqual(entry.parts, searchParts(search, { resolution: 16 }));
+});
+
+// ---------------------------------------------------------------------------
+// 4. The evidence record: a result says what it is a function of
+//
+// Declaration lineage used to live only behind `eigenstate lineage` and inside
+// the cache key. A run's own record now carries it, so the question "what is
+// this number a function of?" is answered by the report (ESIR-v0.2 §1.15).
+// ---------------------------------------------------------------------------
+
+const runQuiet = async (src, opts = {}) => {
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const orig = console.log;
+  console.log = () => {};
+  try {
+    return await evaluateProgram(ast, { resolution: 16, source: 'inline.es', ...opts });
+  } finally { console.log = orig; }
+};
+
+test('lineage: a search record carries its closure and the cache key', async () => {
+  const src = program();
+  const report = await runQuiet(src);
+  const block = report.eigenstates[0].lineage;
+  assert.ok(block, 'the evidence record must carry a lineage block');
+  const search = onlySearch(lineageOf(src));
+  // The key is *the* key: the digest `solve --cache` stores the result under.
+  assert.equal(block.key, searchKey(search, { resolution: 16 }));
+  assert.equal(block.self, search.declId);
+  assert.equal(block.decl, search.closure);
+  assert.equal(block.resolution, 16);
+  assert.equal(block.tool.version, pkgs.version);
+  // Every declaration in the closure is named with its own digest, sorted, and
+  // the search itself is among them.
+  const names = block.closure.map((c) => c.decl);
+  assert.deepEqual(names, [...names].sort());
+  for (const wanted of ['Eigenstate:#5', 'Constraint:within', 'Profile:goal', 'Space:line', 'Fn:scorer', 'Fn:gain']) {
+    assert.ok(names.includes(wanted), `closure does not name ${wanted}: ${names.join(', ')}`);
+  }
+  for (const c of block.closure) assert.match(c.digest, /^[0-9a-f]{64}$/);
+  // Transitive: a leaf three edges away moves the recorded key; a declaration
+  // the search does not reach does not.
+  const moved = await runQuiet(program({ gain: '3.0' }));
+  assert.notEqual(moved.eigenstates[0].lineage.key, block.key);
+  const elsewhere = await runQuiet(program({ note: 'a different message' }));
+  assert.equal(elsewhere.eigenstates[0].lineage.key, block.key);
+});
+
+test('lineage: a reused result carries the same block as the computed one', async () => {
+  const dir = join(workDir, 'evidence');
+  const first = await runCache(program(), dir);
+  const second = await runCache(program(), dir);
+  assert.equal(second.cache.reused, 1);
+  // Recomputed on reuse, not trusted from the entry: the key matched, so it is
+  // the same closure, and an entry written before the field existed must not
+  // produce a record that quietly lacks it.
+  assert.deepEqual(second.eigenstates[0].lineage, first.eigenstates[0].lineage);
+});
+
+test('lineage: the IR carries the block, the record adds only the resolution', async () => {
+  // The split is what lets the native backend emit the block from the IR alone
+  // (`tests/esir_expr.test.mjs` compiles with the AST stripped): everything
+  // that depends on the source is in the IR, and the resolution — a flag of the
+  // run, not of the program — is the only thing added afterwards.
+  const src = program();
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const ir = buildEsir(ast, { checked: true });
+  const sourceBlock = ir.module.searches[0].lineage;
+  assert.ok(sourceBlock, 'the IR must carry the lineage block');
+  assert.equal(sourceBlock.key, undefined);
+  assert.equal(sourceBlock.resolution, undefined);
+  assert.match(sourceBlock.decl, /^[0-9a-f]{64}$/);
+  const report = await runQuiet(src);
+  assert.deepEqual(evidenceLineage(sourceBlock, { resolution: 16 }), report.eigenstates[0].lineage);
+  assert.notEqual(evidenceLineage(sourceBlock, { resolution: 8 }).key,
+    report.eigenstates[0].lineage.key);
+});
+
+test('lineage: a search statement is refused, so no block is invented for it', () => {
+  // `eigenstate { .. }` inside a body has no declaration of its own. The checker
+  // refuses it rather than letting a search exist with nothing describing it —
+  // and `closureBlock` refuses to invent a closure for one (src/lineage.mjs).
+  const ast = parse(`
+    space s { x: real in [0.0, 1.0] }
+    fn go() -> real {
+      eigenstate { space s minimize x as w mode one }
+      return 1.0
+    }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /no engine runs a search statement/.test(e)), errors.join('\n'));
+  assert.equal(closureBlock(buildLineage(ast), { declIndex: 1, in: 'go' }), null);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Everything that can change the result is in the key
+//
+// Two holes found by hunting, both the same species: a declaration that changes
+// what a search *does* without being named by it. A budget is program-wide
+// (src/budget.mjs) and a store can be read by a constraint through `replay`;
+// neither appeared in the closure, so a warm cache reused a result that the run
+// it was being reused for would have refused to compute.
+// ---------------------------------------------------------------------------
+
+test('lineage: a program-wide budget is in every search\'s closure', () => {
+  const src = `
+    budget work = 64
+    space a { x: real in [0.0, 1.0] }
+    space b { y: real in [0.0, 1.0] }
+    constraint small { cfg.x <= 1.0 }
+    eigenstate { space a subject to [small] minimize cfg.x as w mode one }
+    eigenstate { space b minimize cfg.y as w mode one }
+  `;
+  const graph = lineageOf(src);
+  // A later search is hit by the same counter, so it depends on the budget too.
+  for (const s of graph.searches) assert.ok(s.digests.has('Budget:work'), `${s.id} does not reach Budget:work`);
+  assert.notEqual(keyOf(src.replace('budget work = 64', 'budget work = 32')), keyOf(src));
+});
+
+test('cache: a lowered budget does not reuse a result it would refuse to compute', async () => {
+  // The bug: run once under `budget work = 64`, lower it to 8, and the cached
+  // winner came back as a success — a number computed by a run of a program that
+  // is now refused as a budget crossing.
+  const body = (limit) => `
+    budget work = ${limit}
+    space s { x: real in [0.0, 1.0] }
+    constraint c { cfg.x <= 1.0 }
+    eigenstate { space s subject to [c] minimize cfg.x as w mode one strategy subsample 32 }
+  `;
+  const dir = join(workDir, 'budget');
+  const first = await runCache(body(64), dir);
+  assert.equal(first.eigenstates.length, 1);
+  assert.equal(first.cache.computed, 1);
+
+  const lowered = await runCache(body(8), dir);
+  assert.equal(lowered.cache.reused, 0, 'a lowered budget must not reuse the old result');
+  assert.equal(lowered.eigenstates.length, 0);
+  assert.match(lowered.errors.join('\n'), /budget 'work': configuration limit 8 reached/);
+});
+
+test('lineage: a store a constraint reads is in the closure', () => {
+  const src = `
+    store log chained { record n = 1 }
+    space s { x: real in [0.0, 1.0] }
+    constraint head_ok { replay log >= 0 }
+    eigenstate { space s subject to [head_ok] minimize cfg.x as w mode one }
+  `;
+  const graph = lineageOf(src);
+  // `replay log` names a store without an Ident node, so it needed its own case:
+  // a constraint that reads a head is a function of the store's declaration.
+  assert.ok(graph.searches[0].digests.has('Store:log'), [...graph.searches[0].digests.keys()].join(', '));
+  const changed = src.replace('record n = 1', 'record n = 2');
+  assert.notEqual(keyOf(changed), keyOf(src));
 });
