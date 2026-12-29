@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { buildEsir, serializeEsir, describeEsir, STATUS, ESIR_VERSION } from '../src/esir.mjs';
+import * as solver from '../src/solver.mjs';
 
 const here = new URL('.', import.meta.url).pathname;
 const examplesDir = join(here, '..', 'examples');
@@ -115,7 +116,7 @@ test('esir: search records strategy, guarantee and uncalibrated cost by default'
     fn main { print "m" }
   `);
   const s = ir.module.searches[0];
-  assert.equal(s.strategy, 'exhaustive_enumeration');
+  assert.equal(s.strategy, 'grid');
   assert.equal(s.guarantee, 'optimal_over_sampled_points');
   assert.equal(s.objectives[0].calibration, 'none');
   assert.equal(s.objectives[0].unit, 'uncalibrated');
@@ -215,4 +216,61 @@ test('check CLI prints a status per declaration and marks inert ones registered'
   assert.equal(ir.status['space:s'], 'statically_checked');
   const text = describeEsir(ir);
   assert.match(text, /registered but unenforced: law conservation/);
+});
+
+test('strategy: subsample records its budget and a weaker guarantee', () => {
+  const ir = esirOf(`
+    space s { x: int in [1, 40] }
+    eigenstate { space s strategy subsample 7 minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
+  const s = ir.module.searches[0];
+  assert.equal(s.strategy, 'subsample');
+  assert.equal(s.sampleBudget, 7);
+  assert.equal(s.guarantee, 'best_of_k_sampled_points');
+  const ob = ir.obligations.find((o) => o.kind === 'optimality_scope');
+  assert.match(ob.note, /best of 7 seeded points/);
+  assert.doesNotMatch(ob.note, /optimal/);
+});
+
+test('strategy: subsampling is deterministic and picks k distinct points', () => {
+  const { subsampleIndices } = solver;
+  const a = subsampleIndices(1000, 16);
+  assert.equal(a.length, 16, 'k distinct indices');
+  assert.equal(new Set(a).size, 16, 'no duplicates');
+  assert.deepEqual([...a].sort((x, y) => x - y), a, 'sorted, so draw order cannot leak');
+  assert.deepEqual(a, subsampleIndices(1000, 16), 'same (total, k) gives the same sample');
+  assert.notDeepEqual(a, subsampleIndices(1000, 15), 'a different k is a different sample');
+  assert.ok(a.every((i) => i >= 0 && i < 1000));
+  // k >= total degrades to the whole space rather than breaking
+  assert.deepEqual(subsampleIndices(3, 10), [0, 1, 2]);
+  assert.throws(() => subsampleIndices(10, 0), /positive integer/);
+});
+
+test('strategy: an unknown name is refused', () => {
+  const ast = parse(`
+    space s { x: int in [1, 2] }
+    eigenstate { space s strategy gradient minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /unknown search strategy 'gradient'/.test(e)), errors.join(' | '));
+});
+
+test('strategy: subsample without a count, and grid with one, are both refused', () => {
+  const cases = [
+    ['strategy subsample', /needs a sample count/],
+    ['strategy grid 10', /takes no sample count/],
+    ['strategy subsample 0', /positive integer/],
+    ['strategy subsample 1.5', /positive integer/],
+  ];
+  for (const [clause, re] of cases) {
+    const ast = parse(`
+      space s { x: int in [1, 2] }
+      eigenstate { space s ${clause} minimize cfg.x as o mode one }
+      fn main { print "m" }
+    `);
+    const { errors } = checkProgram(ast);
+    assert.ok(errors.some((e) => re.test(e)), `${clause}: ${errors.join(' | ') || '(no error)'}`);
+  }
 });

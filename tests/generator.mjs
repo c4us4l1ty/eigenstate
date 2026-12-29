@@ -16,7 +16,7 @@ function mulberry32(a) {
   };
 }
 
-export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'refused'];
+export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'strategy', 'refused'];
 
 /** Generate one program from a seed. */
 export function generate(seed) {
@@ -33,6 +33,7 @@ export function generate(seed) {
     case 'recursion': return generateRecursion(rnd, pick, int, seed);
     case 'dims': return generateDims(rnd, pick, int, seed);
     case 'memo': return generateMemo(rnd, pick, int, seed);
+    case 'strategy': return generateStrategy(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -218,6 +219,40 @@ function generateMemo(rnd, pick, int, seed) {
     shape: 'memo',
     src: `${header(seed, 'memo')}${fns}fn main {
     ${prints}
+}
+`,
+  };
+}
+
+/**
+ * Explicit search strategies: `grid` (exhaustive over the enumerated space) and
+ * `subsample k` (k seeded points). Both engines must choose the *same* k
+ * configurations — a shared PRNG and draw order — or the evidence records
+ * disagree about which points were examined.
+ */
+function generateStrategy(rnd, pick, int, seed) {
+  const lo = int(-4, 2);
+  const hi = lo + int(2, 8);
+  const k = int(1, 12);
+  const name = pick(['grid', 'subsample', 'subsample']);
+  const clause = name === 'grid' ? 'strategy grid' : `strategy subsample ${k}`;
+  const mode = pick(['one', 'all']);
+  const limit = mode === 'all' ? '\n    limit 3' : '';
+  return {
+    shape: 'strategy',
+    src: `${header(seed, `strategy: ${name}`)}space s {
+  n: int in [${lo}, ${hi}]
+}
+constraint c { cfg.n >= ${lo + 1} }
+eigenstate {
+    space s
+    subject to [c]
+    ${clause}
+    minimize cfg.n * 1.0 as n
+    mode ${mode}${limit}
+}
+fn main {
+    print "s"
 }
 `,
   };

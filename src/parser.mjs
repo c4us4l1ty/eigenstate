@@ -203,6 +203,8 @@ class Parser {
     let limit = null;
     let evidence = 'full';
     let costName = null;
+    let strategyName = null;
+    let strategyCount = null;
 
     while (!this.at(TT.PUNCT, '}')) {
       const t = this.cur();
@@ -237,6 +239,12 @@ class Parser {
       } else if (t.type === TT.KEYWORD && t.value === 'limit') {
         this.eat();
         limit = this.parseExpr();
+      } else if (t.type === TT.KEYWORD && t.value === 'strategy') {
+        // `strategy grid` (default, exhaustive over the enumerated grid) or
+        // `strategy subsample <k>` (k distinct points, seeded).
+        this.eat();
+        strategyName = this.expect(TT.IDENT).value;
+        if (this.at(TT.NUMBER)) strategyCount = this.parseExpr();
       } else if (t.type === TT.KEYWORD && t.value === 'cost') {
         this.eat();
         costName = this.expect(TT.IDENT).value;
@@ -254,6 +262,7 @@ class Parser {
       kind: 'Eigenstate', space, profile, subjectTo,
       objective: objectives[0] || null, objectives,
       mode, limit, evidence, costName,
+      strategyName, strategyCount,
     };
   }
 

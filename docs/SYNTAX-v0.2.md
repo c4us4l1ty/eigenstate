@@ -315,6 +315,46 @@ non-finite value, because the refusal happens before ranking.
 Worked example: `examples/pareto_thermal.es` (resistance vs material
 tradeoff; nine-point front at resolution 8).
 
+### 4.5 Search strategies
+
+A search names the algorithm it uses; the guarantee it reports is derived from
+that name, never asserted by the program:
+
+```
+eigenstate {
+    space orbital
+    strategy subsample 64      # or: strategy grid  (the default)
+    ...
+}
+```
+
+| Strategy | What it evaluates | `guarantee` in the evidence |
+|---|---|---|
+| `grid` (default) | every point of the enumerated space at the given resolution | `optimal_over_sampled_points` |
+| `subsample k` | k distinct points of that space, chosen by a seeded draw | `best_of_k_sampled_points` |
+
+`subsample` uses Floyd's algorithm over a splitmix64 stream with a fixed seed,
+so the chosen points are a deterministic function of `(total, k)` and the two
+engines examine **the same** k configurations. The draw is over the enumerated
+space, so `subsample` changes *which* points are looked at, not how a point is
+sampled: a real dimension still has `resolution + 1` values.
+
+The evidence record distinguishes the two counts explicitly:
+
+- `total` — size of the enumerated space;
+- `considered` — points the strategy actually evaluated (`total` for `grid`);
+- `admissible` — points that passed the constraints, out of `considered`.
+
+So a `subsample 64` search over a million-point space reports
+`total: 1000000, considered: 64`, and its `guarantee` says the winner is the
+best of those 64 points — not of the space. `admissible` is a count *within the
+sample*, and any comparison with a `grid` run has to account for that.
+
+`strategy` is a checker-validated identifier: an unknown name is refused
+(rather than silently treated as `grid`), `subsample` requires a positive
+integer literal count, and `grid` refuses a count. The sample size is folded at
+check time because it determines what the evidence means.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -440,7 +480,7 @@ interpreter's order — then prints one JSON object per line per
 
 ```json
 {"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,
- "strategy":"exhaustive_enumeration","guarantee":"optimal_over_sampled_points",
+ "strategy":"grid","guarantee":"optimal_over_sampled_points","sample":null,"considered":34,
  "cost_model":{"name":"work_model","unit":"newton_iteration_equivalent","calibration":"none"},
  "provenance":{"backend":"native","esir":"0.2.0","resolution":16,"profile":"workstation","source":"examples/orbital_design.es"},
  "eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"work":5.0},
@@ -465,9 +505,11 @@ unified them, and `tests/differential.test.mjs` now compares the whole record.
 A `true` there is a *runtime result for this run*: not a proof, not an
 independent measurement, and not a statement about unsampled points.
 
-`strategy` names the algorithm (only `exhaustive_enumeration` exists today);
-`guarantee` names what it establishes (`optimal_over_sampled_points`, never
-global optimality); `cost_model` is the declared model or `null`; `provenance`
+`strategy` names the algorithm — `grid` or `subsample` (§4.5); `guarantee`
+names what it establishes (`optimal_over_sampled_points` for a full grid,
+`best_of_k_sampled_points` for a sample, never global optimality); `sample` is
+`{"k":…}` for a subsample and `null` otherwise; `considered` is how many points
+the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
 records which backend, which ESIR version, which resolution, profile and source
 produced the record. A record is reproducible from those fields or it is not
 evidence. A refused search (non-finite objective, §4.2) emits

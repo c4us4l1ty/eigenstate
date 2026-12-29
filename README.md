@@ -19,15 +19,21 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, differential (118 tests)
+npm test             # checker, interpreter, native parity, ESIR, differential (122 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
-npm run fuzz          # 300 seeded random programs (9 shapes), interpreter vs native
+npm run fuzz          # 300 seeded random programs (10 shapes), interpreter vs native
 ```
+
+A search names its algorithm (`strategy grid`, the default, or `strategy
+subsample 64`) and the guarantee it reports follows from the name:
+`optimal_over_sampled_points` for a full grid, `best_of_k_sampled_points` for a
+sample of k, with `total`, `considered` and `admissible` reported separately so
+"how big is the space" and "how much did we look at" stop being the same number.
 
 `eigenstate check` prints a **status** for every declaration, and `eigenstate
 esir` prints the semantic graph: transforms with their effects and

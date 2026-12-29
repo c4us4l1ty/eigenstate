@@ -247,9 +247,14 @@ export function buildEsir(ast, options = {}) {
       mode: d.mode,
       limit: d.limit ? foldLimit(d.limit) : null,
       evidenceGranularity: d.evidence,
-      // S-1 from ESIR-v0.1 §8: the guarantee is what the strategy can claim.
-      strategy: 'exhaustive_enumeration',
-      guarantee: 'optimal_over_sampled_points',
+      // S-1 from ESIR-v0.1 §8: the guarantee is derived from the strategy, not
+      // asserted by the program. `grid` sees every enumerated point; `subsample`
+      // sees k of them and says so.
+      strategy: strategyName(d),
+      guarantee: strategyName(d) === 'subsample'
+        ? 'best_of_k_sampled_points'
+        : 'optimal_over_sampled_points',
+      sampleBudget: strategyName(d) === 'subsample' ? foldLimit(d.strategyCount) : null,
       status: STATUS.RUNTIME_CHECKED,
     };
   });
@@ -333,6 +338,10 @@ export function buildEsir(ast, options = {}) {
   return ir;
 }
 
+function strategyName(decl) {
+  return decl.strategy ? decl.strategy.name : (decl.strategyName || 'grid');
+}
+
 function foldLimit(node) {
   // Bounds and limits are compile-time constants by the checker's rule; the
   // checked AST already folded them for simple literals.
@@ -370,7 +379,9 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, che
     add('finite_objective', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
       'a non-finite objective refuses the search in both engines');
     add('optimality_scope', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
-      'optimal over the sampled grid only; no claim about unsampled points');
+      s.strategy === 'subsample'
+        ? `best of ${s.sampleBudget} seeded points; no claim about points not sampled`
+        : 'optimal over the sampled grid only; no claim about unsampled points');
   }
   for (const d of inert) {
     add('declared_semantics', `${d.kind}:${d.name ?? '?'}`, STATUS.REGISTERED, 'none',
@@ -407,7 +418,8 @@ export function describeEsir(ir) {
   for (const s of m.searches) {
     lines.push(`  search '${s.space}' [${s.mode}]: constraints [${s.constraints.join(', ')}] ` +
       `objectives [${s.objectives.map((o) => `${o.direction} ${o.name} (${o.unit}, calibration ${o.calibration})`).join('; ')}]`);
-    lines.push(`    guarantee: ${s.guarantee} via ${s.strategy}`);
+    const budget = s.strategy === 'subsample' ? ` (${s.sampleBudget} points)` : '';
+    lines.push(`    guarantee: ${s.guarantee} via ${s.strategy}${budget}`);
   }
   const byStatus = new Map();
   for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);

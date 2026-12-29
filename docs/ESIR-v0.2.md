@@ -73,7 +73,7 @@ Every returned eigenstate now carries, in **both** engines:
 and every search record carries:
 
 ```json
-"strategy": "exhaustive_enumeration",
+"strategy": "grid",
 "guarantee": "optimal_over_sampled_points",
 "provenance": { "backend": "interpreter|native", "esir": "0.2.0",
                 "resolution": 16, "profile": "workstation",
@@ -117,7 +117,7 @@ against measured time or energy.
 
 ### 1.6 Differential testing in the repository
 
-`tests/generator.mjs` generates a legal program from a seed, in one of nine
+`tests/generator.mjs` generates a legal program from a seed, in one of ten
 shapes:
 
 | Shape | What it exercises |
@@ -129,6 +129,7 @@ shapes:
 | `recursion` | bounded `fact`, `fib`, `gcd` |
 | `dims` | dimensions in signatures: `km/s`, `km^2`, `sqrt` of an area, comparisons |
 | `memo` | `@derive Memo` chains: values **and** the per-function hit/miss record must match |
+| `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
 | `search` | design spaces with int/real/bool dimensions, profiles, constraints, one or two objectives, `one`/`all`/`pareto`, limits, cost models |
 | `refused` | programs the checker **must** refuse: dimension mismatch, void print, literal `% 0`, `main` with parameters, undeclared cost model, two objectives with `mode one` |
 
@@ -147,7 +148,7 @@ shapes:
   verbatim. A disagreement about what is *legal* is as bad as a disagreement
   about a value.
 
-`npm test` runs 18 seeds (two per shape); `npm run fuzz N` runs N.
+`npm test` runs 20 seeds (two per shape); `npm run fuzz N` runs N.
 
 A failing seed reproduces without the test runner:
 
@@ -158,6 +159,34 @@ node -e "import('./tests/generator.mjs').then(m => console.log(m.generate(6).src
 This replaces the `/tmp` harnesses that produced the H0b findings: those
 findings became regression tests, but the *capability* to find new ones lived
 outside the repository and died with the sandbox.
+
+### 1.7 Search strategies (spec §8 S-1..S-3)
+
+A search names its strategy and the guarantee is **derived from the name**:
+
+| Strategy | Evaluates | `guarantee` |
+|---|---|---|
+| `grid` (default) | every point of the enumerated space | `optimal_over_sampled_points` |
+| `subsample k` | k distinct points, chosen by a seeded draw | `best_of_k_sampled_points` |
+
+The draw is Floyd's algorithm over splitmix64 with a fixed seed, implemented
+identically in `src/solver.mjs` and `src/codegen/rust.mjs`; a differential case
+asserts that both engines report the same `considered` count and the same
+`sample` budget, and the search comparison asserts identical chosen
+configurations, so the engines cannot silently sample different points.
+
+Evidence now separates `total` (size of the enumerated space), `considered`
+(points the strategy evaluated) and `admissible` (of `considered`). A
+`subsample 64` run over a large space reports `total` in the millions and
+`considered: 64`, which is the only honest way to present both numbers in one
+record.
+
+`eigenstate esir` prints the strategy and budget with the guarantee:
+
+```
+  search 'orbital' [one]: constraints [energy_fidelity, trajectory_fidelity] ...
+    guarantee: best_of_k_sampled_points via subsample (64 points)
+```
 
 ## 2. A divergence this gate found and fixed
 
@@ -182,8 +211,8 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 2. Status lattice | **Done** for printing and refusal-by-name; the native backend still refuses interpreter-only constructs by name rather than by consulting status. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
-| 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named and reported. Only one strategy exists (exhaustive enumeration); there is no branch-and-bound, no adaptive sampling, no gradient method. Pareto is still O(n²·m) over a materialised space. |
-| 6. Differential testing | **Done** across nine program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals. Not yet generated: enums as dimension types, services, effects (`admit`/`observe`/`fit`/`replay`), `scope` blocks. |
+| 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods), and any strategy that does not materialise the enumerated space first — `subsample` draws from the full list, so its memory is still O(total). |
+| 6. Differential testing | **Done** across ten program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals. Not yet generated: enums as dimension types, services, effects (`admit`/`observe`/`fit`/`replay`), `scope` blocks. |
 
 Also still absent, unchanged from v0.1 and listed so it is not forgotten:
 unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution
@@ -200,14 +229,14 @@ region where H0b found three bugs — but not enums, services, effects (`admit`,
 ```bash
 node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
             tests/native_parity.test.mjs tests/esir.test.mjs \
-            tests/differential.test.mjs        # 118 tests
-node tests/differential.test.mjs --fuzz 300    # ~90 s, 0 divergences
+            tests/differential.test.mjs        # 122 tests
+node tests/differential.test.mjs --fuzz 300    # ~95 s, 0 divergences
 node bench/crucible_orbital.mjs                # PASS, memo parity
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
 ```
 
-Measured on this machine at the time of writing: **118/118 tests**, 300 fuzz
+Measured on this machine at the time of writing: **122/122 tests**, 300 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

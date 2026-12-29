@@ -1050,6 +1050,65 @@ export function checkProgram(ast) {
     }
   }
 
+  // ---------------------------------------------------------------- strategy
+  const STRATEGIES = new Map([
+    ['grid', { k: false }],
+    ['subsample', { k: true }],
+  ]);
+
+  function resolveStrategy(decl) {
+    const name = decl.strategyName || 'grid';
+    const spec = STRATEGIES.get(name);
+    if (!spec) {
+      err(`unknown search strategy '${name}'; available: ${[...STRATEGIES.keys()].join(', ')}`);
+      return { name, k: null };
+    }
+    if (spec.k && !decl.strategyCount) {
+      err(`search strategy '${name}' needs a sample count, e.g. 'strategy ${name} 64'`);
+      return { name, k: null };
+    }
+    if (!spec.k && decl.strategyCount) {
+      err(`search strategy 'grid' takes no sample count: it evaluates every enumerated point`);
+      return { name, k: null };
+    }
+    if (!spec.k) return { name, k: null };
+    let k = null;
+    try {
+      k = foldCount(decl.strategyCount);
+    } catch {
+      err(`search strategy '${name}': the sample count must be a compile-time integer literal`);
+      return { name, k: null };
+    }
+    if (!Number.isFinite(k) || k < 1 || !Number.isInteger(k)) {
+      err(`search strategy '${name}': the sample count must be a positive integer`);
+      return { name, k: null };
+    }
+    return { name, k };
+  }
+
+  // Compile-time folding for the sample count: literals and arithmetic on
+  // literals only. Anything else is refused above rather than resolved at
+  // runtime, because the sample size determines what the evidence means.
+  function foldCount(node) {
+    if (!node) return NaN;
+    switch (node.kind) {
+      case 'Number': return node.value;
+      case 'Unary': return node.op === '-' ? -foldCount(node.operand) : foldCount(node.operand);
+      case 'Binary': {
+        const l = foldCount(node.left);
+        const r = foldCount(node.right);
+        switch (node.op) {
+          case '+': return l + r;
+          case '-': return l - r;
+          case '*': return l * r;
+          case '/': return l / r;
+          default: return NaN;
+        }
+      }
+      default: return NaN;
+    }
+  }
+
   function checkEigenstateDecl(decl, outerEnv, opaque = false) {
     const space = ctx.spaces.get(decl.space);
     if (!space) err(`eigenstate search references unknown space '${decl.space}'`);
@@ -1061,6 +1120,11 @@ export function checkProgram(ast) {
       profile = ctx.profiles.get(decl.profile) || null;
       if (!profile) err(`eigenstate search references unknown profile '${decl.profile}'`);
     }
+    // Search strategy (ESIR-v0.1 §8 S-1..S-3). A strategy is named, and the
+    // guarantee it provides is *derived from the name*, never asserted by the
+    // program: `grid` is optimal over the enumerated grid, `subsample` is the
+    // best of k seeded points with no claim about the rest.
+    decl.strategy = resolveStrategy(decl);
     // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a declared model,
     // not a measurement. Resolve the referenced model, or leave the objective
     // explicitly uncalibrated so no report can imply a measurement.
