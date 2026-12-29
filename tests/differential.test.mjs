@@ -80,7 +80,8 @@ test('differential: generated programs behave as the shape declares', () => {
     }
     assert.deepEqual(errors, [], `seed ${seed} (${shape}): generated program did not check\n${src}\n${errors.join('\n')}`);
     const ir = buildEsir(ast, { checked: true, source: `seed:${seed}` });
-    assert.equal(ir.module.searches.length, (shape === 'search' || shape === 'strategy') ? 1 : 0);
+    assert.equal(ir.module.searches.length,
+      (shape === 'search' || shape === 'strategy' || shape === 'enum_search') ? 1 : 0);
   }
 });
 
@@ -111,10 +112,18 @@ test('differential: interpreter and native agree, or the native gap is stated', 
         continue;
       }
 
+      if (shape === 'effects') {
+        // Interpreter-only constructs are checked for the *asymmetry*, not for
+        // agreement: the program must compile-fail by name. Handled before the
+        // generic compile below, which asserts success.
+        compareEffects(seed, gen, file, bin);
+        continue;
+      }
+
       const compiled = spawnSync(process.execPath, [CLI, 'compile', file, '--out', bin], { encoding: 'utf8' });
       assert.equal(compiled.status, 0, `seed ${seed} (${shape}): compile failed\n${compiled.stderr}\n${src}`);
 
-      if (shape === 'search' || shape === 'strategy') {
+      if (shape === 'search' || shape === 'strategy' || shape === 'enum_search') {
         await compareSearch(seed, src, file, bin);
       } else if (shape === 'memo') {
         await compareMemo(seed, src, file, bin);
@@ -203,6 +212,30 @@ async function compareMemo(seed, src, file, bin) {
     `seed ${seed} (memo): stdout differs\n--- interpreter ---\n${interp.stdout}\n--- native ---\n${nativeOut}`);
 }
 
+/**
+ * Interpreter-only constructs. The contract is asymmetric on purpose: the
+ * interpreter executes the program, and the native backend refuses to compile
+ * it, naming every construct it cannot lower. Both halves matter — a compiler
+ * that accepts one of these silently is the H0b defect, and a refusal that
+ * stops naming the construct is how such a defect would hide again.
+ */
+function compareEffects(seed, gen, file, bin) {
+  const interp = spawnSync(process.execPath, [CLI, 'run', file, '--quiet'], { encoding: 'utf8' });
+  assert.equal(interp.status, 0,
+    `seed ${seed} (effects: ${gen.constructs.join(', ')}): interpreter failed\n${interp.stderr}\n${gen.src}`);
+  assert.ok(interp.stdout.trim().length > 0, `seed ${seed} (effects): interpreter printed nothing`);
+
+  const compiled = spawnSync(process.execPath, [CLI, 'compile', file, '--out', bin], { encoding: 'utf8' });
+  assert.notEqual(compiled.status, 0,
+    `seed ${seed} (effects: ${gen.constructs.join(', ')}): native backend accepted a program it cannot lower`);
+  const printed = `${compiled.stdout}\n${compiled.stderr}`;
+  for (const construct of gen.constructs) {
+    assert.ok(printed.includes(construct),
+      `seed ${seed}: refusal does not name '${construct}'\n${printed}`);
+  }
+  assert.match(printed, /does not yet lower/, `seed ${seed}: refusal message changed shape\n${printed}`);
+}
+
 function compareStdout(seed, shape, file, bin) {
   const interp = spawnSync(process.execPath, [CLI, 'run', file, '--quiet'], { encoding: 'utf8' });
   const ran = spawnSync(bin, [], { encoding: 'utf8' });
@@ -223,7 +256,7 @@ test('differential: the refusal shapes are refused for the stated reason', () =>
   // the checker: silently accepting a dimension mismatch is the failure the
   // language exists to prevent.
   let n = 0;
-  for (let s = 1; s <= 60; s++) {
+  for (let s = 1; s <= 120; s++) {
     const g = generate(s);
     if (g.shape !== 'refused') continue;
     n++;

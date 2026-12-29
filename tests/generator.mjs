@@ -16,7 +16,7 @@ function mulberry32(a) {
   };
 }
 
-export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'strategy', 'refused'];
+export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused'];
 
 /** Generate one program from a seed. */
 export function generate(seed) {
@@ -34,6 +34,8 @@ export function generate(seed) {
     case 'dims': return generateDims(rnd, pick, int, seed);
     case 'memo': return generateMemo(rnd, pick, int, seed);
     case 'strategy': return generateStrategy(rnd, pick, int, seed);
+    case 'enum_search': return generateEnumSearch(rnd, pick, int, seed);
+    case 'effects': return generateEffects(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -253,6 +255,82 @@ eigenstate {
 }
 fn main {
     print "s"
+}
+`,
+  };
+}
+
+/**
+ * Enum design-space dimensions: `kind: enum { a, b }` with a constraint that
+ * names a variant as a literal (`cfg.kind != slow`). The orbital example's
+ * `solver` dimension is this shape, and it was previously only exercised by
+ * that one program.
+ */
+function generateEnumSearch(rnd, pick, int, seed) {
+  const variants = ['fast', 'slow', 'exact'].slice(0, int(2, 3));
+  const rejected = pick(variants);
+  const lo = int(1, 3);
+  const hi = lo + int(1, 3);
+  return {
+    shape: 'enum_search',
+    src: `${header(seed, 'enum_search')}space s {
+  kind: enum { ${variants.join(', ')} }
+  n: int in [${lo}, ${hi}]
+}
+constraint c { cfg.kind != ${rejected} }
+eigenstate {
+    space s
+    subject to [c]
+    minimize cfg.n * 1.0 as n
+    mode all
+    limit 4
+}
+fn main {
+    print "e"
+}
+`,
+  };
+}
+
+/**
+ * Interpreter-only constructs: `admit`, `observe`, `fit`, `replay` (and the
+ * `store` a replay needs). The contract these cases encode is an *asymmetry*,
+ * not an equality: the interpreter executes them, and the native backend must
+ * refuse to compile the program, naming every construct it cannot lower. A
+ * refusal that stops naming the construct — or a compiler that silently
+ * accepts one — is the defect (the H0b `admit`-as-a-comment bug).
+ */
+function generateEffects(rnd, pick, int, seed) {
+  const use = pick(['admit', 'observe', 'fit', 'replay', 'all']);
+  const stmts = [];
+  const constructs = new Set();
+  let store = '';
+  const value = int(1, 9);
+  if (use === 'admit' || use === 'all') {
+    stmts.push(`admit reading = ${value}`, 'print reading');
+    constructs.add('admit');
+  }
+  if (use === 'observe' || use === 'all') {
+    stmts.push(`observe run1: a = ${value}.5, b = ${int(1, 5)}`, 'print "observed"');
+    constructs.add('observe');
+  }
+  if (use === 'fit' || use === 'all') {
+    stmts.push('fit model from a, b', 'print "fitted"');
+    constructs.add('fit');
+  }
+  if (use === 'replay' || use === 'all') {
+    store = `store log { record first = ${value} }
+`;
+    stmts.push('replay log', 'print "replayed"');
+    constructs.add('replay');
+    constructs.add('store');
+  }
+  if (stmts.length === 0) stmts.push('print "nothing"');
+  return {
+    shape: 'effects',
+    constructs: [...constructs],
+    src: `${header(seed, `effects: ${use}`)}${store}fn main {
+    ${stmts.join('\n    ')}
 }
 `,
   };
