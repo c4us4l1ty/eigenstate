@@ -23,6 +23,7 @@ import { assertChecked } from '../check.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
+import { evidenceLineage } from '../lineage.mjs';
 
 const RUST_KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern',
@@ -110,6 +111,7 @@ export function compileRust(ast, options = {}) {
   const constraints = new Map(module.constraints.map((c) => [c.name, c]));
   const records = module.records;
   const searches = module.searches;
+
   const transforms = module.transforms;
 
   let uniq = 0;
@@ -825,6 +827,11 @@ export function compileRust(ast, options = {}) {
         profile: decl.profile || null,
         source: options.source || null,
       },
+      // Declaration lineage is a property of the source, so the IR carries it
+      // and the binary bakes it into the record: the native backend needs no
+      // digest implementation, and the interpreter's record is the same block
+      // (the differential suite compares it with the rest of the evidence).
+      lineage: evidenceLineage(decl.lineage, { resolution }),
     }).slice(1, -1); // drop the outer braces: the record already has one open
     lines.push(`        js.push(',');`);
     lines.push(`        js.push_str("${escString(metaJson)}");`);

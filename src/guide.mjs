@@ -294,15 +294,22 @@ not the AST.
 
 Lowers: fn/task (int, real, bool, string, enum, record), let/assign/if/while/
 for ranges, arithmetic with checker-inserted promotions, unit conversions,
-records and field access, print, @derive Memo, and the whole design-space core
-(space structs, samplers, constraint predicates, objective, mode reduction,
-JSON evidence).
+records and field access, print, @derive Memo, \`store\` with \`replay\` (the
+same chained log, and the same sentences, as the interpreter), and the whole
+design-space core (space structs, samplers, constraint predicates, objective,
+mode reduction, JSON evidence).
 
-Refused by name, never silently dropped: admit, refuse, observe, fit, replay,
-provide, race, par, service, store, len, push, non-range for iterables, and
-\`strategy certify\`. Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do
-lower; what the checker refuses is an element type the backend cannot copy
-element-wise (records, strings).
+Every search record carries \`lineage\`: the digest the result is keyed under and
+every declaration that digest folds in. The compiler bakes it in, because it is a
+property of the source — so the binary answers "what is this number a function
+of" without a digest implementation of its own, and the block matches the
+interpreter's byte for byte.
+
+Refused by name, never silently dropped: admit, refuse, observe, fit, provide,
+race, par, service, len, push, non-range for iterables, and \`strategy certify\`.
+Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower; what the checker
+refuses is an element type the backend cannot copy element-wise (records,
+strings).
 
 Ask before you write: \`compile <file> --support\` (add --json) answers "would
 this lower, and what would be refused" from the IR, with no Rust toolchain.`,

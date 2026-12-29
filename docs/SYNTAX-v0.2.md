@@ -992,6 +992,9 @@ interpreter's order — then prints one JSON object per line per
  "strategy":"grid","guarantee":"optimal_over_sampled_points","sample":null,"considered":34,
  "cost_model":{"name":"work_model","unit":"newton_iteration_equivalent","calibration":"none"},
  "provenance":{"backend":"native","esir":"0.2.0","resolution":16,"profile":"workstation","source":"examples/orbital_design.es"},
+ "lineage":{"key":"7a36d445…","self":"Eigenstate:#22","decl":"75b3bd1b…","resolution":16,
+            "tool":{"version":"0.2.0","esir":"v0.2.0","lineage":1},
+            "closure":[{"decl":"Constraint:energy_fidelity","digest":"cbce79f8…"},"…"]},
  "eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"work":5.0},
    "constraint_results":[{"constraint":"energy_fidelity","checks":[{"check":"energy_drift_relative(cfg.solver, cfg.steps) <= profile.energy_bound","satisfied":true}],"allSatisfied":true,"evidenceKind":"runtime_check"}],
    "classification":{"energy_fidelity":"runtime_check"}}]}
@@ -1024,8 +1027,11 @@ and `null` otherwise; `certified` carries the run's proof (status, proven gap,
 box and evaluation counts) and is `null` for the sampling strategies;
 `considered` is how many points the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
 records which backend, which ESIR version, which resolution, profile and source
-produced the record. A record is reproducible from those fields or it is not
-evidence. A refused search (non-finite objective, §4.2) emits
+produced the record; `lineage` records what the result is a *function of* — the
+digest `solve --cache` stores it under (`key`), the search's own closure digest,
+and every declaration that digest folds in with its own digest
+(`docs/ESIR-v0.2.md` §1.15). A record is reproducible from those fields or it is
+not evidence. A refused search (non-finite objective, §4.2) emits
 `{"space":…,"error":…}` and exits 1 instead. `config` field types follow the
 space declaration (enum fields are strings). These records are the
 evidence a compiled program produces about its own search; comparing

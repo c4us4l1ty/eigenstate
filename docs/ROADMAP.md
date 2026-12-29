@@ -429,11 +429,11 @@ from the checked AST. That now exists, together with gates 2, 3, 4 and 6.
   Two tests inject synthetic kinds and assert the throw. This is the mechanism
   that would have caught `admit` reaching the Rust backend as a comment.
 - **Status printing (S1).** `eigenstate check` prints a status per declaration
-  and a summary line; `eigenstate esir [--json]` prints the whole graph. `law`,
-  `contract`, `capability`, `store` print `registered` and each produces a
-  `declared_semantics` obligation with `discharger: "none"`; `quantity`
-  (`statically_checked`) and `budget` (`runtime_checked`, both engines) no
-  longer do.
+  and a summary line; `eigenstate esir [--json]` prints the whole graph.
+  `capability`, `scope` and an unused `cost` model print `registered` and each
+  produces a `declared_semantics` obligation with `discharger: "none"`;
+  `quantity` (`statically_checked`) and `budget`, `law`, `contract` and `store`
+  (`runtime_checked`, both engines) no longer do.
 - **Evidence classification and provenance.** Both engines now emit
   `classification` per eigenstate (`runtime_check`) and, per search,
   `strategy` (`exhaustive_enumeration`), `guarantee`
@@ -928,10 +928,22 @@ Suite: 209/209 (was 189).
 
 **Not built, and stated in ESIR-v0.2 §1.15:** *candidate* lineage in ESIR's
 sense (parent candidate, transformation history, promotion state) — what exists
-is declaration lineage; a per-module graph (the language has no imports);
-lineage inside the evidence record (the native binary's JSON is untouched, so
-the compiled backend carries none); and pruning (content-keyed entries are
-forgotten by deleting the directory).
+is declaration lineage; a per-module graph (the language has no imports); and
+pruning (content-keyed entries are forgotten by deleting the directory).
+Lineage inside the evidence record landed afterwards and is described below.
+
+**Lineage in the evidence record (same day, after the store layer).** Each search
+record now carries the block the cache keys off, so a run's JSON answers *what is
+this result a function of*: `lineage` holds the key, the search's own closure
+digest, and every declaration that digest folds in with its own digest. The
+resolution is the only part added when the record is produced — everything else
+comes from the IR, which is what lets the compiler bake the identical block into
+the binary instead of shipping a digest implementation. `tests/lineage.test.mjs`
+asserts the recorded key *equals* `searchKey` (the cache key), that a leaf three
+edges away moves it while an unreferenced function does not, that a reused result
+carries the same block as the computed one, and that the IR/record split holds.
+`tests/differential.test.mjs` compares the field across both engines, and the
+golden Rust snapshots pin it. Suite: 368/368.
 
 ## Working order
 
@@ -941,12 +953,11 @@ forgotten by deleting the directory).
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, ESIR v0.2 construction, certified search, unit
 conversion, and declaration lineage with exact-digest reuse all landed the same
-day. Next, in dependency order: (a) branch and bound outside the interpreter, so
-the one guarantee in the system is not interpreter-only, plus constraint
-propagation and enclosures for the rest of the builtin surface (`exp`, `sin`,
-`cos`, `log`); (b) lineage inside the evidence record, so the compiled binary's
-JSON carries what it is a function of rather than the interpreter alone; (c) a
-backend that is not Rust, now that the IR is actually sufficient — MLIR/LLVM
-belongs here, after the semantic layer rather than before it. MLIR/LLVM
-investigation comes after that, not before — a downstream backend cannot
-compensate for a missing semantic layer.
+day, followed by the persisted store and by lineage inside the evidence record —
+so the compiled binary's JSON carries what each result is a function of, not the
+interpreter alone. Next, in dependency order: (a) branch and bound outside the
+interpreter, so the one guarantee in the system is not interpreter-only, plus
+constraint propagation and enclosures for the rest of the builtin surface
+(`exp`, `sin`, `cos`, `log`); (b) a backend that is not Rust, now that the IR is
+actually sufficient — MLIR/LLVM investigation comes after that, not before, since
+a downstream backend cannot compensate for a missing semantic layer.

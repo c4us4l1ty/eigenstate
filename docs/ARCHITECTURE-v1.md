@@ -368,21 +368,34 @@ its status cannot honestly become `runtime_checked` until the persistence layer
 - Seeding is idempotent: a second run reads the same head; a log written by a
   different program is refused rather than adopted.
 
-What I2 still does not carry: candidate lineage inside the evidence record
-(§1.15 of `docs/ESIR-v0.2.md`), concurrency control, compaction, and migration
-of an existing log to a new format.
+What I2 still does not carry: concurrency control, compaction, and migration of
+an existing log to a new format.
 
-`scope` is the remaining kind, and it is blocked by a layer rather than by effort
-rather than by effort — which is exactly what this section's ordering rationale
-predicted. `store` already has real interpreter semantics (`src/program.mjs`
-appends declaration records to a chained log and `replay` re-derives the chain,
-throwing on an edit or a deletion), but the native backend refuses it by name,
-so its status cannot honestly become `runtime_checked` until the persistence
-layer (I2) gives the binary the same log. `scope` is refused by the checker
-because no engine executes one; it needs the isolation layer (I5). Until then
-both stay `registered`/refused in ESIR, which is the truthful record — and the
-next slice is `store`: lower the chained log in the native backend, then flip
-the status with a parity test, which is the same shape every slice above had.
+`scope` is the remaining kind, and it is blocked by a layer rather than by
+effort — which is exactly what this section's ordering rationale predicted.
+`scope` is refused by the checker because no engine executes one; it needs the
+isolation layer (I5). Until then it stays `registered`/refused in ESIR, which is
+the truthful record. Five of the six kinds have now flipped the same way `store`
+did: a runtime check in the interpreter, the same check in the binary, a parity
+test, then the status.
+
+### The record says what it is a function of
+
+The other half of the persistence item was lineage inside the evidence record,
+and it landed as the §1.15 note said it would. Every search record now carries
+`lineage`: the digest it is keyed under, its own closure digest, and every
+declaration that digest folds in with that declaration's digest
+(`src/lineage.mjs`). The interpreter computes it from its tree; the compiler
+bakes the identical block into the binary, because it is a property of the
+source rather than of the run — only the resolution is added when the record is
+produced, and the unit that carries everything else is the IR
+(`tests/esir_expr.test.mjs` still compiles with the AST stripped and requires
+byte-identical Rust).
+
+Still absent on both counts, and not claimed: *candidate* lineage — parent,
+transformation history, promotion state — which is a different entity from the
+declaration lineage now in the record, and a per-module graph, because the
+language has no imports.
 
 **Risk:** law semantics can silently overfit one example. Mitigation: a law
 is only admitted for a search if its invariant is *evaluated* by the search

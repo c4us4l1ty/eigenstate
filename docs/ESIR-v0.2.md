@@ -57,11 +57,13 @@ reads); their *typing* is not re-derived — the checker owns that.
   obligations: 36 statically_checked, 5 runtime_checked
 ```
 
-A `law`, `contract`, `budget`, `capability`, `quantity`, `store` or `scope`
-prints `registered`, and each produces a `declared_semantics` obligation whose
-`discharger` is `none`. A reader can therefore see from the CLI that the
-language parses these constructs without enforcing them; the earlier
-documentation-only confession is now a machine-readable field.
+A `capability`, a `scope`, or a `cost` model nobody names prints `registered`,
+and each produces a `declared_semantics` obligation whose `discharger` is
+`none`. A reader can therefore see from the CLI that the language parses these
+constructs without enforcing them; the earlier documentation-only confession is
+now a machine-readable field. `budget`, `law`, `contract` and `store` have left
+that list — each is executed by both engines, prints `runtime_checked`, and
+names `both_engines` as the obligation's discharger.
 
 The lattice (weakest first): `registered` < `unchecked` < `runtime_checked` <
 `statically_checked` < `formally_proven` < `empirically_validated`.
@@ -958,6 +960,31 @@ A cache entry that cannot be parsed, or whose contents disagree with its own
 filename, is an **error** (`CacheError`, exit 1), not a silent recompute: a
 corrupted cache is exactly where "just do it again" hides a bug in the cache.
 
+**In the record.** Each search record now carries the block the cache keys off,
+so a run's own JSON answers *what is this result a function of* without a second
+command — and the compiled binary carries the identical block:
+
+```json
+"lineage": {
+  "key": "9a600899…",                     // the digest `solve --cache` stores it under
+  "self": "Eigenstate:#5",                // the declaration this describes
+  "decl": "8745cc2a…",                    // that declaration's closure digest
+  "resolution": 16,
+  "tool": { "version": "0.2.0", "esir": "v0.2.0", "lineage": 1 },
+  "closure": [ { "decl": "Constraint:fast_enough", "digest": "d681f238…" },
+               { "decl": "Space:cruise",           "digest": "fe98bfcf…" }, … ]
+}
+```
+
+`key` is not a lookalike: it is produced by the same function from the same
+inputs the cache uses, so the record can be *checked against* the cache rather
+than merely agreeing with it by accident (`tests/lineage.test.mjs` asserts the
+equality). Everything except the resolution is in the IR — the closure is a
+property of the source, the resolution a flag of the run — which is what lets the
+native backend emit the block from the IR alone: the compiler bakes it in at
+compile time rather than shipping a digest implementation, and
+`tests/differential.test.mjs` compares the field with the rest of the record.
+
 **Measured.** `examples/units_and_conversion.es` and `examples/orbital_design.es`:
 the second run of either reuses; editing one profile bound of the orbital example
 invalidates it with `profile workstation changed`; editing `main`'s print does
@@ -975,9 +1002,12 @@ that one. A reused result is byte-identical to the computed one apart from the
   lineage because the language has no imports.
 - Searches are cached; `main`'s side effects are not, so `--cache` is a `solve`
   flag and not a property of `run`.
-- The lineage is **not yet inside the evidence record**, so a compiled binary's
-  JSON does not carry it (the native backend is unaffected by this gate). That is
-  the next step for this entity, not a claim it is done.
+- The record carries *declaration* lineage only — never candidate lineage, which
+  is the first bullet above and remains absent.
+- A search *statement* inside a function would have no declaration of its own to
+  describe. The checker refuses that form outright ("no engine runs a search
+  statement"), and `src/lineage.mjs` refuses to invent a closure for it rather
+  than describing the enclosing function as if it were the search.
 - No pruning or garbage collection: entries are keyed by content, and deleting
   the directory is the documented way to forget.
 
@@ -1005,12 +1035,12 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
-| 6. Differential testing | **Done** across thirteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
+| 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, listed so it is not forgotten: candidate lineage inside the
-evidence record (§1.15's named next step — declaration lineage is built and
-consumed by the cache, but a run's JSON does not carry it yet), a *complete*
-prover
+Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
+sense — parent candidate, transformation history, promotion state — including
+inside the evidence record, which now carries declaration lineage (§1.15), a
+*complete* prover
 (§1.22 discharges contract postconditions and law invariants over straight-line
 arithmetic and declared boxes, and refuses everything else by name — branches,
 loops, calls, arrays and the rest of the builtin surface are not analysed, and
@@ -1020,21 +1050,20 @@ and branch and bound outside the interpreter — `certify`'s guarantee is real b
 only the interpreter can produce it, which is a gap the next slice should close
 rather than a footnote.
 
-The generator's remaining surface is named in the table above. It now emits
-records, strings, recursion, dimensional signatures and memoized chains — the
-region where H0b found three bugs — but not enums, services, effects (`admit`, `observe`,
-`fit`, `replay`) or memoized functions, which is the next slice.
+The generator now covers every shape in the table above, including stores: with
+both engines keeping the same chain, a store program is compared for *agreement*
+(the head digest one engine prints must be the other's) rather than for the
+asymmetric refusal it used to be. What it still does not generate is `race`/`par`
+blocks, `contract`-annotated functions, and `requires`-gated programs — covered by
+checker, runtime and ESIR tests instead.
 
 ## 4. Reproducing
 
 ```bash
-node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
-            tests/native_parity.test.mjs tests/esir.test.mjs \
-            tests/esir_expr.test.mjs tests/certified_search.test.mjs \
-            tests/differential.test.mjs        # 169 tests in total via npm test
-node tests/differential.test.mjs --fuzz 250    # ~84 s, 0 divergences
+npm test                                  # 368 tests, native parity included
+node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 5 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 12 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
@@ -1045,7 +1074,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **169/169 tests**, 250 fuzz
+Measured on this machine at the time of writing: **368/368 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

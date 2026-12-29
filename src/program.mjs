@@ -6,7 +6,7 @@ import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal, formatValue } 
 import { solveEigenstate } from './solver.mjs';
 import { foldConstant } from './fold.mjs';
 import { thermoReport } from './thermo.mjs';
-import { buildLineage, searchKey, searchParts } from './lineage.mjs';
+import { buildLineage, closureBlock, evidenceLineage, searchKey, searchParts } from './lineage.mjs';
 import { openCache } from './cache.mjs';
 import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -174,13 +174,21 @@ export async function evaluateProgram(ast, options = {}) {
   // computed once and every search keys off it.
   const resolution = options.resolution ?? 16;
   const cache = options.cache ? openCache(options.cache) : null;
-  const lineage = cache ? buildLineage(ast) : null;
+  // The lineage graph is built whenever there is a search to describe, not only
+  // when a cache is in use: every search's evidence record carries its own
+  // closure (ESIR-v0.2 §1.15), and the compiled binary carries the identical
+  // block because it is a property of the source, not of the run.
+  const lineage = cache || pendingEigenstates.length > 0 ? buildLineage(ast) : null;
   if (cache) report.cache = { dir: cache.dir, reused: 0, computed: 0, invalidated: [] };
 
   for (const decl of pendingEigenstates) {
     try {
+      const declIndex = ast.decls.indexOf(decl);
+      const evidence = lineage
+        ? evidenceLineage(closureBlock(lineage, { declIndex, in: null }), { resolution })
+        : null;
       const search = cache
-        ? lineage.searches.find((s) => s.declId === `Eigenstate:#${ast.decls.indexOf(decl)}`)
+        ? lineage.searches.find((s) => s.declId === `Eigenstate:#${declIndex}`)
         : null;
       if (cache && search) {
         const parts = searchParts(search, { resolution });
@@ -192,11 +200,16 @@ export async function evaluateProgram(ast, options = {}) {
           // name is the same program), so the provenance is relabelled to the
           // file actually being run.
           if (reused.provenance) reused.provenance = { ...reused.provenance, source: options.source ?? null };
+          // The lineage block is recomputed rather than trusted from the entry:
+          // the key matched, so it is by definition the same closure, and an
+          // entry written before this field existed must not produce a record
+          // that quietly lacks it.
+          if (evidence) reused.lineage = evidence;
           report.eigenstates.push(reused);
           report.cache.reused += 1;
           continue;
         }
-        const res = await solveEigenstate(decl, rt, { resolution, source: options.source ?? null });
+        const res = await solveEigenstate(decl, rt, { resolution, source: options.source ?? null, lineage: evidence });
         cache.store({ key, search: search.id, parts, result: res });
         report.eigenstates.push({ ...res, cache: { status: 'computed', key, reason: found.reason } });
         report.cache.computed += 1;
@@ -206,6 +219,7 @@ export async function evaluateProgram(ast, options = {}) {
       const res = await solveEigenstate(decl, rt, {
         resolution,
         source: options.source ?? null,
+        lineage: evidence,
       });
       report.eigenstates.push(res);
     } catch (e) {

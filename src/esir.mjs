@@ -28,6 +28,7 @@ import { describeExpr } from './exprtext.mjs';
 import { provePostcondition, proveInvariant } from './discharge.mjs';
 import { STORE_ENCODING } from './store.mjs';
 import { allSearches } from './search-index.mjs';
+import { buildLineage, closureBlock } from './lineage.mjs';
 import { foldConstant } from './fold.mjs';
 
 export const ESIR_VERSION = '0.2.0';
@@ -307,6 +308,13 @@ export function buildEsir(ast, options = {}) {
   // the function that runs it.
   const searchEntries = allSearches(ast);
   const searches = searchEntries.map((e) => e.node);
+  // Declaration lineage (ESIR-v0.2 §1.15). It is a property of the source, so
+  // the IR carries it once and both engines emit it into the search's evidence
+  // record: the interpreter computes it here too, and a backend that has only
+  // the IR (the stripped-AST test) still emits the identical bytes. The
+  // resolution is added by whoever produces the record — it is a flag of the
+  // run, not of the program.
+  const lineageGraph = searchEntries.length > 0 ? buildLineage(ast) : null;
   const services = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
   const userFns = new Set(fns.map((d) => d.name));
 
@@ -471,6 +479,16 @@ export function buildEsir(ast, options = {}) {
       // Null for a declaration; the enclosing function for a statement search,
       // which is where it runs and why its status key is namespaced below.
       in: searchEntries[si].in,
+      // The declaration lineage keys off an index into `ast.decls`; carrying it
+      // here is what lets a backend that has only the IR reproduce the same
+      // digest the interpreter reports (ESIR-v0.2 §1.15).
+      declIndex: ast.decls.indexOf(searchEntries[si].decl),
+      lineage: lineageGraph
+        ? closureBlock(lineageGraph, {
+          declIndex: ast.decls.indexOf(searchEntries[si].decl),
+          in: searchEntries[si].in,
+        })
+        : null,
     };
   });
 

@@ -99,7 +99,7 @@ fn main() {
         js.push_str(",\"returned\":");
         js.push_str(&result.len().to_string());
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":null,\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"contract_checked.es\"}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":null,\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"contract_checked.es\"},\"lineage\":{\"key\":\"c7950e0d283cc3bf95666947bada1d401c4e9331c629d33c2d9ea16e179638c8\",\"self\":\"Eigenstate:#3\",\"decl\":\"1b1b5112035b4d92b86be92f3c27f246788733f054a007c3355c773c2c6fbdcb\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Eigenstate:#3\",\"digest\":\"1b1b5112035b4d92b86be92f3c27f246788733f054a007c3355c773c2c6fbdcb\"},{\"decl\":\"Fn:step\",\"digest\":\"b6e014fcf2949c9b05ea36c27f30b8cda538934fc18a6fac75d037e6101ac378\"},{\"decl\":\"Space:pacing\",\"digest\":\"75dad162c79303c4130c0b59c2f989fa7105b663baecaaa34f08499377a41bb7\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

@@ -176,6 +176,12 @@ async function compareSearch(seed, src, file, bin) {
   assert.deepEqual(nat.cost_model, es.cost_model, `seed ${seed}: cost model`);
   assert.equal(nat.provenance.esir, es.provenance.esir, `seed ${seed}: esir version`);
   assert.equal(nat.provenance.resolution, es.provenance.resolution, `seed ${seed}: resolution`);
+  // Lineage is part of the record now (ESIR-v0.2 §1.15): the interpreter
+  // computes it from its tree, the binary bakes it in from the IR, and a
+  // disagreement here means the two disagree about what the result is a
+  // function of — which no number would reveal.
+  assert.deepEqual(nat.lineage, es.lineage, `seed ${seed}: declaration lineage`);
+  assert.match(String(es.lineage?.key), /^[0-9a-f]{64}$/, `seed ${seed}: lineage key shape`);
 
   for (let i = 0; i < es.eigenstates.length; i++) {
     const a = es.eigenstates[i];
