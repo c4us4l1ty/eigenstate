@@ -96,7 +96,12 @@ Rules enforced by `src/check.mjs`:
 - a bare numeric literal is dimensionless but *adopts* the dimension (and,
   when integer-valued, the base) of the context expecting it — so
   `return 9800.0` satisfies `-> real<km>`, while a variable of type
-  `real<s>`_values cannot_ be passed where `real<km>` is expected.
+  `real<s>`_values cannot_ be passed where `real<km>` is expected;
+- a literal's *base* follows its spelling first: `1.0` and `1e21` are `real`
+  even though their values are integral, and an integer literal too large
+  for `i64` is `real` as well. (Typing by value made `1.0 * 1e21` emit
+  `1i64 * 1e+21f64`, and made the engines print different digits for
+  `-0.0`.)
 
 ### Numeric promotion
 
@@ -119,7 +124,11 @@ objective is checked against its own space's fields.
 defined to agree exactly:
 
 - dimensions expand in declaration order, first dimension slowest;
-- `bool` → `[false, true]`; `enum` → variants in declaration order;
+- `bool` → `[false, true]`, written `b: bool` (no bounds; `in [false, true]`
+  is accepted and ignored). Before H0b a bool dimension could not be declared
+  at all: bare it did not parse, and with bounds the checker demanded numeric
+  constants;
+- `enum` → variants in declaration order;
 - `real` in `[lo, hi]` → `resolution + 1` evenly spaced values
   `lo + (hi-lo)·i/resolution`, endpoints included, computed in f64 in the
   same operation order in both engines;
@@ -266,6 +275,19 @@ field errors, assignments to undeclared variables, returning a value from
 a void function, and non-void functions that may complete without
 returning (basic last-statement analysis).
 
+H0b added the following, each because the native backend or the interpreter
+otherwise produced a different failure than the checker should have:
+
+- printing a record or a void call, and binding a void expression
+  (`let x = f()` where `f` returns nothing);
+- a literal zero divisor (`% 0`);
+- an integer-valued literal that adopts an `int` position but cannot fit
+  `i64`;
+- a `main` declared with parameters (the entry point is called with none);
+- any declaration or dimension whose name begins with `eig_`, the prefix the
+  native backend uses for generated helpers (`eig_mod`, `eig_cmp`,
+  `eig_sample_*`, `eig_search_*`, `eig_user_main`).
+
 Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
@@ -327,7 +349,24 @@ everything else is a documented divergence, listed below.
   (§4.2). No ranking or serialization decision is made on NaN or ±Infinity.
 - **Serialization:** native JSON prints f64 with Rust's shortest
   round-trip `{:?}` formatting, which parses back to the same binary64 value
-  the interpreter computed.
+  the interpreter computed. `-0.0` serializes as `0.0`, matching
+  `JSON.stringify` in the interpreter report.
+- **Printed form:** `print` of a number is specified as Rust's `Display`
+  for f64 — shortest round-trip digits, always positional (never
+  exponential), with `-0`, `inf`, `-inf` and `NaN`. The interpreter
+  implements exactly that (`formatNumber` in `src/runtime.mjs`), so the two
+  engines agree on every finite value *and* on the non-finite spellings.
+  Printing a record or a void call is refused by the checker: there was no
+  defined textual form for them and the engines disagreed
+  (`[object Object]` vs Rust's `Debug`), so the construct was removed from
+  the subset rather than given a third meaning.
+- **Integer zero is unsigned:** JavaScript integers can be `-0`; `i64`
+  cannot. Integer-typed results canonicalize zero to `+0`, so
+  `-((0 % 7) % 7)` prints `0` in both engines. Real values keep the sign.
+- **Integer modulo by zero** is a runtime error in both engines: a literal
+  divisor `% 0` is a checker error, a computed zero raises
+  `integer modulo by zero` in the interpreter and panics with the same text
+  in a compiled binary (nonzero exit).
 
 **Divergences that remain, by design.** A program whose *result or selection*
 depends on one of these is outside the v0.2 contract; the parity suite does
@@ -335,10 +374,6 @@ not claim otherwise:
 
 ### Known interpreter/native divergences
 
-- Float formatting: `print`/`println` of non-finite f64 differs
-  (`Infinity` vs `inf`); finite values print identically for the cases
-  exercised here. Binary JSON uses Rust `{:?}` (shortest round-trip),
-  which parses to the same f64 values the interpreter computes.
 - `min`/`max` on NaN: JavaScript propagates NaN; Rust `f64::min/max`
   returns the non-NaN operand.
 - `i64` overflow wraps in optimized builds; the interpreter computes in

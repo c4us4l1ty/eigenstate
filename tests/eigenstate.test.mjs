@@ -480,3 +480,43 @@ test('regression: native compile produces a runnable binary', async () => {
   rmSync(result.binary);
   rmSync(result.source);
 });
+
+// ---- H0b: bug-hunt regressions ----
+
+test('print: floating-point output uses Rust Display semantics', async () => {
+  const { formatNumber } = await import('../src/runtime.mjs');
+  // JavaScript's String() differs from Rust's Display in exactly these cases.
+  const cases = [
+    [1, '1'], [2.5, '2.5'], [0.1 + 0.2, '0.30000000000000004'],
+    [1e21, '1000000000000000000000'], [1e-7, '0.0000001'],
+    [0.001, '0.001'], [100, '100'], [1.5e-10, '0.00000000015'],
+    [-0, '-0'], [Infinity, 'inf'], [-Infinity, '-inf'], [NaN, 'NaN'],
+    [1e308, '1' + '0'.repeat(308)],
+  ];
+  for (const [v, want] of cases) assert.equal(formatNumber(v), want, `formatNumber(${v})`);
+});
+
+test('runtime: integer modulo by zero raises instead of yielding NaN', async () => {
+  const rep = await evaluateProgram(parse(`
+    fn f(d: int) -> int { return 5 % d }
+    fn main { print f(0) }
+  `));
+  assert.equal(rep.errors.length, 1);
+  assert.match(rep.errors[0], /integer modulo by zero/);
+});
+
+test('runtime: integer zero has no signed zero (Rust i64 parity)', async () => {
+  const lines = [];
+  const orig = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  try {
+    // Check first, like the CLI: the integer/real distinction that decides
+    // whether zero keeps a sign comes from the checker's annotations.
+    const ast = parse(`fn main { print -((0 % 7) % 7) print 0.0 * -1.0 }`);
+    const { checkProgram } = await import('../src/check.mjs');
+    assert.deepEqual(checkProgram(ast).errors, []);
+    await evaluateProgram(ast);
+  } finally { console.log = orig; }
+  // i64 has no -0; a real zero does keep its sign in both engines.
+  assert.deepEqual(lines, ['0', '-0']);
+});

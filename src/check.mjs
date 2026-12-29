@@ -94,6 +94,13 @@ export function checkProgram(ast) {
   };
 
   for (const decl of ast.decls) {
+    // The native backend emits its own helpers and entry points with this
+    // prefix (eig_mod, eig_cmp, eig_json_f64, eig_user_main, eig_sample_*,
+    // eig_search_*). A user declaration with the same name produced a rustc
+    // "duplicate definition" instead of a checker diagnostic.
+    if (decl.name && /^eig_/.test(decl.name)) {
+      err(`'${decl.name}': identifiers beginning with 'eig_' are reserved for the native backend`);
+    }
     switch (decl.kind) {
       case 'Space': {
         dupTop('space', decl.name);
@@ -101,6 +108,7 @@ export function checkProgram(ast) {
         const dimNames = new Set();
         for (const dim of decl.dims) {
           if (dimNames.has(dim.name)) err(`space '${decl.name}': duplicate dimension '${dim.name}'`);
+          if (/^eig_/.test(dim.name)) err(`space '${decl.name}': dimension '${dim.name}' uses the reserved 'eig_' prefix`);
           dimNames.add(dim.name);
           if (dim.type && dim.type.enum) {
             if (dim.type.enum.length === 0) err(`space '${decl.name}': enum dimension '${dim.name}' has no variants`);
@@ -116,14 +124,18 @@ export function checkProgram(ast) {
             dim._type = { base: 'enum', enumType: dim.name, variants: [...dim.type.enum] };
           } else {
             dim._type = resolveTypeRef(dim.type, ctx, err, `space '${decl.name}' dimension '${dim.name}'`);
-            const lo = foldConstant(dim.bounds?.lo);
-            const hi = foldConstant(dim.bounds?.hi);
-            if (lo === null || hi === null) {
-              err(`space '${decl.name}': bounds of dimension '${dim.name}' must be compile-time constants`);
-            } else if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-              err(`space '${decl.name}': bounds of dimension '${dim.name}' must be finite`);
-            } else if (lo > hi) {
-              err(`space '${decl.name}': dimension '${dim.name}' has empty range [${lo}, ${hi}]`);
+            // bool dimensions enumerate [false, true]; bounds are not part of
+            // their meaning (see the parser note). Only int/real need them.
+            if (dim._type.base !== 'bool') {
+              const lo = foldConstant(dim.bounds?.lo);
+              const hi = foldConstant(dim.bounds?.hi);
+              if (lo === null || hi === null) {
+                err(`space '${decl.name}': bounds of dimension '${dim.name}' must be compile-time constants`);
+              } else if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+                err(`space '${decl.name}': bounds of dimension '${dim.name}' must be finite`);
+              } else if (lo > hi) {
+                err(`space '${decl.name}': dimension '${dim.name}' has empty range [${lo}, ${hi}]`);
+              }
             }
           }
           if (!ctx.cfgFields.has(dim.name)) {
@@ -166,6 +178,12 @@ export function checkProgram(ast) {
         for (const p of params) {
           if (paramNames.has(p.name)) err(`function '${decl.name}': duplicate parameter '${p.name}'`);
           paramNames.add(p.name);
+        }
+        // The entry point is called with no arguments by both engines; a
+        // `main` with parameters bound nothing (interpreter printed
+        // "undefined") and failed to link natively (rustc E0061).
+        if (decl.name === 'main' && decl.params.length > 0) {
+          err(`'main' is the entry point and takes no parameters (got ${decl.params.length})`);
         }
         const ret = decl.ret === null || decl.ret === undefined
           ? (decl.name === 'main' ? T_VOID() : null)
@@ -319,6 +337,14 @@ export function checkProgram(ast) {
         err(`literal ${core.value} cannot be an int`);
         return node;
       }
+      // An integer-valued literal may adopt an int position only if i64 can
+      // hold it exactly. Otherwise the literal stays real and the native
+      // backend refuses the program (rustc E0308) after the checker accepted
+      // it, while the interpreter returned the full value.
+      if (Math.abs(core.value) > 2 ** 63) {
+        err(`literal ${core.value} is outside the i64 range of 'int'; write it as a real literal or use a real-typed position`);
+        return node;
+      }
       if (node._type?.base === 'real') {
         // e.g. 2.0 used where int expected: retype the core.
         setTypeDeep(node, { base: 'int', dim: cloneDim(expected.dim) });
@@ -386,7 +412,14 @@ export function checkProgram(ast) {
   function checkExpr(node, env, opaque = false) {
     switch (node.kind) {
       case 'Number': {
-        node._type = Number.isInteger(node.value) ? T_INT() : T_REAL();
+        // Base follows spelling first (`1.0`, `1e21` are real), then range:
+        // an integer literal that i64 cannot hold exactly is real, because
+        // typing it `int` made the interpreter and the native backend print
+        // different digits for the same value. Context adoption (a literal
+        // taking the dimension/base its position expects) still applies
+        // afterwards, via literalAdopt/promote.
+        const fitsI64 = Number.isInteger(node.value) && Math.abs(node.value) <= 2 ** 63;
+        node._type = (node.isReal || !fitsI64) ? T_REAL() : T_INT();
         return node;
       }
       case 'String': node._type = T_STRING(); return node;
@@ -639,6 +672,13 @@ export function checkProgram(ast) {
           !sameUnit(node.left._type.dim, node.right._type.dim)) {
         err(`operator '%': dimension mismatch — ${typeToString(node.left._type)} vs ${typeToString(node.right._type)}`);
       }
+      // A literal zero divisor is a definite error. A variable divisor that
+      // happens to be zero is a *runtime* error in both engines (the
+      // interpreter raises, the native backend calls eig_mod which panics):
+      // previously rustc refused the literal case outright and the variable
+      // case silently produced NaN (interpreter) or a panic (native).
+      const divisor = foldConstant(node.right);
+      if (divisor === 0) err(`operator '%': divisor is zero`);
       node._type = { base: 'int', dim: cloneDim(node.left._type.dim) };
       return node;
     }
@@ -718,6 +758,33 @@ export function checkProgram(ast) {
       return null;
     }
     return t;
+  }
+
+  // Values that have no defined printed form in the v0.2 subset.
+  // `print` of a record diverged between engines (the interpreter printed
+  // "[object Object]", the native backend printed Rust's Debug form), and
+  // `print`/binding of a void call produced a rustc error rather than a
+  // checker diagnostic. Both are refused here instead of being lowered.
+  function printableType(t) {
+    if (!t) return true;
+    if (t.base === 'void') return false;
+    if (t.base === 'record') return false;
+    return true;
+  }
+
+  function requirePrintable(node, where) {
+    const t = node ? node._type : null;
+    if (printableType(t)) return;
+    err(`${where}: cannot print a value of type ${typeToString(t)}` +
+        (t.base === 'void' ? ' (the call returns no value)' : ''));
+  }
+
+  // A void expression cannot be bound: `let x = f()` where `f` returns
+  // nothing made the interpreter bind null and the native backend emit a
+  // `()` binding that only rustc rejected.
+  function requireValue(node, where) {
+    const t = node ? node._type : null;
+    if (t && t.base === 'void') err(`${where}: expression has no value (function returns nothing)`);
   }
 
   function checkBuiltinCall(node, name, env, opaque) {
@@ -819,6 +886,7 @@ export function checkProgram(ast) {
       }
       case 'print': {
         node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        if (node.args[0]) requirePrintable(node.args[0], "builtin 'print'");
         node._type = node.args[0]?._type || T_ANY_DIFF();
         return node;
       }
@@ -864,6 +932,7 @@ export function checkProgram(ast) {
           node._type = expected;
         } else {
           node.expr = checkExpr(node.expr, env, opaque);
+          requireValue(node.expr, `let '${node.name}'`);
           env.set(node.name, node.expr._type || T_ANY_DIFF());
           node._type = node.expr._type;
         }
@@ -879,7 +948,10 @@ export function checkProgram(ast) {
         return node;
       }
       case 'ExprStmt': node.expr = checkExpr(node.expr, env, opaque); return node;
-      case 'PrintStmt': node.expr = checkExpr(node.expr, env, opaque); return node;
+      case 'PrintStmt':
+        node.expr = checkExpr(node.expr, env, opaque);
+        requirePrintable(node.expr, 'print');
+        return node;
       case 'Return': {
         if (node.expr !== null && node.expr !== undefined) {
           if (fnCtx) {

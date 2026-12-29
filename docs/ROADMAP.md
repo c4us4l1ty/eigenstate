@@ -357,6 +357,59 @@ lineage.
 `min`/`max` coverage; Crucible PASS unchanged. The earlier journal entry
 describing "NaN ranks worst / serializes as null" is superseded by this one.
 
+### 2026-12-29 — H0b: bug hunt (differential fuzzing before merge)
+
+A hunt over the merged H0 state, using a differential harness that compiles
+random and curated programs for both engines and compares printed output,
+search evidence, exit codes and error text. Roughly 400 generated programs
+(numeric expressions and design-space searches over int/real/bool/enum
+dimensions, resolutions 1-8) plus ~70 curated edge cases. Every divergence
+below reproduced before being fixed; all are covered by regression tests.
+
+**Fixed — checker accepted, engines disagreed or rustc refused the program:**
+
+- **Bool design-space dimensions were undeclarable.** `b: bool` did not
+  parse (the grammar demanded bounds) and `b: bool in [false, true]` failed
+  the checker ("bounds must be compile-time constants"), while both samplers
+  already enumerate `[false, true]`. Bounds are now optional for `bool` and
+  ignored; the checker skips bound validation for them.
+- **Literals were typed by value, not spelling.** `1.0` and `1e21` were
+  `int`, so `1.0 * 1e21` emitted `1i64 * 1e+21f64` (rustc E0277), `-0.0`
+  became `-(0i64)` and lost its sign, and an integer literal larger than
+  `i64` printed different digits in each engine. Literal base now follows
+  spelling first, then range; adopting an `int` position still requires the
+  value to fit `i64`.
+- **Printing disagreed for any value outside JS `String()`'s habits.**
+  `print 1e21` gave `1e+21` vs `1000000000000000000000`; `1e-7` gave `1e-7`
+  vs `0.0000001`; `-0.0` gave `0` vs `-0`; infinity gave `Infinity` vs
+  `inf`. `print` is now specified as Rust's `Display` for f64 and the
+  interpreter implements it (`formatNumber`), so *all* numbers — including
+  non-finite spellings — print identically.
+- **Printing a record** produced `[object Object]` in the interpreter and
+  Rust's `Debug` form natively; **printing a void call** or binding one
+  (`let x = v()`) passed the checker and failed inside rustc. All three are
+  now checker errors.
+- **`% 0`**: a literal divisor was a rustc hard error, a computed zero was
+  `NaN` in the interpreter and an unlabelled panic natively. A literal `% 0`
+  is a checker error; a computed zero is `integer modulo by zero` at runtime
+  in both engines (the native backend now calls a guarded `eig_mod`).
+- **`main` with parameters** was accepted; the interpreter printed
+  `undefined` and the native build failed with E0061. Refused.
+- **The `eig_` prefix was not reserved.** A user function named `eig_mod`
+  collided with the new runtime helper (rustc E0428). Declarations and
+  dimensions beginning with `eig_` are now refused by name.
+- **Signed zero in integers.** `-((0 % 7) % 7)` printed `-0` in JavaScript
+  and `0` in Rust; integer-typed results canonicalize zero to `+0`. Native
+  JSON also normalizes `-0.0` to `0.0`, matching `JSON.stringify`.
+
+**Suite:** 99/99 (was 83) with new checker, interpreter and native-parity
+tests for each item; Crucible PASS unchanged; fuzz seeds 1-7 clean after the
+fixes.
+
+**Still divergent by design** (documented, unchanged): `min`/`max` with NaN
+operands, `i64` overflow in optimized builds, signed-zero memo keys, and the
+interpreter-only constructs the backend refuses by name.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.

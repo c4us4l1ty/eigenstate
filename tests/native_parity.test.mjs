@@ -282,3 +282,75 @@ test('native: evidence uses constraint_results, never proofs', async () => {
 });
 
 
+
+// ---- H0b: bug-hunt regressions (engine agreement) ----
+
+async function interpStdout(src, opts = {}) {
+  const lines = [];
+  const orig = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  try { await evaluateProgram(parse(src), opts); } finally { console.log = orig; }
+  return lines;
+}
+
+test('native: floating-point printing matches the interpreter byte for byte', async () => {
+  const src = `
+    fn main {
+        print 1.0
+        print 2.5
+        print 0.1 + 0.2
+        print 1.0 * 1000000000000000000000.0
+        print 0.0000001
+        print -0.0
+        print 0.001
+        print -3.5
+        print 1.0 / 0.0
+        print 0.0 - 1.0 / 0.0
+        print 0.0 / 0.0
+        print 0.00000000015
+        print 1000000000000000000000
+    }
+  `;
+  const interp = (await interpStdout(src)).map((l) => l.trimEnd());
+  const built = compileEs(src, { name: 'fmt_parity' });
+  const native = runBinary(built.binary).split('\n').filter((l) => l !== '').map((l) => l.trimEnd());
+  assert.deepEqual(native, interp);
+  // and the specific values that used to differ
+  assert.deepEqual(native.slice(3, 6), ['1000000000000000000000', '0.0000001', '-0']);
+  assert.deepEqual(native.slice(8, 11), ['inf', '-inf', 'NaN']);
+});
+
+test('native+bool: a bool dimension enumerates [false, true] in both engines', async () => {
+  const src = `
+    space s { b: bool }
+    eigenstate { space s minimize 1.0 as o mode all evidence full }
+    fn main { print "m" }
+  `;
+  const interp = (await evaluateProgram(parse(src), { resolution: 4 })).eigenstates[0];
+  const built = compileEs(src, { resolution: 4, name: 'bool_dim' });
+  const native = jsonLine(runBinary(built.binary));
+  assert.equal(native.total, 2);
+  assert.deepEqual(native.eigenstates.map((e) => e.config.b), [false, true]);
+  assert.deepEqual(native.eigenstates.map((e) => e.config.b),
+    interp.eigenstates.map((e) => e.config.b));
+});
+
+test('native: integer modulo by zero fails in both engines', async () => {
+  const src = `
+    fn f(d: int) -> int { return 5 % d }
+    fn main { print f(3) print f(0) }
+  `;
+  const interp = await evaluateProgram(parse(src));
+  assert.ok(interp.errors.some((e) => /integer modulo by zero/.test(e)),
+    `interpreter should report a runtime error, got: ${JSON.stringify(interp.errors)}`);
+  const built = compileEs(src, { name: 'mod_zero' });
+  const run = runBinaryAllowFailure(built.binary);
+  assert.notEqual(run.status, 0, 'native binary must not succeed');
+  assert.match(run.stderr, /integer modulo by zero/);
+});
+
+test('native: printing a record is refused by the checker, not by rustc', () => {
+  const src = `record R { a: int } fn main { let r = R { a: 1 } print r }`;
+  assert.throws(() => compileRust(parse(src), { source: 'record_print' }),
+    /cannot print a value of type R/);
+});

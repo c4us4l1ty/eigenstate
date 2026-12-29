@@ -311,3 +311,57 @@ test('checker: min refuses mismatched dimensions', () => {
 // Indexing is the only producer of `any`, and the v0.2 grammar has no array
 // literal or array type, so no checked program can reach that branch today;
 // the tolerance exists so adding arrays does not immediately reject them.
+
+// ---- H0b: bug-hunt regressions ----
+
+test('checker: print of a record is refused (engines disagreed on the text)', () => {
+  bad(`record R { a: int } fn main { let r = R { a: 1 } print r }`,
+    /cannot print a value of type R/);
+});
+
+test('checker: print of a void call is refused', () => {
+  bad(`fn v { print "v" } fn main { print v() }`, /cannot print a value of type void/);
+});
+
+test('checker: binding a void expression is refused', () => {
+  bad(`fn v { print "v" } fn main { let x = v() print x }`, /expression has no value/);
+});
+
+test('checker: a literal zero divisor is refused', () => {
+  bad(`fn main { print 5 % 0 }`, /operator '%': divisor is zero/);
+});
+
+test('checker: an integer literal too large for i64 is real, not int', () => {
+  // It used to be typed int and printed different digits in each engine.
+  ok(`fn main { print 1000000000000000000000 }`);
+  bad(`fn f() -> int { return 1000000000000000000000 }`, /expected int/);
+});
+
+test('checker: real literals are real by spelling, not by value', () => {
+  // `1.0` is real by spelling but still adopts an integer-valued literal
+  // position (documented, SYNTAX §3); `1.5` cannot. Before the spelling fix
+  // `1.0 * 1e21` was two ints and emitted `1i64 * 1e+21f64`.
+  ok(`fn f(x: int) -> int { return x } fn main { print f(1.0) }`);
+  bad(`fn f(x: int) -> int { return x } fn main { print f(1.5) }`, /cannot be an int/);
+  ok(`fn main { print 1.0 * 2.0 }`);
+});
+
+test('checker: bool dimensions need no numeric bounds', () => {
+  ok(`
+    space s { b: bool }
+    eigenstate { space s minimize 1.0 as o mode all }
+    fn main { print "m" }
+  `);
+});
+
+test('checker: main takes no parameters', () => {
+  bad(`fn main(x: int) { print x }`, /'main' is the entry point and takes no parameters/);
+});
+
+test('checker: the eig_ prefix is reserved for the native backend', () => {
+  bad(`fn eig_mod(a: int, b: int) -> int { return 1 } fn main { print eig_mod(1, 2) }`,
+    /reserved for the native backend/);
+  bad(`record eig_R { a: int } fn main { print 1 }`, /reserved for the native backend/);
+  bad(`space s { eig_x: int in [1, 2] } eigenstate { space s minimize cfg.eig_x as o mode all } fn main { print "m" }`,
+    /reserved 'eig_' prefix/);
+});

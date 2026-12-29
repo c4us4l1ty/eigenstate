@@ -264,10 +264,17 @@ Both engines compute `real` in IEEE-754 binary64. Guaranteed agreement:
 - objectives must be **finite** (§7.4);
 - shortest round-trip formatting for f64 in native JSON.
 
-Declared divergences (outside the contract): `print` of non-finite values;
-`min`/`max` with NaN operands; `i64` overflow in optimized native builds vs
-f64 integers in the interpreter; signed-zero memo keys. A program whose
-*result or selection* depends on one of these is outside the v0.2 contract.
+Declared divergences (outside the contract): `min`/`max` with NaN operands;
+`i64` overflow in optimized native builds vs f64 integers in the interpreter;
+signed-zero memo keys. A program whose *result or selection* depends on one of
+these is outside the v0.2 contract.
+
+`print` is no longer on that list. Printing is observable output, so it is
+specified: Rust's `Display` for f64, always positional, with `-0`, `inf`,
+`-inf`, `NaN`, and the interpreter implements the same function. The
+divergences that used to live there (`1e+21` vs `1000000000000000000000`,
+`Infinity` vs `inf`, `0` vs `-0`) were real disagreements about a program's
+output, not cosmetic formatting.
 
 ### 6.2 Errors are values with classes
 

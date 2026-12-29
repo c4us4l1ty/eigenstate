@@ -178,6 +178,7 @@ export function compileRust(ast, options = {}) {
       case 'Cast': return `(${expr(node.expr)} as f64)`;
       case 'Unary': return node.op === '!' ? `!(${expr(node.operand)})` : `-(${expr(node.operand)})`;
       case 'Binary': {
+        if (node.op === '%') return `eig_mod(${expr(node.left)}, ${expr(node.right)})`;
         const op = node.op === '==' ? '==' : node.op;
         return `(${expr(node.left)} ${op} ${expr(node.right)})`;
       }
@@ -375,6 +376,14 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
+  // Integer modulo by zero is a runtime error in both engines. A literal
+  // `% 0` is refused by the checker; a computed zero reaches this guard
+  // (previously the interpreter produced NaN and Rust panicked with no
+  // message the user could act on). Emitted unconditionally because `%`
+  // appears in ordinary programs, not only in searches.
+  lines.push('fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }');
+  lines.push('');
+
   // ---- ordering + JSON helpers (shared by searches and main) ----
   if (searches.length > 0) {
     // Per-objective comparison in "better first" orientation: Less iff a
@@ -395,7 +404,10 @@ export function compileRust(ast, options = {}) {
     lines.push('}');
     // JSON numbers must be finite: non-finite f64 -> null (the same value
     // JSON.stringify produces for NaN/Infinity in the interpreter report).
-    lines.push('fn eig_json_f64(v: f64) -> String { if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+    // -0.0 normalizes to 0.0 so the JSON number matches JSON.stringify in the
+    // interpreter report (JSON.stringify(-0) is "0").
+    lines.push('fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+
     lines.push('');
   }
 

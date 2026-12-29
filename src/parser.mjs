@@ -115,10 +115,18 @@ class Parser {
     this.expectPunct(':');
     const typ = this.parseDimType();
     let bounds = null;
-    // enum dims carry their variants in { }, so they have no bounds
+    // enum dims carry their variants in { }, so they have no bounds.
+    // bool dims are always `[false, true]`, so their bounds are optional and
+    // ignored: requiring numeric bounds made every bool dimension unusable
+    // (without `in [...]` it did not parse; with it, the checker demanded
+    // numeric constants).
     if (!(typ && typ.enum)) {
-      this.expectKw('in');
-      bounds = this.parseBounds();
+      if (typ === 'bool') {
+        if (this.at(TT.KEYWORD, 'in')) { this.eat(); bounds = this.parseBounds(); }
+      } else {
+        this.expectKw('in');
+        bounds = this.parseBounds();
+      }
     }
     return { kind: 'Dim', name, type: typ, bounds };
   }
@@ -840,7 +848,11 @@ class Parser {
     const t = this.cur();
     if (t.type === TT.NUMBER) {
       this.eat();
-      return { kind: 'Number', value: Number(t.value) };
+      // Keep the spelling: `1.0` and `1e21` are real by how they are
+      // written, even though their numeric value is an integer. The checker
+      // otherwise typed them `int`, so `1.0 * 1e21` emitted `1i64 * 1e+21f64`
+      // (a rustc error) and `-0.0` lost its sign on the way to `i64`.
+      return { kind: 'Number', value: Number(t.value), isReal: /[.eE]/.test(t.value) };
     }
     if (t.type === TT.STRING) {
       this.eat();
