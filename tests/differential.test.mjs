@@ -116,6 +116,8 @@ test('differential: interpreter and native agree, or the native gap is stated', 
 
       if (shape === 'search') {
         await compareSearch(seed, src, file, bin);
+      } else if (shape === 'memo') {
+        compareMemo(seed, src, file, bin);
       } else {
         compareStdout(seed, shape, file, bin);
       }
@@ -170,6 +172,33 @@ async function compareSearch(seed, src, file, bin) {
     assert.deepEqual(b.constraint_results, a.evidence.constraint_results,
       `seed ${seed}: eigenstate ${i} constraint results`);
   }
+}
+
+/**
+ * Memoized programs: stdout must match and so must the per-function hit/miss
+ * record. Hit counts are part of the optimisation's evidence, so a program that
+ * prints the right numbers while memoizing differently is still a divergence
+ * (docs/SYNTAX-v0.2.md §4.1).
+ */
+async function compareMemo(seed, src, file, bin) {
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, [], `seed ${seed}: check errors`);
+  const report = await evaluateProgram(ast, { source: file });
+  const ran = spawnSync(bin, [], { encoding: 'utf8' });
+  assert.equal(ran.status, 0, `seed ${seed} (memo): native run failed\n${ran.stderr}`);
+  const lines = ran.stdout.split('\n');
+  const memoLine = lines.find((l) => l.startsWith('{"memo":'));
+  assert.ok(memoLine, `seed ${seed} (memo): native emitted no memo record\n${ran.stdout}`);
+
+  const expected = Object.fromEntries(
+    Object.entries(report.memo.functions).map(([k, v]) => [k, { hits: v.hits, misses: v.misses }]));
+  const actual = JSON.parse(memoLine).memo;
+  assert.deepEqual(actual, expected, `seed ${seed} (memo): hit/miss record differs`);
+
+  const interp = spawnSync(process.execPath, [CLI, 'run', file, '--quiet'], { encoding: 'utf8' });
+  const nativeOut = lines.filter((l) => !l.startsWith('{"memo":')).join('\n');
+  assert.equal(nativeOut.trimEnd(), interp.stdout.trimEnd(),
+    `seed ${seed} (memo): stdout differs\n--- interpreter ---\n${interp.stdout}\n--- native ---\n${nativeOut}`);
 }
 
 function compareStdout(seed, shape, file, bin) {
