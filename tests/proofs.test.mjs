@@ -340,10 +340,11 @@ test('proof: analysis is total — no example throws, and every record has a rea
     let ast;
     try {
       ast = parse(src);
-    } catch {
-      // `examples/kepler_period.es` and `low_eccentricity_return.es` are input
-      // fixtures for the Rust baseline comparison, not Eigenstate programs.
-      continue;
+    } catch (e) {
+      // The `.es` reservation makes every file under examples/ a v0.2 program.
+      // Never silently skip one: that would make proof coverage look total when
+      // a second dialect or a parser regression had slipped in.
+      assert.fail(`${name} under examples/ must parse as v0.2: ${e.message}`);
     }
     analysed += 1;
     checkProgram(ast);

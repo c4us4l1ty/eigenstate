@@ -1,6 +1,6 @@
 # Eigenstate: a language for consequential variation
 
-**Design brief v0.1 · 2026-12-05 · First narrow Rust prototype exists; general compiler not implemented**
+**Historical design brief v0.1 · 2026-12-05 · Original narrow Rust prototype preserved under `legacy/orbit-lab/`; the general v0.2 implementation is specified in [`SYNTAX-v0.2.md`](SYNTAX-v0.2.md)**
 
 This document establishes the immediate technical direction for the orbit-lab portion of Eigenstate. A small Rust evaluator now exercises the orbit-lab thesis on one pinned Helicity kernel. It is a pilot, not evidence that a general compiler, optimizer, or performance advantage already exists.
 
@@ -91,17 +91,17 @@ Its potential leverage is narrower and more defensible: make a carefully selecte
 
 ## 7. Initial implementation boundary
 
-The compiler and tooling are being written in Rust. The first executable slice lives at the repository root:
+The original Rust prototype is frozen under `legacy/orbit-lab/`; the canonical v0.2 examples remain at the repository root:
 
-- `examples/kepler_period.es` and `examples/low_eccentricity_return.es` are small line-oriented design declarations for two Earth two-body cases.
-- `src/main.rs` parses one or more declarations, checks their units and domain, dispatches two named solver adapters per case, evaluates the declared constraints, and writes a versioned aggregate `eigenstate-report.json`.
-- `Cargo.toml` and `Cargo.lock` pin the exact Helicity source revision used by the adapter.
+- `legacy/orbit-lab/examples/kepler_period.es` and `legacy/orbit-lab/examples/low_eccentricity_return.es` are small line-oriented design declarations for two Earth two-body cases. The repository-root `examples/` directory is reserved for the general v0.2 grammar.
+- `legacy/orbit-lab/src/main.rs` parses one or more declarations, checks their units and domain, dispatches two named solver adapters per case, evaluates the declared constraints, and writes a versioned aggregate `eigenstate-report.json` in the crate directory.
+- `legacy/orbit-lab/Cargo.toml` and `legacy/orbit-lab/Cargo.lock` pin the exact Helicity source revision used by the adapter.
 
 This is deliberately **not yet a general compiler**. The parser only knows this pilot's two-body schema; the candidate implementations remain in the pinned Rust library. It does not synthesize or mutate code, prove arbitrary invariants, rank incomparable cost counters, or emit a second backend. The parser rejects unknown candidates, wrong units, and a nonzero `J2` under the `two_body` law rather than silently accepting them.
 
 The CLI can form a finite matrix from multiple independent `.es` files. Candidate-level constraint rejection is retained alongside passing siblings with explicit reasons; solver failures remain distinct from valid-but-rejected candidates. The report schema includes a cases array and maps unavailable numeric measurements to JSON `null`. Malformed, refused, unsupported, and unreadable inputs are also retained as typed cases with diagnostics, and a bad input does not erase evidence for sibling files. Repeated identical input is checked for byte-stable reports. This is not yet reusable case-set syntax. A regression fixture with a deliberately unattainable integration tolerance exercises solver non-convergence and verifies that the sibling solver result remains in the report.
 
-`src/bin/rust_only_baseline.rs` is an ordinary Rust control for the same Kepler case: direct constants and Helicity calls, no `.es` parser or Eigenstate evaluator. Its report is compared in CI against the evaluator report for identical case/limit declarations, candidate statuses, correctness metrics, and method-specific counters. This establishes one-case protocol parity only—not less effort, better selection, or performance advantage. The Helicity frame ladder, ship-consumable target-profile reports, and per-profile Pareto analysis remain future application hypotheses, not present language features. A later backend may target Rust/WASM; GPU targets require a separate compatibility and measurement decision.
+`legacy/orbit-lab/src/bin/rust_only_baseline.rs` is an ordinary Rust control for the same Kepler case: direct constants and Helicity calls, no `.es` parser or Eigenstate evaluator. Its report is compared in CI against the evaluator report for identical case/limit declarations, candidate statuses, correctness metrics, and method-specific counters. This establishes one-case protocol parity only—not less effort, better selection, or performance advantage. The Helicity frame ladder, ship-consumable target-profile reports, and per-profile Pareto analysis remain future application hypotheses, not present language features. A later backend may target Rust/WASM; GPU targets require a separate compatibility and measurement decision.
 
 ## 8. Falsifiable success criteria and first result
 

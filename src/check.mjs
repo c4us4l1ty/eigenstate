@@ -232,18 +232,26 @@ export function checkProgram(ast) {
           if (dimNames.has(dim.name)) err(`space '${decl.name}': duplicate dimension '${dim.name}'`);
           if (/^eig_/.test(dim.name)) err(`space '${decl.name}': dimension '${dim.name}' uses the reserved 'eig_' prefix`);
           dimNames.add(dim.name);
-          if (dim.type && dim.type.enum) {
-            if (dim.type.enum.length === 0) err(`space '${decl.name}': enum dimension '${dim.name}' has no variants`);
-            for (const v of dim.type.enum) {
+          if (dim.type && (dim.type.enum || dim.type.layout)) {
+            const variants = dim.type.enum || dim.type.layout;
+            const isLayout = Boolean(dim.type.layout);
+            if (variants.length === 0) err(`space '${decl.name}': ${isLayout ? 'layout' : 'enum'} dimension '${dim.name}' has no variants`);
+            if (isLayout) {
+              const allowed = new Set(['aos', 'soa']);
+              if (variants.length !== 2 || variants.some((v) => !allowed.has(v)) || new Set(variants).size !== 2) {
+                err(`space '${decl.name}': layout dimension '${dim.name}' must declare exactly the variants { aos, soa }`);
+              }
+            }
+            for (const v of variants) {
               if (ctx.enumLit.has(v) && ctx.enumLit.get(v) !== dim.name) {
                 err(`enum variant '${v}' declared by both '${ctx.enumLit.get(v)}' and '${dim.name}'`);
               }
               ctx.enumLit.set(v, dim.name);
             }
             if (!ctx.enumTypes.has(dim.name)) {
-              ctx.enumTypes.set(dim.name, { space: decl.name, dim: dim.name, variants: [...dim.type.enum] });
+              ctx.enumTypes.set(dim.name, { space: decl.name, dim: dim.name, variants: [...variants], layout: isLayout });
             }
-            dim._type = { base: 'enum', enumType: dim.name, variants: [...dim.type.enum] };
+            dim._type = { base: 'enum', enumType: dim.name, variants: [...variants], ...(isLayout ? { layout: true } : {}) };
           } else {
             dim._type = resolveTypeRef(dim.type, ctx, err, `space '${decl.name}' dimension '${dim.name}'`);
             // bool dimensions enumerate [false, true]; bounds are not part of
@@ -1853,6 +1861,12 @@ export function checkProgram(ast) {
         }
       }
     }
+    if (decl.strategy && decl.strategy.name === 'certify') {
+      const layout = (space?.dims || []).find((d) => d._type?.layout);
+      if (layout) {
+        err(`search over space '${decl.space}' uses 'certify': layout dimension '${layout.name}' is a representation choice, not an enclosure coordinate; use strategy grid or subsample`);
+      }
+    }
     decl._objectives = objectives;
     return decl;
   }
@@ -2269,7 +2283,8 @@ export function resolveTypeRef(ref, ctx, err, what) {
   }
   if (ctx && ctx.records && ctx.records.has(ref)) return { base: 'record', record: ref };
   if (ctx && ctx.enumTypes && ctx.enumTypes.has(ref)) {
-    return { base: 'enum', enumType: ref, variants: [...ctx.enumTypes.get(ref).variants] };
+    const info = ctx.enumTypes.get(ref);
+    return { base: 'enum', enumType: ref, variants: [...info.variants], ...(info.layout ? { layout: true } : {}) };
   }
   if (ctx && ctx.services && ctx.services.has(ref)) return { base: 'service', name: ref };
   if (ctx && ctx.quantities && ctx.quantities.has(ref)) {

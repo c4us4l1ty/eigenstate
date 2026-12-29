@@ -13,12 +13,15 @@
     "check": "node bin/eigenstate.mjs check",
     "solve": "node bin/eigenstate.mjs solve",
     "compile": "node bin/eigenstate.mjs compile",
-    "test": "node --test tests/eigenstate.test.mjs tests/checker.test.mjs tests/native_parity.test.mjs tests/certified_parity.test.mjs tests/backend_conformance.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/codegen_snapshot.test.mjs tests/differential.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs tests/quantities.test.mjs tests/budgets.test.mjs tests/laws.test.mjs tests/contracts.test.mjs tests/hunt.test.mjs tests/proofs.test.mjs tests/persistence.test.mjs",
+    "measure": "node bin/eigenstate.mjs measure",
+    "calibrate:orbital": "node bench/orbital_calibration.mjs",
+    "test": "node --test tests/eigenstate.test.mjs tests/checker.test.mjs tests/native_parity.test.mjs tests/certified_parity.test.mjs tests/backend_conformance.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/codegen_snapshot.test.mjs tests/differential.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs tests/quantities.test.mjs tests/budgets.test.mjs tests/laws.test.mjs tests/contracts.test.mjs tests/hunt.test.mjs tests/proofs.test.mjs tests/persistence.test.mjs tests/support_matrix.test.mjs tests/measurement.test.mjs tests/layout.test.mjs tests/calibration.test.mjs",
     "fuzz": "node tests/differential.test.mjs --fuzz 200",
     "crucible": "node bench/crucible_orbital.mjs",
-    "test:fast": "node --test tests/checker.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs tests/quantities.test.mjs tests/budgets.test.mjs tests/laws.test.mjs tests/contracts.test.mjs tests/hunt.test.mjs tests/proofs.test.mjs tests/persistence.test.mjs",
+    "test:fast": "node --test tests/checker.test.mjs tests/units.test.mjs tests/lineage.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/agent_cli.test.mjs tests/examples.test.mjs tests/arrays.test.mjs tests/quantities.test.mjs tests/budgets.test.mjs tests/laws.test.mjs tests/contracts.test.mjs tests/hunt.test.mjs tests/proofs.test.mjs tests/persistence.test.mjs tests/support_matrix.test.mjs",
     "doctor": "node bin/eigenstate.mjs doctor",
-    "guide": "node bin/eigenstate.mjs guide"
+    "guide": "node bin/eigenstate.mjs guide",
+    "cargo": "node bin/cargo.mjs"
   },
   "engines": {
     "node": ">=18"
@@ -33,6 +36,7 @@
     "AGENTS.md"
   ],
   "dependencies": {
+    "@rustbin/cargo-1.88.0-x86_64-unknown-linux-gnu": "^0.89.0",
     "@rustbin/rust-std-1.88.0-x86_64-unknown-linux-gnu": "^1.88.0",
     "@rustbin/rustc-1.88.0-x86_64-unknown-linux-gnu": "^1.88.0"
   }

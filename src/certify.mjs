@@ -365,10 +365,25 @@ function equal3(l, r) {
 // reads the AST, so it has to accept both spellings rather than assume the one
 // it was written against.
 const dimBase = (d) => (typeof d.type === 'string' ? d.type : (d.type && d.type.base) || 'real');
-const dimEnum = (d) => (d.type && typeof d.type === 'object' && d.type.enum ? d.type.enum : null);
+// AoS/SoA is a representation choice, not an independent mathematical
+// coordinate. `initialBox` refuses it rather than claiming a
+// representation-level certificate.
+const dimEnum = (d) => {
+  if (!d.type || typeof d.type !== 'object') return null;
+  if (d.type.layout) return null;
+  return d.type.enum || null;
+};
 
 function initialBox(dims) {
   return dims.map((d) => {
+    // Layout is a realization choice, not an enclosure coordinate. Refuse it
+    // here as well as in the checker/solver so direct branch-and-bound callers
+    // cannot accidentally turn AoS/SoA into a certified mathematical axis.
+    if (d.kind === 'layout' || d.type?.layout || d._type?.layout) {
+      throw new CertifyError(
+        `certify: layout dimension '${d.name}' is a representation choice, not an enclosure coordinate`,
+      );
+    }
     const variants = dimEnum(d);
     if (variants) return { kind: 'enum', values: [...variants] };
     const lo = foldConstant(d.bounds.lo);

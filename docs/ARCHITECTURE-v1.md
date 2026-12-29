@@ -19,9 +19,18 @@ the disagreement is named in §2 rather than silently dropped.
 
 ## 0. Thesis, sharpened
 
+> **EIGENSTATE — Computation without fixed representations.**
+> *A computational substrate in which meaning, laws, resources, evidence and
+> execution are unified. Programs are not merely instructions to be executed;
+> they are computational structures that can be analyzed, realized, measured,
+> transformed and improved. The objective is not simply to make existing
+> computation faster — it is to expand the boundary of what can be practically
+> computed.* (the brief's central thesis, verbatim)
+
 > **Eigenstate is a computational substrate in which a program is a checked
 > semantics plus a search over the realizations that preserve it, and every
 > result carries the lineage and the guarantee under which it was produced.**
+> (that thesis, sharpened into two testable clauses)
 
 Two clauses do the work, and they are what distinguish this from "a language
 with an optimizer":
@@ -37,8 +46,10 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout: `npm ci && npm test` → **317/317 pass** (274 before the
-budget, law and contract suites and their examples);
+Measured on this checkout (re-run 2026-12-29): `npm test` → **452/452
+pass** (274 before the budget, law and contract suites and their examples; 317
+when this specification was first written — the count moves with the suites, and
+README.md is kept in step);
 `node bench/crucible_orbital.mjs` → **PASS** with memo parity; native compile +
 run of `examples/orbital_design.es` produces evidence identical to the
 interpreter's.
@@ -59,7 +70,7 @@ interpreter's.
 | `@derive Memo`, purity-checked, both engines | `src/check.mjs`, `src/codegen/rust.mjs` | 120 → 18 propagator executions; hit/miss parity |
 | Capability gating that is checked | `src/check.mjs`, `tests/checker.test.mjs` | gated call without the capability refused; `scope` narrows authority and runs |
 | Differential + fuzz harness | `tests/generator.mjs`, `tests/differential.test.mjs` | 14 program shapes (arrays included), 200 seeds, 0 divergences |
-| Native backend via rustc 1.88 (`@rustbin`) | `src/codegen/rust.mjs`, `src/codegen/native.mjs` | 3,797,464-byte binary; `opt-level=2`, `debuginfo=0`, no strip, no LTO |
+| Native backend via rustc 1.88 (`@rustbin`) | `src/codegen/rust.mjs`, `src/codegen/native.mjs` | 3,797,640-byte default binary in the current Crucible run; `opt-level=2`, `debuginfo=0`, no strip, no LTO |
 
 What does **not** exist, and must not be described as existing: an independent
 machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
@@ -520,6 +531,21 @@ author wrote, and it must be admitted with evidence.
 its measurement profile; one workload has a calibrated model whose predicted
 ranking matches the measured ranking.
 
+**Current M2 evidence is narrower than I5.** `bench/orbital_calibration.mjs`
+provides per-admissible-candidate native timing samples for the orbital grid,
+with cold memo caches at candidate boundaries and rotating evaluation order to
+balance warm-up effects. The probe restores ordinary sampled order before
+reduction and does not rotate budgeted or observable searches, preserving ties,
+results, and side effects. It fits an affine `logical_work → ms` model only on a
+solver-stratified calibration subset (every third step count is held out within
+each solver family) and the first half of the rounds. The held-out report uses
+disjoint candidates and later rounds, and combines measured median absolute
+deviation with affine prediction uncertainty. It also checks ordinary versus
+instrumented search results. This is a benchmark-local timing calibration; it
+does not alter the canonical orbital `cost` declaration, establish an energy
+model, measure per-class footprint budgets, or support a portability claim.
+Run it with `npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json`.
+
 ### I6 — Epistemic types (minimal, with propagation and decision rules)
 
 Start with exactly one parameterised form:
@@ -578,6 +604,11 @@ deliberately built *before* any autonomous variation.
 | Open-ended evolution runtime | I7 promotion, capability isolation, and a novelty measure with a fixed evaluation rule |
 | Package manager, LSP, formatter, debugger | stable grammar and support matrix |
 | Full knowledge lattice (I6) | one workload (2501) proves each variant is needed |
+| Information-directed scheduling (expected value `E[ΔI(c)] / (αT+βM+γE)`) | calibrated cost models (I5) and an uncertainty measure (I6) exist on one workload, so numerator and denominator are measured, not guessed |
+| Counterexample-guided candidate refinement (CEGIS loop) | a candidate representation with a witness exists (I4), so an `ES0406` refutation can become a constraint that narrows the next candidate space |
+| Law authority classification (assumption / specification / static theorem / runtime invariant / empirical / approximation / heuristic) | the status lattice, numeric contract and evidence classes are documented as their projection, and a workload needs a distinction the lattice lacks |
+| Declared resource profiles (`resource_profile` syntax) | the measurement driver (M2) exists, so a declared profile has something to be calibrated against |
+| Discrete-event and graph-oriented execution | a workload (hua/odderon event-driven, Holonomy dependency networks) shows a measured bottleneck that a specialized executor addresses |
 
 ## 10. Execution architecture
 
@@ -695,18 +726,21 @@ Pre-registered expectations (falsifiable):
 
 ## 15. Roadmap against this specification
 
-Current state maps to: M0 largely done (semantics, checker, IR skeleton),
-M1 partially (native backend via rustc; fixed arrays and indexing delivered,
-layout-as-a-space-dimension still open), M2 partial (uncalibrated cost models,
-no resource measurements), M3 not started, M4 partial (`quantity`, `budget` and
-`law` enforced; `contract` needs a prover), M5 partial
+Current state maps to: M0 done (semantics, checker, IR skeleton, refusal
+matrix, and one canonical `.es` grammar),
+M1 layout core is implemented (fixed arrays and indexing parity plus native
+AoS/SoA layout with a runtime witness), M2 is partial (the measurement driver,
+Rust/C footprint profiles, and a benchmark-local orbital affine calibration with
+disjoint candidate/round holdout exist; the canonical orbital cost declaration
+and per-class footprint budgets remain open), M3 not started, M4 partial
+(`quantity`, `budget` and `law` enforced; `contract` needs a prover), M5 partial
 (parameter/algorithm variation only), M6/M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
 |---|---|---|
-| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) IR serializer + golden file; (b) refusals derived from status; (c) support-matrix generator + CI equality check |
-| **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) AoS/SoA codegen dimension; (c) differential shapes for arrays |
-| **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) measurement driver (T, RSS, B); (b) strip/LTO/abort profile + budgets; (c) calibrated cost model replacing `calibration: none` on the orbital example |
+| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`; (d) **(done)** `.es` reservation — the orbit-lab crate and historical corpus moved to `legacy/orbit-lab/` (§Appendix A), and `tests/support_matrix.test.mjs` requires every canonical `examples/*.es` and `tests/fixtures/*.es` file to parse as v0.2 |
+| **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) **(done for the native slice)** AoS/SoA codegen dimension, sparse subsample rows, interpreter/native parity and runtime witness in `tests/layout.test.mjs`; (c) differential shapes for arrays remain the broader differential-suite extension |
+| **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented, but per-class budgets are not yet measured; (c) **(done for benchmark-local calibration only)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration remains `calibration: none`, and per-class budgets remain open |
 | **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |
 | **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
 | **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) witness schema; (b) promotion gate (I7); (c) first structural candidate (spatial partition) |
@@ -792,7 +826,7 @@ claims (§3 separation rule).
 | `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |
 | `src/codegen/native.mjs` | retain; add footprint profiles and measurement |
 | `bin/eigenstate.mjs` | retain; add `--support --json`, `verify` (evidence replay), `promote` (I7) |
-| `src/main.rs`, `Cargo.toml`, `build.rs` | freeze; move to `legacy/orbit-lab/`; keep CI |
+| `legacy/orbit-lab/` (`src/main.rs`, `Cargo.toml`, `build.rs`, moved from the repository root) | freeze; keep CI-tested with `working-directory: legacy/orbit-lab` |
 | `tests/*` | retain; add import-graph test, IR golden serialisation, footprint golden, witness tests |
 | `docs/SYNTAX-v0.2.md`, `docs/ESIR-v0.2.md` | retain as historical normative records; v1 documents supersede by version |
 | `docs/VISION.md`, `docs/ROADMAP.md` | retain; reconcile with §3 and §15 |

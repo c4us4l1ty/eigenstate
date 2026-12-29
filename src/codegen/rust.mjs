@@ -21,7 +21,7 @@
 
 import { assertChecked } from '../check.mjs';
 import { dimSamples } from './sampling.mjs';
-import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
+import { ESIR_VERSION, buildEsir } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
@@ -61,6 +61,37 @@ function f64lit(v) {
   return `${s}f64`;
 }
 
+// IR-only side-effect inspection used by the calibration probe. Rotation is a
+// measurement technique, not permission to reorder observable program behavior.
+// The walker only matches executable node shapes; type metadata is not
+// interpreted as program behavior.
+function walkIr(node, visit) {
+  if (Array.isArray(node)) {
+    for (const child of node) walkIr(child, visit);
+    return;
+  }
+  if (!node || typeof node !== 'object') return;
+  visit(node);
+  for (const value of Object.values(node)) walkIr(value, visit);
+}
+
+function irObservable(node) {
+  let found = false;
+  walkIr(node, (value) => {
+    if (['print', 'replay', 'admit', 'refuse', 'observe', 'fit', 'provide', 'race', 'par', 'svcmethod'].includes(value.k)
+        || (value.k === 'builtin' && value.name === 'print')) found = true;
+  });
+  return found;
+}
+
+function irCalls(node) {
+  const calls = new Set();
+  walkIr(node, (value) => {
+    if (value.k === 'call') calls.add(value.name);
+  });
+  return calls;
+}
+
 function rustTypeOf(t, what) {
   if (!t || t.base === 'any') return null;
   switch (t.base) {
@@ -83,6 +114,7 @@ function rustTypeOf(t, what) {
 
 export function compileRust(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
+  const measurePerConfig = options.measurePerConfig === true;
   assertChecked(ast);
   // Structure and metadata come from ESIR; expression bodies still travel as
   // AST nodes (the IR links them rather than copying them). Where the two
@@ -90,12 +122,11 @@ export function compileRust(ast, options = {}) {
   // is now the single source, and `tests/codegen_snapshot.test.mjs` proves the
   // generated Rust is byte-identical to the pre-IR generator.
   const ir = options.ir || buildEsir(ast, { checked: true });
-  // The supported subset is data, not a second walk: ESIR owns the table
-  // (src/esir.mjs, `BACKEND_SUPPORT`) and reports what this backend cannot
-  // lower, in first-use order. `eigenstate compile --support` prints the same
-  // decision without compiling.
-  const unsupported = (options.ir && options.ir.support.native.refused)
-    || backendRefusals(ast, 'native');
+  // The supported subset is data, not a second walk: ESIR owns the records
+  // (src/esir.mjs, `BACKEND_SUPPORT`) and `buildEsir` has already decided this
+  // program against them — with the status index, so a `registered` declaration
+  // is vetoed here exactly as `compile --support` vetoes it.
+  const unsupported = ir.support.native.refused;
   if (unsupported.length > 0) {
     throw new Error(
       'codegen: the native backend does not yet lower: ' + unsupported.join(', ') +
@@ -112,8 +143,62 @@ export function compileRust(ast, options = {}) {
   const constraints = new Map(module.constraints.map((c) => [c.name, c]));
   const records = module.records;
   const searches = module.searches;
+  if (measurePerConfig && searches.some((search) => search.strategy === 'certify')) {
+    throw new Error('codegen: measurePerConfig is available only for grid and subsample searches; certified searches have no configuration timing record');
+  }
 
   const transforms = module.transforms;
+
+  // Decide whether rotating a particular search could reorder an observable
+  // operation. This is intentionally conservative: a pure transitive call
+  // graph may rotate, but print/replay/effectful calls may not. In particular,
+  // an unrelated `main` print does not disable rotation for a pure search.
+  const callsByTransform = new Map();
+  const observableTransforms = new Set();
+  for (const transform of transforms) {
+    const contract = transform.contract;
+    const contractCalls = contract
+      ? [...irCalls(contract.requires), ...irCalls(contract.ensures)]
+      : [];
+    const calls = new Set([
+      ...transform.calls,
+      ...irCalls(transform.body),
+      ...contractCalls,
+    ]);
+    callsByTransform.set(transform.name, calls);
+    if ((transform.effects || []).length > 0
+        || (transform.serviceCalls || []).length > 0
+        || irObservable(transform.body)
+        || irObservable(contract?.requires)
+        || irObservable(contract?.ensures)) {
+      observableTransforms.add(transform.name);
+    }
+  }
+  // Propagate backwards through the call graph. Unlike a recursive memoized
+  // DFS, this remains correct when pure and effectful transforms are cyclic:
+  // every path to a directly observable transform is considered.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const transform of transforms) {
+      if (observableTransforms.has(transform.name)) continue;
+      const calls = callsByTransform.get(transform.name);
+      if ([...calls].some((call) => observableTransforms.has(call))) {
+        observableTransforms.add(transform.name);
+        changed = true;
+      }
+    }
+  }
+  const searchIsObservable = (search) => {
+    const roots = [
+      ...search.objectives.map((objective) => objective.expr),
+      ...search.constraints.flatMap((name) => constraints.get(name)?.predicates || []),
+    ];
+    if (roots.some((root) => irObservable(root))) return true;
+    const calls = new Set();
+    for (const root of roots) for (const call of irCalls(root)) calls.add(call);
+    return [...calls].some((name) => observableTransforms.has(name));
+  };
 
   let uniq = 0;
   const lines = [];
@@ -349,6 +434,7 @@ export function compileRust(ast, options = {}) {
   };
 
   let memoIndex = 0;
+  const memoCacheNames = [];
   for (const decl of transforms) {
     const rustName = decl.name === 'main' ? 'eig_user_main' : escIdent(decl.name);
     const assigned = assignedIn(decl.body);
@@ -401,7 +487,9 @@ export function compileRust(ast, options = {}) {
       // Wrapper + body split: recursive calls resolve to the wrapper (and
       // its cache); the body keeps the original statements verbatim.
       const bodyName = `${rustName}__es_body`;
-      const cacheName = `EIG_MEMO_CACHE_${memoIndex++}`;
+      const cacheIndex = memoIndex++;
+      const cacheName = `EIG_MEMO_CACHE_${cacheIndex}`;
+      memoCacheNames.push(cacheName);
       const retInner = retT ? retT.slice(4) : '()';
       const argNames = decl.parameters.map((p) => escIdent(p.name));
       const keyExpr = argNames.length === 0
@@ -409,8 +497,16 @@ export function compileRust(ast, options = {}) {
         : `format!("${argNames.map(() => '{:?}').join('|')}", ${argNames.join(', ')})`;
       lines.push(`fn ${bodyName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
       const memoName = contract ? innerName : rustName;
+      const cacheDeclaration = `thread_local! { static ${cacheName}: RefCell<HashMap<String, ${retInner}>> = RefCell::new(HashMap::new()); }`;
+      if (measurePerConfig) {
+        // Calibration needs a cold cache at each candidate boundary. Keep the
+        // cache at module scope only in this opt-in mode so a reset function
+        // can clear it; ordinary generated Rust retains its local declaration.
+        lines.push(cacheDeclaration);
+        lines.push(`fn eig_reset_memo_cache_${cacheIndex}() { ${cacheName}.with(|c| c.borrow_mut().clear()); }`);
+      }
       lines.push(`fn ${memoName}(${params})${retT} {`);
-      lines.push(`    thread_local! { static ${cacheName}: RefCell<HashMap<String, ${retInner}>> = RefCell::new(HashMap::new()); }`);
+      if (!measurePerConfig) lines.push(`    ${cacheDeclaration}`);
       lines.push(`    let __es_key = ${keyExpr};`);
       lines.push(`    if let Some(v) = ${cacheName}.with(|c| c.borrow().get(&__es_key).cloned()) { eig_memo_record("${escString(decl.name)}", true); return v; }`);
       lines.push(`    eig_memo_record("${escString(decl.name)}", false);`);
@@ -425,6 +521,15 @@ export function compileRust(ast, options = {}) {
     } else {
       lines.push(`fn ${rustName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
     }
+    lines.push('');
+  }
+
+  if (measurePerConfig && memoCacheNames.length > 0) {
+    lines.push('fn eig_reset_memo_caches() {');
+    for (let i = 0; i < memoCacheNames.length; i += 1) {
+      lines.push(`    eig_reset_memo_cache_${i}();`);
+    }
+    lines.push('}');
     lines.push('');
   }
 
@@ -461,6 +566,8 @@ export function compileRust(ast, options = {}) {
   for (const space of spaces.values()) {
     const sname = escIdent(space.name);
     const dims = space.dimensions;
+    const layoutDim = dims.find((d) => d.type && d.type.layout);
+    const hasLayout = Boolean(layoutDim);
     lines.push(`struct EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: Vec<${rustTypeOf(d.type, `dimension '${d.name}'`)}>`).join(', ')} }`);
     lines.push(`fn eig_grid_${sname}() -> EigGrid_${sname} {`);
     lines.push(`    EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: ${dimValues(d, resolution)}`).join(', ')} }`);
@@ -475,7 +582,39 @@ export function compileRust(ast, options = {}) {
     lines.push(`    }`);
     lines.push(`    total`);
     lines.push('}');
-    lines.push(`fn eig_grid_at_${sname}(g: &EigGrid_${sname}, mut i: usize) -> EigSpace_${sname} {`);
+
+    if (hasLayout) {
+      // SoA is decoded backwards from the last dimension. AoS is built only for
+      // the configurations the strategy selected, using an independent forward
+      // decoder. In particular, `subsample k` does not allocate O(total) rows.
+      lines.push(`struct EigGridAos_${sname} { indices: Vec<usize>, rows: Vec<EigSpace_${sname}> }`);
+      lines.push(`fn eig_grid_aos_${sname}(g: &EigGrid_${sname}, indices: &[usize]) -> EigGridAos_${sname} {`);
+      lines.push('    let mut rows = Vec::with_capacity(indices.len());');
+      lines.push('    for &i in indices {');
+      lines.push('        let mut rem = i;');
+      for (let d = 0; d < dims.length; d++) {
+        const name = escIdent(dims[d].name);
+        if (d + 1 < dims.length) {
+          const following = dims.slice(d + 1).map((dim) => `g.${escIdent(dim.name)}.len()`).join(', ');
+          lines.push(`        let stride_${name}: usize = [${following}].iter().fold(1usize, |acc, n| acc.checked_mul(*n).expect("eigenstate: grid stride exceeds usize"));`);
+          lines.push(`        let i_${name} = rem / stride_${name};`);
+          lines.push(`        rem %= stride_${name};`);
+        } else {
+          lines.push(`        let i_${name} = rem;`);
+        }
+      }
+      const rowFields = dims.map((dim) => {
+        const field = escIdent(dim.name);
+        return `${field}: g.${field}[i_${field}].clone()`;
+      }).join(', ');
+      lines.push(`        rows.push(EigSpace_${sname} { ${rowFields} });`);
+      lines.push('    }');
+      lines.push(`    EigGridAos_${sname} { indices: indices.to_vec(), rows }`);
+      lines.push('}');
+    }
+
+    const decoder = hasLayout ? `eig_grid_at_soa_${sname}` : `eig_grid_at_${sname}`;
+    lines.push(`fn ${decoder}(g: &EigGrid_${sname}, mut i: usize) -> EigSpace_${sname} {`);
     // Decode from the last dimension backwards (it varies fastest). Each
     // dimension's position is captured immediately: dividing first and reading
     // `i` in the struct expression afterwards would give every field the same
@@ -490,6 +629,33 @@ export function compileRust(ast, options = {}) {
     }
     lines.push(`    EigSpace_${sname} { ${fields.join(', ')} }`);
     lines.push('}');
+
+    if (hasLayout) {
+      const layoutName = escIdent(layoutDim.name);
+      lines.push(`fn eig_grid_at_${sname}(g: &EigGrid_${sname}, aos: &EigGridAos_${sname}, i: usize, position: usize) -> EigSpace_${sname} {`);
+      lines.push(`    let cfg = ${decoder}(g, i);`);
+      lines.push(`    if cfg.${layoutName} == "aos" {`);
+      lines.push('        debug_assert_eq!(aos.indices[position], i);');
+      lines.push('        aos.rows.get(position).expect("layout AoS row missing").clone()');
+      lines.push('    } else { cfg }');
+      lines.push('}');
+      // This is a runtime differential witness over the configurations the
+      // strategy actually evaluates. It compares the independent SoA decoder
+      // with the independently constructed AoS rows; a mismatch is fatal rather
+      // than being reported as a successful representation change.
+      lines.push(`fn eig_layout_witness_${sname}(g: &EigGrid_${sname}, aos: &EigGridAos_${sname}, indices: &[usize]) {`);
+      lines.push('    for (position, &i) in indices.iter().enumerate() {');
+      lines.push(`        let a = ${decoder}(g, i);`);
+      lines.push('        debug_assert_eq!(aos.indices[position], i);');
+      lines.push('        let b = &aos.rows[position];');
+      const comparisons = dims.map((dim) => {
+        const name = escIdent(dim.name);
+        return dim.type.base === 'real' ? `a.${name}.to_bits() != b.${name}.to_bits()` : `a.${name} != b.${name}`;
+      });
+      lines.push(`        if ${comparisons.join(' || ') || 'false'} { panic!("layout witness mismatch at configuration {}", i); }`);
+      lines.push('    }');
+      lines.push('}');
+    }
     lines.push('');
   }
 
@@ -750,18 +916,50 @@ export function compileRust(ast, options = {}) {
     // `total` is an Option because a certified search has no grid to count;
     // `certified` carries the branch-and-bound report when there is one.
     lines.push(`fn eig_search_${idx}() -> (Option<usize>, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>, Option<EigCert>) {`);
+    const hasLayout = space.dimensions.some((d) => d.type && d.type.layout);
     lines.push(`    let grid = eig_grid_${escIdent(space.name)}();`);
     lines.push(`    let total = eig_grid_len_${escIdent(space.name)}(&grid);`);
     const strat = { name: decl.strategy, k: decl.sampleBudget };
+    const idxBinding = measurePerConfig ? 'let mut idx' : 'let idx';
     if (strat.name === 'subsample') {
-      lines.push(`    let idx: Vec<usize> = eig_subsample_indices(total, ${strat.k});`);
+      lines.push(`    ${idxBinding}: Vec<usize> = eig_subsample_indices(total, ${strat.k});`);
     } else {
-      lines.push(`    let idx: Vec<usize> = (0..total).collect();`);
+      lines.push(`    ${idxBinding}: Vec<usize> = (0..total).collect();`);
     }
+    if (measurePerConfig) {
+      // Keep the original sampled position alongside each rotated index. The
+      // probe may rotate evaluation order to balance warm-up effects, but the
+      // evidence vector is restored to this order before reduction below.
+      // Rotating by `total` is wrong for subsample: idx has only k entries.
+      // A budget or an observable search expression also makes evaluation
+      // order observable, so leave it intact.
+      lines.push('    let mut order: Vec<usize> = (0..idx.len()).collect();');
+      if (!budget && !searchIsObservable(decl)) {
+        lines.push('    let __es_rotation = std::env::var("EIG_CALIBRATION_ROUND").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);');
+        lines.push('    let __es_rotation = if idx.is_empty() { 0 } else { __es_rotation % idx.len() };');
+        lines.push('    idx.rotate_left(__es_rotation);');
+        lines.push('    order.rotate_left(__es_rotation);');
+      }
+    }
+    if (hasLayout) lines.push(`    let aos_grid = eig_grid_aos_${escIdent(space.name)}(&grid, &idx);`);
     lines.push(`    let considered = idx.len();`);
+    if (hasLayout) lines.push(`    eig_layout_witness_${escIdent(space.name)}(&grid, &aos_grid, &idx);`);
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
-    lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
-    lines.push(`    for &cfgi in idx.iter() {`);
+    if (measurePerConfig) {
+      // Key by the original sampled position, not by the rotated evaluation
+      // position. into_values() below restores ordinary result order, including
+      // subsample's non-enumeration draw order and stable tie breaking.
+      lines.push(`    let mut scored: std::collections::BTreeMap<usize, (${structName}, [f64; ${objectives.length}])> = std::collections::BTreeMap::new();`);
+      // Calibration-only instrumentation: one buffered record per admissible
+      // configuration. The clock surrounds decoding, constraint checks and
+      // objective evaluation, but excludes this vector push and all output.
+      lines.push('    let mut timing_samples: Vec<(usize, u128)> = Vec::new();');
+    } else {
+      lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
+    }
+    lines.push(hasLayout || measurePerConfig
+      ? '    for (position, &cfgi) in idx.iter().enumerate() {'
+      : '    for &cfgi in idx.iter() {');
     if (budget) {
       // Before the configuration is read, exactly where the interpreter counts.
       lines.push('        let __es_used = eig_budget_take();');
@@ -769,8 +967,13 @@ export function compileRust(ast, options = {}) {
       lines.push('            return (Some(total), considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)), None);');
       lines.push('        }');
     }
-    lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(&grid, cfgi);`);
+    if (measurePerConfig && memoDecls.length > 0) lines.push('        eig_reset_memo_caches();');
+    if (measurePerConfig) lines.push('        let __es_sample_start = std::time::Instant::now();');
+    const gridArgs = hasLayout ? '&grid, &aos_grid, cfgi, position' : '&grid, cfgi';
+    lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(${gridArgs});`);
     for (const cname of decl.constraints) {
+      // Rejected configurations do not produce a candidate sample. Keep the
+      // same short-circuit and continue path as the ordinary generator.
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
     }
     lines.push(`        let values = [${objectives.map((o, j) => `eig_objective_${idx}_${j}(cfg0${profArg})`).join(', ')}];`);
@@ -785,8 +988,22 @@ export function compileRust(ast, options = {}) {
       lines.push(`            }`);
       lines.push(`        }`);
     }
-    lines.push(`        scored.push((cfg0.clone(), values));`);
+    if (measurePerConfig) lines.push('        timing_samples.push((cfgi, __es_sample_start.elapsed().as_nanos()));');
+    if (measurePerConfig) {
+      lines.push('        scored.insert(order[position], (cfg0.clone(), values));');
+    } else {
+      lines.push(`        scored.push((cfg0.clone(), values));`);
+    }
     lines.push(`    }`);
+    if (measurePerConfig) {
+      // Print after the search has finished so formatting and stdout latency
+      // never contribute to any candidate's sample. Rejected configurations
+      // have no sample; the driver joins these indices to the admissible set.
+      lines.push('    for (cfgi, elapsed_ns) in timing_samples {');
+      lines.push(`        println!("EIG_TIMING {} {} {}", ${idx}, cfgi, elapsed_ns);`);
+      lines.push('    }');
+      lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = scored.into_values().collect();`);
+    }
     lines.push(`    let admissible = scored.len();`);
     if (decl.mode === 'one') {
       if (objectives.length > 0) {

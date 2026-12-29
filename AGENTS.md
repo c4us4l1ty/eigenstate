@@ -11,7 +11,8 @@ Start with the skill: [`skills/eigenstate/SKILL.md`](skills/eigenstate/SKILL.md)
 ## Environment
 
 ```sh
-npm ci                 # installs the @rustbin Rust toolchain used by the backend
+npm ci                 # installs @rustbin Cargo, rustc, and rust-std
+npm run cargo -- --version            # Cargo wrapper (system or @rustbin)
 node bin/eigenstate.mjs doctor        # what this checkout can actually do
 ```
 
@@ -31,6 +32,7 @@ native compile works without a Rust toolchain.
 | fast verification while iterating | `npm run test:fast` |
 | full verification | `npm test` |
 | cross-engine parity | `node bench/crucible_orbital.mjs` |
+| orbital per-candidate calibration | `npm run calibrate:orbital -- --runs 9` |
 | seeded differential fuzz | `npm run fuzz` |
 
 ## Rules that are not negotiable
@@ -82,7 +84,7 @@ alias with checked constants, a configuration bound both engines count, an
 invariant both engines evaluate per configuration, and requires/ensures checked
 at every call and return); proof discharge (a law's invariant and a contract's
 clauses are checked, never proved — the IR records each as an open obligation);
-calibrated energy/time cost models; candidate promotion.
+canonical calibrated energy/time cost models (the benchmark-local orbital timing calibration is documented separately); candidate promotion.
 `compile --support` is the authoritative answer per program.
 
 ## Definition of done

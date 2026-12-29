@@ -28,7 +28,7 @@
 // be written against ESIR alone" is checked rather than asserted.
 
 import { assertChecked } from '../check.mjs';
-import { buildEsir, backendRefusals } from '../esir.mjs';
+import { buildEsir } from '../esir.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 
@@ -95,8 +95,9 @@ export function compileC(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
   assertChecked(ast);
   const ir = options.ir || buildEsir(ast, { checked: true });
-  const unsupported = (options.ir && options.ir.support.c && options.ir.support.c.refused)
-    || backendRefusals(ast, 'c');
+  // Same decision as `compile --support`: the records in `BACKEND_SUPPORT`,
+  // applied by buildEsir with the status index (probation rule included).
+  const unsupported = ir.support.c.refused;
   if (unsupported.length > 0) {
     throw new Error(
       'codegen: the C backend does not yet lower: ' + unsupported.join(', ')

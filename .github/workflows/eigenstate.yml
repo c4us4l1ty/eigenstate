@@ -3,9 +3,7 @@ name: Eigenstate
 on:
   push:
     paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
+      - "legacy/orbit-lab/**"
       - "src/**"
       - "bin/**"
       - "bench/**"
@@ -16,12 +14,11 @@ on:
       - "web/**"
       - "docs/SYNTAX-v0.1.md"
       - "docs/SYNTAX-v0.2.md"
+      - "docs/SUPPORT-MATRIX.md"
       - ".github/workflows/eigenstate.yml"
   pull_request:
     paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
+      - "legacy/orbit-lab/**"
       - "src/**"
       - "bin/**"
       - "bench/**"
@@ -32,19 +29,29 @@ on:
       - "web/**"
       - "docs/SYNTAX-v0.1.md"
       - "docs/SYNTAX-v0.2.md"
+      - "docs/SUPPORT-MATRIX.md"
       - ".github/workflows/eigenstate.yml"
   workflow_dispatch:
 
 jobs:
+  # The v0.1 orbit-lab crate is frozen under legacy/orbit-lab/ (the .es
+  # reservation, ARCHITECTURE-v1 Appendix A) and is still CI-tested: every
+  # step below runs inside that directory, so its relative paths
+  # (examples/, tests/conformance/, the report files) are unchanged.
   rust-1-83:
-    name: Rust 1.83 minimum
+    name: Rust 1.83 minimum (legacy orbit-lab)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: legacy/orbit-lab
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.83.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: legacy/orbit-lab
       - name: Format
         run: cargo fmt -- --check
       - name: Clippy

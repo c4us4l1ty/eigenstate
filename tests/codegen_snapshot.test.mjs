@@ -15,12 +15,13 @@
 // strings that legitimately move with a release. What is *not* scrubbed:
 // anything the program means.
 //
-// Note on coverage: the v0.1 line-oriented pilot corpora (`kepler_period.es`,
-// the `tests/fixtures/*.es` v0.1 cases) do not parse under the v0.2 grammar and
-// have no lowering to snapshot. Skipping them silently is exactly the failure
-// mode that once made a "refused" differential fixture assert nothing, so the
-// set of programs that do *not* lower is pinned below: a program that quietly
-// stops checking is a test failure, not a quiet skip.
+// Note on coverage: the v0.1 line-oriented pilot corpora moved to
+// legacy/orbit-lab/ with the crate that parses them (the `.es` reservation,
+// ARCHITECTURE-v1 §7 Replace row 1), so everything under examples/ and
+// tests/fixtures/ now speaks the v0.2 grammar. A program that quietly
+// stops checking is a test failure, not a quiet skip: the set of programs
+// that do *not* lower is still pinned below, and the grammar reservation
+// itself is enforced in tests/support_matrix.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
@@ -54,16 +55,12 @@ const DELIBERATELY_NOT_LOWERED = {
   'capability_scope.es': 'a scope: the interpreter runs it, the backends refuse it by name',
 };
 
-// Not v0.2 programs at all: the pilot's line-oriented corpus, kept as the M0
-// regression baseline. They are listed rather than inferred so that adding one
-// is a deliberate act.
-const NOT_V0_2_PROGRAMS = new Set([
-  'kepler_period.es',
-  'low_eccentricity_return.es',
-  'dopri_nonconvergent.es',
-  'no_admissible.es',
-  'partial_candidate_rejection.es',
-]);
+// Not v0.2 programs at all. This set is empty under the `.es` reservation:
+// the v0.1 line-oriented corpus moved to legacy/orbit-lab/ with its crate, and
+// tests/support_matrix.test.mjs asserts every canonical file parses. Keep the
+// explicit denylist so any future non-v0.2 corpus is a deliberate, visible
+// exception; v0.2 checker refusals belong in DELIBERATELY_NOT_LOWERED above.
+const NOT_V0_2_PROGRAMS = new Set([]);
 
 /** Remove the parts of the emitted source that are not the program's meaning. */
 function scrub(src) {

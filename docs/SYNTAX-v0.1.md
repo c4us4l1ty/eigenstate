@@ -2,7 +2,12 @@
 
 **Status:** normative for the current orbit-lab parser only · **Not a promise of final language design**
 
-This is the first stable contract for the deliberately small `examples/kepler_period.es` subset. Its purpose is to make the prototype exact and testable, not to freeze all future Eigenstate syntax. It specifies what the current parser accepts and what the evaluator means by it.
+This is the first stable contract for the deliberately small
+`legacy/orbit-lab/examples/kepler_period.es` subset. Its purpose is to make the
+frozen prototype exact and testable, not to freeze all future Eigenstate
+syntax. It specifies what the historical parser accepts and what the evaluator
+means by it. The canonical v0.2 corpus remains under the repository-root
+`examples/` and `tests/fixtures/` directories.
 
 ## Source form
 

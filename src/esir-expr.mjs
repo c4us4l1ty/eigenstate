@@ -49,7 +49,9 @@ export function typeToEsir(t) {
   if (!t) return { base: 'void', dimension: '1' };
   if (t.base === 'any') return { base: 'unknown', dimension: 'unknown' };
   if (t.base === 'record') return { base: 'record', name: t.record || t.name };
-  if (t.base === 'enum' || t.base === 'enumlit') return { base: 'enum', name: t.enumType };
+  if (t.base === 'enum' || t.base === 'enumlit') {
+    return { base: 'enum', name: t.enumType, ...(t.layout ? { layout: true } : {}) };
+  }
   if (t.base === 'int' || t.base === 'real') {
     return { base: t.base, dimension: t.dim ? renderDim(t.dim) : '1' };
   }
@@ -233,6 +235,18 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
           k: node.kind.toLowerCase(),
           name: node.name,
           ...(node.expr ? { e: expr(node.expr) } : {}),
+        };
+      case 'race': case 'par':
+      case 'Race': case 'Par':
+        // Concurrency branches are expressions (`parseConcurrency` pushes
+        // `parseExpr` results); the parser produces the lowercase spellings
+        // and the checker tolerates the capitalized ones, so both normalize
+        // to one IR shape. These lower into the IR — it describes the whole
+        // language, not one backend's subset — and every backend refuses them
+        // by name (`BACKEND_SUPPORT`): no engine runs a branch today.
+        return {
+          k: node.kind.toLowerCase(),
+          branches: (node.branches || []).map((b) => expr(b)),
         };
       default:
         throw new Error(`IR: cannot lower statement kind '${node.kind}'`);

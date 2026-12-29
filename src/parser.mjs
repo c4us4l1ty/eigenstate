@@ -163,7 +163,7 @@ class Parser {
     // ignored: requiring numeric bounds made every bool dimension unusable
     // (without `in [...]` it did not parse; with it, the checker demanded
     // numeric constants).
-    if (!(typ && typ.enum)) {
+    if (!(typ && (typ.enum || typ.layout))) {
       const base = typeof typ === 'string' ? typ : (typ && typ.base);
       if (base === 'bool') {
         if (this.at(TT.KEYWORD, 'in')) { this.eat(); bounds = this.parseBounds(); }
@@ -202,6 +202,21 @@ class Parser {
       }
       this.expectPunct('}');
       return { enum: variants };
+    }
+    // The first realization-layout dimension is deliberately a small, closed
+    // grammar: `layout: layout { aos, soa }`. It is an enum at the value level,
+    // but the IR retains the layout marker so a backend must choose an actual
+    // representation instead of treating it as an arbitrary enum.
+    if (t.type === TT.IDENT && t.value === 'layout') {
+      this.eat();
+      this.expectPunct('{');
+      const variants = [];
+      while (!this.at(TT.PUNCT, '}')) {
+        variants.push(this.expect(TT.IDENT).value);
+        this.optPunct(',');
+      }
+      this.expectPunct('}');
+      return { layout: variants };
     }
     throw new ParseError(`Parser: expected dim type at ${t.pos}`);
   }

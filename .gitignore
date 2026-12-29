@@ -1,6 +1,10 @@
-/target/
+/legacy/orbit-lab/target/
+/legacy/orbit-lab/eigenstate-report.json
+/legacy/orbit-lab/rust-only-baseline-report.json
+
 /eigenstate-report.json
 /rust-only-baseline-report.json
+/bench/orbital-calibration.json
 /node_modules/
 /.build/
 /eigenstate-bin

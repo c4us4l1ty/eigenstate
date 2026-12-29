@@ -1,5 +1,13 @@
 # Eigenstate Completion Roadmap
 
+> **Reconciliation (2026-12-29, per `docs/ARCHITECTURE-v1.md` Appendix A):**
+> this is the v0 orbit-lab staged plan, retained as history. Planning authority
+> for the repository moved to `docs/ARCHITECTURE-v1.md` — its §15 maps the
+> M0–M7 gates to what exists today, and its §3 separates the evidence regimes.
+> The M0/M1 "DONE" markers below are **v0 orbit-lab gates**, not the v1 gates;
+> read this document for the v0 gate definitions and evidence, and do not
+> extend it.
+
 **Status:** staged plan · **Current implementation:** orbit-lab v0 proof-of-concept · **No calendar estimates**
 
 This roadmap defines what “complete” means for Eigenstate without confusing a useful programming language with the separate 2501 `.es` implementation track. It is a sequence of evidence gates: a later stage starts only when the earlier one has demonstrated enough value to justify its cost.
@@ -201,9 +209,11 @@ re-running propagations across constraint/objective/evidence checks);
 multi-objective Pareto with separate objectives and target profiles;
 MLIR/LLVM lowering investigation (Eigenstate keeps its own semantic IR
 first — the checked, annotated AST is that seed); GPU/WASM targets.
-The v0.1 orbit-lab track is unchanged by this work; its Rust 1.83 CI
-gate remains the authority for that dialect. This sandbox has no Cargo
-toolchain, so `cargo test` was not re-run here.
+The v0.1 orbit-lab crate itself is unchanged by this work; its Rust 1.83 CI
+gate remains the authority for that dialect. The npm `@rustbin` Cargo 1.88.0
+toolchain was also used here for `cargo test --locked` (22 tests passed).
+`bin/cargo.mjs` exposes that resolver for legacy commands, and the browser
+evaluator uses the same resolver in `src/codegen/native.mjs`.
 
 ### 2026-12-29 (later) — Incremental gate: `@derive Memo` pure-function memoization
 

@@ -37,8 +37,8 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Space':
         rt.spaces.set(decl.name, decl);
         for (const dim of decl.dims) {
-          if (dim.type && dim.type.enum) {
-            for (const v of dim.type.enum) rt.enumLiterals.add(v);
+          if (dim.type && (dim.type.enum || dim.type.layout)) {
+            for (const v of (dim.type.enum || dim.type.layout)) rt.enumLiterals.add(v);
           }
         }
         break;

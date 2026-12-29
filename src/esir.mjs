@@ -9,9 +9,10 @@
 // Two rules from the spec are enforced here, not documented and forgotten:
 //
 //   S1. Every declaration carries a status from the lattice below, and the
-//       status is printed by `eigenstate check`, so a reader can see that
-//       `contract`/`store`/`capability` are `registered` rather than checked —
-//       and that `quantity`, `budget` and `law` are not.
+//       status is printed by `eigenstate check`, so a reader can see which
+//       kinds are enforced and which remain `registered`. The printed status
+//       is the contract — do not restate a per-kind enumeration here; it moves
+//       as kinds flip.
 //   S2. Construction is total on declarations and statements: an unmapped
 //       kind throws. A construct cannot be silently dropped on the way into
 //       the IR (the failure mode that let `admit` reach the Rust backend as
@@ -70,8 +71,10 @@ const EFFECT_STATEMENTS = Object.freeze({
   Fit: 'fit',
   Replay: 'replay',
   Provide: 'provide',
-  Race: 'race',
-  Par: 'par',
+  // The parser produces the lowercase spellings; the capitalized keys never
+  // matched anything, so race/par silently recorded no effect (and the purity
+  // walk missed them) until the support-matrix work caught it.
+  race: 'race', par: 'par', Race: 'race', Par: 'par',
   Scope: 'scope',
 });
 
@@ -104,7 +107,16 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'Fit': (s.inputs || []).forEach(visitExpr); break;
       case 'Replay': break;
       case 'Provide': break;
-      case 'Race': case 'Par': (s.body || s.exprs || s.branches || []).forEach((b) => (Array.isArray(b) ? b.forEach(visitStmt) : (b && b.body ? b.body.forEach(visitStmt) : visitExpr(b)))); break;
+      case 'race': case 'par':
+      case 'Race': case 'Par':
+        // Concurrency branches are expressions (`parseConcurrency` pushes
+        // `parseExpr` results). The lowercase spellings are what the parser
+        // produces; the capitalized ones are checker tolerance. With only the
+        // capitalized cases, every race/par program crashed construction here
+        // (`ESIR: no mapping for statement kind 'race'`) instead of reaching
+        // the backends' refusal-by-name — the crash `--support` and `compile`
+        // both hit before this mapping existed.
+        (s.branches || s.exprs || s.body || []).forEach((b) => (Array.isArray(b) ? b.forEach(visitStmt) : (b && b.body ? b.body.forEach(visitStmt) : visitExpr(b)))); break;
       case 'Scope': (s.body || []).forEach(visitStmt); break;
       case 'Space': case 'Constraint': case 'Contract': case 'Service':
         // declarations may appear inside a scope; their bodies are summarised
@@ -178,6 +190,37 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
 }
 
 // ---------------------------------------------------------------------------
+// The canonical kind list of the front end: everything the parser produces,
+// plus the `Cast`/`Convert` nodes the checker inserts. This is the closure the
+// support matrix is generated over, and the completeness test
+// (`tests/support_matrix.test.mjs`) asserts every kind here has a per-backend
+// decision — so a construct the grammar gains cannot reach a backend
+// unclassified. The IR's construction is total over the same list (rule S2:
+// an unmapped kind throws), which is what keeps this table honest.
+export const GRAMMAR_KINDS = Object.freeze({
+  declarations: Object.freeze([
+    'Fn', 'Task', 'Record', 'Space', 'Constraint', 'Law', 'Budget', 'Contract',
+    'Quantity', 'Capability', 'Cost', 'Profile', 'Service', 'Scope', 'Store',
+    'Eigenstate',
+  ]),
+  statements: Object.freeze([
+    'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return', 'If',
+    'While', 'For', 'Admit', 'Refuse', 'Observe', 'Fit', 'Provide', 'Replay',
+    // Concurrency: the parser produces the lowercase spellings
+    // (`parseConcurrency` returns the keyword it ate); the checker tolerates
+    // the capitalized ones as well, so both are mapped — a hand-built AST
+    // cannot dodge the table by casing.
+    'race', 'par', 'Race', 'Par',
+    // Declarations may also appear as statements inside a `scope` block.
+    'Scope', 'Space', 'Constraint', 'Contract', 'Service', 'Eigenstate',
+  ]),
+  expressions: Object.freeze([
+    'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field', 'Index',
+    'ArrayLit', 'RecordLit', 'Range', 'Replay', 'Call', 'Cast', 'Convert',
+  ]),
+  structural: Object.freeze(['Program', 'Dim', 'pair', 'target']),
+});
+
 // Backend contract, as data (ESIR-v0.1 §10.3)
 // ---------------------------------------------------------------------------
 //
@@ -185,54 +228,128 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
 // That list is the model: a backend's supported subset is data, printed by
 // `eigenstate compile`, not a prose promise."
 //
-// The table below is that data. `backendRefusals` walks a checked program and
-// reports every construct the named backend cannot lower, in first-use order.
-// The Rust codegen refuses on this list rather than by its own walk, so the
-// message and the documented subset cannot drift apart.
+// The records below are that data, and they are the *only* refusal source:
+// `backendRefusals` decides every node kind against its backend's record, so
+// the message and the documented subset cannot drift apart. Each record
+// carries both directions:
+//
+//   lowersKinds     — node kinds this backend emits when reached
+//   inertKinds      — declarations accepted with no codegen effect (declared
+//                     intent whose `registered` status `eigenstate check`
+//                     prints: `capability`, `cost`; `quantity` is checked as
+//                     a declaration and is a literal by emission time)
+//   unreachedKinds  — kinds that can only occur inside a construct this
+//                     backend refuses, so the enclosing refusal names them
+//   expressionKinds — expression kinds explicitly delegated to this backend's
+//                     printer/lowering path (not inherited from GRAMMAR_KINDS)
+//   structuralKinds — structural forms explicitly accepted by the walk
+//   refusedKinds    — kind -> the exact refusal sentence, wherever the kind
+//                     appears (keys are verified against GRAMMAR_KINDS by the
+//                     support-matrix test, so a dead key cannot survive — the
+//                     `Derive` row and the capitalized `Race`/`Par` rows were
+//                     both dead once, and the test is what found them)
+//   refusedBuiltins / refusedStrategies / refusedStatements — as named
+//
+// Expression and structural kinds have no blanket exemption. Each backend
+// must list the forms it explicitly delegates to its printer/lowering path or
+// accept as structural. A kind in none of those sets is refused with a default
+// sentence (fail-closed) and fails the support-matrix test until classified.
+// `docs/SUPPORT-MATRIX.md` is generated from GRAMMAR_KINDS and these records;
+// CI asserts the committed file is current (M0 slice c).
 export const BACKEND_SUPPORT = Object.freeze({
   c: Object.freeze({
-  certifyOverIntervals: false,
-  refusedKinds: Object.freeze({
-    Fn: "fn declarations (the C backend has no statement emitter)",
-    Task: 'task declarations (the C backend has no statement emitter)',
-    Record: 'record declarations (value types are not lowered by the C backend)',
-    Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
-    Provide: 'provide', Scope: 'scope',
-    Race: 'race', Par: 'par', Service: 'service',
-    Store: 'store', Replay: 'replay',
-    Budget: "budget declarations (the C backend carries no counter)",
-    Contract: "contract declarations (the C backend checks no clauses)",
-    Derive: '@derive (the C backend emits no memoisation)',
-  }),
-  refusedBuiltins: Object.freeze({
-    len: "builtin 'len'", push: "builtin 'push'", print: "builtin 'print'",
-    round: "builtin 'round' (the C backend lowers floor and ceil only)",
-  }),
-  refusedStrategies: Object.freeze({
-    certify: "search strategy 'certify' (branch and bound, not yet in the C backend)",
-    subsample: "search strategy 'subsample' (the C backend enumerates the grid)",
-  }),
+    label: 'C',
+    certifyOverIntervals: false,
+    layoutGrid: false,
+    lowersKinds: Object.freeze(['Space', 'Constraint', 'Law', 'Eigenstate', 'Profile']),
+    inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
+    // The C backend has no statement emitter: fn/task bodies are refused
+    // wholesale, so statement kinds are unreached rather than independently
+    // refused — the `fn declarations` refusal is the answer for them.
+    unreachedKinds: Object.freeze([
+      'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
+      'If', 'While', 'For',
+    ]),
+    // These lists are deliberately explicit. Do not derive them from
+    // GRAMMAR_KINDS: a newly added expression or structural kind must require
+    // a backend decision instead of inheriting a blanket pass.
+    expressionKinds: Object.freeze([
+      'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field',
+      'Index', 'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert',
+      // Replay has its own backend disposition below.
+    ]),
+    structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
+    refusedKinds: Object.freeze({
+      Fn: "fn declarations (the C backend has no statement emitter)",
+      Task: 'task declarations (the C backend has no statement emitter)',
+      Record: 'record declarations (value types are not lowered by the C backend)',
+      Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
+      Provide: 'provide', Scope: 'scope',
+      race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
+      Store: 'store', Replay: 'replay',
+      Budget: "budget declarations (the C backend carries no counter)",
+      Contract: "contract declarations (the C backend checks no clauses)",
+      // `Derive` had a row here once; it was dead — `@derive` is a property
+      // of a declaration (`decl.derives`), never a node kind, and the only
+      // derive with semantics (`Memo`) applies to fn/task, which this backend
+      // refuses anyway. The support-matrix test forbids dead keys.
+    }),
+    // Prose summary the IR and `compile --support` print (kept verbatim from
+    // the pre-matrix list; `array` names a type-level capability, not a kind).
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile']),
+    refusedBuiltins: Object.freeze({
+      len: "builtin 'len'", push: "builtin 'push'", print: "builtin 'print'",
+      round: "builtin 'round' (the C backend lowers floor and ceil only)",
+    }),
+    refusedStrategies: Object.freeze({
+      certify: "search strategy 'certify' (branch and bound, not yet in the C backend)",
+      subsample: "search strategy 'subsample' (the C backend enumerates the grid)",
+    }),
     refusedStatements: Object.freeze({
       Eigenstate: "'eigenstate' inside a function body (no engine runs a search statement)",
     }),
   }),
   native: Object.freeze({
-    // AST node kind -> the name used in the refusal message
+    label: 'native (Rust)',
+    certifyOverIntervals: true,
+    layoutGrid: true,
+    lowersKinds: Object.freeze([
+      'Fn', 'Task', 'Record', 'Space', 'Constraint', 'Law', 'Budget',
+      'Contract', 'Store', 'Eigenstate', 'Profile', 'Replay',
+      // Statement kinds the emitted Rust executes inside fn/task bodies.
+      'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
+      'If', 'While', 'For',
+    ]),
+    inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
+    unreachedKinds: Object.freeze([]),
+    // Keep this list explicit as well: adding a grammar expression must not
+    // silently grant the native printer a pass without a backend decision.
+    expressionKinds: Object.freeze([
+      'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field',
+      'Index', 'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert',
+      // Replay is lowered through lowersKinds above.
+    ]),
+    structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
-      Race: 'race', Par: 'par', Service: 'service',
+      race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
       // `store` and `replay` left this table with the persistence slice
       // (docs/ESIR-v0.2.md §1.23): the emitted binary keeps the same chained
       // log, in the same file, with the same sentences.
       // Indexing is lowered now (fixed arrays). What is still refused is
       // value-typed elements, and the checker refuses those with a reason.
+      // The concurrency keys were spelled `Race`/`Par` until the support
+      // matrix caught them: the parser produces lowercase kinds, so both rows
+      // were dead and a race/par program crashed IR construction instead of
+      // being refused by name.
     }),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store']),
+    inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
     // Certified search is a whole algorithm (interval branch and bound), not a
     // knob on the sampler, so the backend opts in explicitly and then refuses
     // the subset it cannot enclose.
-    certifyOverIntervals: true,
     // Search strategies the generated Rust does not implement at all.
     // `certify` is no longer refused as a strategy: the native backend emits
     // interval branch and bound. What it still refuses is the *subset* it cannot
@@ -248,6 +365,27 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
   }),
 });
+
+/**
+ * The single per-backend kind decision used by both the refusal walk and the
+ * generated support matrix. In particular, membership in GRAMMAR_KINDS is not
+ * a disposition: a new expression or structural kind stays unclassified until
+ * this backend explicitly lists it (or gives it another disposition).
+ */
+export function classifyBackendKind(spec, kind) {
+  if (Object.hasOwn(spec.refusedKinds || {}, kind)) {
+    return { disposition: 'refused', refusal: spec.refusedKinds[kind] };
+  }
+  if ((spec.lowersKinds || []).includes(kind)) return { disposition: 'lowers', refusal: null };
+  if ((spec.inertKinds || []).includes(kind)) return { disposition: 'inert', refusal: null };
+  if ((spec.unreachedKinds || []).includes(kind)) return { disposition: 'unreached', refusal: null };
+  if ((spec.expressionKinds || []).includes(kind)) return { disposition: 'expression', refusal: null };
+  if ((spec.structuralKinds || []).includes(kind)) return { disposition: 'structural', refusal: null };
+  return {
+    disposition: 'unclassified',
+    refusal: `'${kind}' has no ${spec.label} backend decision (fail-closed refusal; classify it in BACKEND_SUPPORT, src/esir.mjs)`,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // What the native backend can enclose
@@ -280,8 +418,9 @@ function certifyNativeBlockers(ast, node) {
     // The AST records an enum dimension as `{ enum: [...] }` and the scalar
     // kinds as strings; both spellings have to be caught here or the backend
     // would emit a `f64` coordinate for a variant set.
-    const discrete = (typeof dim.type === 'object' && dim.type !== null && dim.type.enum) ? 'enum'
-      : (dim.type === 'enum' || dim.type === 'bool') ? dim.type : null;
+    const discrete = (typeof dim.type === 'object' && dim.type !== null && dim.type.layout) ? 'layout'
+      : (typeof dim.type === 'object' && dim.type !== null && dim.type.enum) ? 'enum'
+        : (dim.type === 'enum' || dim.type === 'bool') ? dim.type : null;
     if (discrete) {
       push(`dimension '${dim.name}' of space '${space.name}' is ${discrete} (the emitted enclosure carries real and integer coordinates only)`);
     }
@@ -357,31 +496,74 @@ function certifyNativeBlockers(ast, node) {
 // with its own name, in the same list, so `compile --support` answers for it
 // exactly as it does for Rust.
 
-export function backendRefusals(ast, backend = 'native') {
+export function backendRefusals(ast, backend = 'native', options = {}) {
   const spec = BACKEND_SUPPORT[backend];
   if (!spec) throw new Error(`ESIR: unknown backend '${backend}'`);
+  return backendRefusalsForSpec(ast, spec, options);
+}
+
+// The pure form lets conformance tests evaluate a candidate backend record
+// without mutating the frozen production registry.
+export function backendRefusalsForSpec(ast, spec, options = {}) {
   const found = [];
+  // The decision, for every node kind the walk can meet (this function is the
+  // only refusal source — docs/SUPPORT-MATRIX.md is generated from these
+  // records and CI asserts the committed file is current). The shared
+  // classifier is deliberately the only place that interprets the records:
+  //   1. `refusedKinds` names it        -> the recorded sentence
+  //   2. an explicit positive set covers it -> pass
+  //   3. anything else                  -> fail-closed default sentence: a
+  //      kind the grammar gained without a backend decision cannot travel as
+  //      a comment into generated code — the failure mode that put `admit`
+  //      into a Rust string once. Expression/structural membership in
+  //      GRAMMAR_KINDS is not itself a pass.
+  const decide = (kind) => classifyBackendKind(spec, kind).refusal;
+  // Checker-attached metadata (`_type`, `_proof`, `_value`, …) is not program
+  // structure: a law's `_proof` record carries `kind: 'invariant'` and a
+  // contract's carries `kind: 'postcondition'`, but those names are evidence
+  // statuses, not constructs any backend could lower. The walk skips them so
+  // the fail-closed default cannot fire on evidence.
+  const childrenOf = (node) => Object.entries(node).filter(([key]) => !key.startsWith('_'))
+    .map(([, v]) => v);
   // `for x in expr` ranges are lowered; a range value anywhere else is not.
   const rangeNodes = new Set();
   (function markRanges(node) {
     if (!node || typeof node !== 'object') return;
     if (node.kind === 'For' && node.iter) rangeNodes.add(node.iter);
-    for (const v of Object.values(node)) {
+    for (const v of childrenOf(node)) {
       if (Array.isArray(v)) v.forEach(markRanges);
       else if (v && typeof v === 'object') markRanges(v);
     }
   })(ast);
+  // Support can also be asked from the lowered module, where the original AST
+  // may have been deliberately emptied. Layout is a dimension property, so it
+  // must be decided from that module as well as from the syntax walk.
+  for (const space of options.spaces || []) {
+    for (const dim of space.dimensions || []) {
+      if ((dim.kind === 'layout' || dim.layout || dim.type?.layout) && !spec.layoutGrid) {
+        found.push(`layout dimension '${dim.name}' of space '${space.name}' (the ${spec.label} backend has no AoS/SoA grid lowering)`);
+      }
+    }
+  }
   (function walk(node) {
     if (!node || typeof node !== 'object') return;
     if (typeof node.kind === 'string') {
-      if (Object.hasOwn(spec.refusedKinds, node.kind)) found.push(spec.refusedKinds[node.kind]);
+      const verdict = decide(node.kind);
+      if (verdict) found.push(verdict);
+      if (node.kind === 'Space' && !spec.layoutGrid) {
+        for (const dim of node.dims || []) {
+          if (dim.type && dim.type.layout) {
+            found.push(`layout dimension '${dim.name}' of space '${node.name}' (the ${spec.label} backend has no AoS/SoA grid lowering)`);
+          }
+        }
+      }
       if (node.kind === 'Range' && !rangeNodes.has(node)) found.push('range value');
       if (node.kind === 'Call' && node.callee?.kind === 'Ident'
           && Object.hasOwn(spec.refusedBuiltins, node.callee.name)) {
         found.push(spec.refusedBuiltins[node.callee.name]);
       }
     }
-    for (const v of Object.values(node)) {
+    for (const v of childrenOf(node)) {
       if (Array.isArray(v)) v.forEach(walk);
       else if (v && typeof v === 'object') walk(v);
     }
@@ -399,7 +581,7 @@ export function backendRefusals(ast, backend = 'native') {
         found.push(...certifyNativeBlockers(ast, node));
       }
     }
-    for (const v of Object.values(node)) {
+    for (const v of childrenOf(node)) {
       if (Array.isArray(v)) v.forEach(walkSearches);
       else if (v && typeof v === 'object') walkSearches(v);
     }
@@ -419,6 +601,29 @@ export function backendRefusals(ast, backend = 'native') {
       }
     }
   })(ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task').flatMap((d) => d.body || []));
+  // The probation rule, machine-checked (ARCHITECTURE-v1 §7: a declaration
+  // kind is `registered` for at most one minor version, "after which it is
+  // enforced with tests or refused at check time"): a backend does not emit a
+  // declaration whose S1 status is `registered`, because a declaration nothing
+  // enforces has no semantics to lower. Inert kinds are exempt — registering
+  // intent is their declared role, and the support matrix says so. The status
+  // index is `ir.status` (buildEsir computes it before the support block);
+  // direct table probes without one skip the rule.
+  if (options.status) {
+    const statusKeyOf = {
+      Fn: 'transform', Task: 'transform', Record: 'record', Space: 'space',
+      Profile: 'profile', Constraint: 'constraint', Law: 'law',
+      Budget: 'budget', Contract: 'contract', Store: 'store',
+    };
+    for (const d of ast.decls || []) {
+      if (!(spec.lowersKinds || []).includes(d.kind)) continue;
+      const prefix = statusKeyOf[d.kind];
+      if (!prefix || !d.name) continue;
+      if (options.status[`${prefix}:${d.name}`] === STATUS.REGISTERED) {
+        found.push(`${d.kind.toLowerCase()} '${d.name}' is registered, not enforced — the ${spec.label} backend lowers only enforced declarations`);
+      }
+    }
+  }
   // First use order, deduplicated: the message reads like the program does.
   return [...new Set(found)];
 }
@@ -717,7 +922,13 @@ export function buildEsir(ast, options = {}) {
     dimensions: (d.dims || []).map((dim) => {
       const t = dim._type || {};
       if (t.base === 'enum') {
-        return { name: dim.name, kind: 'enum', variants: [...(t.variants || [])], type: typeToEsir(t) };
+        return {
+          name: dim.name,
+          kind: t.layout ? 'layout' : 'enum',
+          variants: [...(t.variants || [])],
+          type: typeToEsir(t),
+          ...(t.layout ? { layout: true } : {}),
+        };
       }
       if (t.base === 'bool') return { name: dim.name, kind: 'bool', values: [false, true], type: typeToEsir(t) };
       return {
@@ -822,20 +1033,23 @@ export function buildEsir(ast, options = {}) {
       // module.contracts[].proof and module.laws[].proof.
       proofs: summarizeProofs([...contractNodes.map((c) => c.proof), ...lawNodes.map((l) => l.proof)]),
     },
-    // What each backend does with this program, decided from the table above
-    // rather than by the backend's own walk (ESIR-v0.1 §10.3).
+    // What each backend does with this program, decided from the records in
+    // `BACKEND_SUPPORT` rather than by the backend's own walk (ESIR-v0.1
+    // §10.3). The status index goes with the call so the probation rule can
+    // veto a `registered` declaration; `lowered`/`inert` are the records' own
+    // prose summaries, so the IR and the support matrix have one source.
     support: {
       c: {
-        refused: backendRefusals(ast, 'c'),
-        lowered: ['space', 'constraint', 'law', 'eigenstate', 'profile'],
+        refused: backendRefusals(ast, 'c', { status, spaces: spaceNodes }),
+        lowered: BACKEND_SUPPORT.c.loweredSummary,
       },
       native: {
-        refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store'],
+        refused: backendRefusals(ast, 'native', { status, spaces: spaceNodes }),
+        lowered: BACKEND_SUPPORT.native.loweredSummary,
         // `quantity` is inert for *codegen* (a fact is a literal by the time a
         // body is emitted) but statically checked as a declaration; the status
         // record says which.
-        inert: ['capability', 'quantity', 'cost'],
+        inert: BACKEND_SUPPORT.native.inertSummary,
       },
     },
     dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),

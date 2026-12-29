@@ -3,12 +3,13 @@
 **Status:** normative for the Node.js implementation in `src/*.mjs`, the
 checker in `src/check.mjs`, and the Rust native backend in
 `src/codegen/`. The line-oriented v0.1 orbit-lab dialect is specified
-separately in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md) and is still evaluated by
-the Rust binary in `src/main.rs`. Both dialects use the `.es` extension in
-this project-scoped checkout; the v0.2 CLI refuses v0.1 files with a
-diagnostic pointing at the orbit-lab binary, and vice versa the v0.1
+separately in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md) and is frozen with its Rust
+crate under `legacy/orbit-lab/`. The canonical `examples/` and
+`tests/fixtures/` directories contain only v0.2 programs; `.es` is reserved
+for this grammar in this project-scoped checkout. The v0.2 CLI refuses a v0.1
+file with a diagnostic pointing at the frozen orbit-lab crate, and the v0.1
 parser rejects v0.2 programs. See the roadmap for the planned
-`.eigenstate` suffix.
+`.eigenstate` suffix for files distributed outside a controlled workspace.
 
 This document records what v0.2 actually accepts, what the checker
 guarantees, what the native backend lowers, and where the engines differ.
@@ -281,6 +282,8 @@ defined to agree exactly:
   at all: bare it did not parse, and with bounds the checker demanded numeric
   constants;
 - `enum` → variants in declaration order;
+- `layout` → exactly the two variants `aos` and `soa`, in declaration order;
+  this is a realization dimension, not an ordinary numeric interval;
 - `real` in `[lo, hi]` → `resolution + 1` evenly spaced values
   `lo + (hi-lo)·i/resolution`, endpoints included, computed in f64 in the
   same operation order in both engines;
@@ -306,6 +309,32 @@ nothing is admissible the search returns nothing.
 
 Constraints are executable checks over each configuration. Passing them
 is *evidence for this run*, not a proof about the computation.
+
+### Realization layouts
+
+A space may declare a closed realization dimension:
+
+```
+space grid {
+    x: int in [0, 2]
+    layout: layout { aos, soa }
+}
+```
+
+The checker accepts exactly `{ aos, soa }` (in either order) and refuses any
+other variant or an empty layout. The interpreter enumerates the layout tag as
+part of the configuration, so `cfg.layout` is observable and both engines have
+the same search space. The native backend implements two representations rather
+than treating the tag as decoration: SoA uses per-dimension sample vectors and
+a backward decoder; AoS contains rows only for the configurations selected by
+the strategy and is built by an independent forward decoder. A runtime witness
+compares those rows with the SoA decoder at every evaluated index. Thus
+`subsample` does not allocate the full AoS grid.
+
+The C backend refuses a layout dimension by name instead of lowering it as an
+enum. A `certify` search also refuses it: AoS/SoA is a representation choice,
+not an interval-enclosure coordinate. See `examples/layout_grid.es` and
+`tests/layout.test.mjs` for the parity and witness evidence.
 
 ### 4.1 Memoized pure functions (`@derive Memo`)
 
@@ -940,6 +969,11 @@ Limits, stated plainly:
 
 ## 6. Native backend: supported subset
 
+> `docs/SUPPORT-MATRIX.md` is the generated per-backend disposition of every
+> construct the front end can produce, and CI asserts it equals what
+> `src/esir.mjs` records — this section is the prose tour, the matrix is the
+> machine-checked table.
+
 `eigenstate compile` lowers, via `src/codegen/rust.mjs` + `rustc`:
 
 - `fn`/`task` with `int`/`real`/`bool`/`string`/enum/record types,
@@ -960,7 +994,7 @@ Limits, stated plainly:
   hit/miss evidence, §4.1);
 - the full design-space core of §4: space structs, samplers, constraint
   predicates, objective, search reduction, and a JSON evidence record
-  per search (see §7).
+  per search (see §7), including the native AoS/SoA layout witness;
 
 - the store chain of §4.10: the same `fnv1a32` records, the same file, the same
   sentences, and the same seeding rule (`--store <dir>` is baked in at compile
@@ -983,8 +1017,34 @@ body is emitted, so there is nothing left for a backend to lower.
 
 Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
 `@rustbin` npm packages under `node_modules` (which is why `npm install`
-fetches a Rust compiler). Binaries are built at `-C opt-level=2`.
+fetches a Rust compiler). The same packages include Cargo for the frozen
+legacy runner, available through `npm run cargo -- …`. The default build uses
+`-C opt-level=2`; `compile --profile` and `measure --profile` select a named
+footprint profile explicitly.
 `--emit-rust <path>` writes the generated Rust for inspection.
+
+### Resource measurement
+
+`eigenstate measure <file.es>` compiles and runs a program repeatedly. It
+records median wall time (including process startup), observed Linux `/proc`
+peak RSS when a sample is available, and the four footprint definitions from
+`ARCHITECTURE-v1 §12`. Use `--backend rust|c`, `--profile`, `--runs N`, and
+`--json` as needed:
+
+```sh
+npm run measure -- examples/orbital_design.es --profile small --runs 5 --json
+```
+
+Rust profiles are `default`, `strip`, `lto`, `abort`, and `small`; C profiles
+are `default`, `strip`, `lto`, and `small`. A missing `strip`, `ldd`, RSS
+sample, or dependency manifest is reported as unavailable, never as zero.
+`footprint.manifest_availability` distinguishes an omitted or unavailable
+manifest from an explicitly empty manifest; a definition that needs an
+unavailable manifest has `status: "unavailable"` and `bytes: null`.
+These are local observations, not an energy measurement, a portability claim,
+or a calibrated orbital cost model. The separate `npm run calibrate:orbital`
+benchmark provides per-candidate timing calibration evidence without changing
+that declaration; the canonical calibrated-model gate remains separate.
 
 ### Numerical semantics (the v0.2 baseline)
 
