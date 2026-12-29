@@ -1,0 +1,251 @@
+---
+name: eigenstate
+description: Work in the Eigenstate language and repository (.es, a design-space language with dimensional types, evidence-carrying searches and a Rust native backend). Use when reading or writing .es programs, changing the Eigenstate compiler/checker/IR/backends, or answering questions about what Eigenstate guarantees and what it refuses.
+---
+
+# Eigenstate
+
+Eigenstate is a computational substrate in which **a program is a checked
+semantics plus a search over realizations that preserve it**, and every result
+carries the lineage and the guarantee under which it was produced. You declare
+a space, constraints, a profile and an objective; the engine searches and
+returns admissible configurations with evidence.
+
+Read this file first. It exists so you do not have to read three normative
+documents before your first command. When this file and a normative document
+disagree, the document wins and this file is a bug.
+
+- Syntax/semantics: `docs/SYNTAX-v0.2.md`
+- IR and status/evidence: `docs/ESIR-v0.2.md`
+- Diagnostics codes: `docs/DIAGNOSTICS.md`
+- Direction of the language (proposal, not current behaviour): `docs/ARCHITECTURE-v1.md`
+
+## First three commands
+
+```sh
+node bin/eigenstate.mjs doctor                 # environment + exact capability matrix
+node bin/eigenstate.mjs guide start           # offline topics, no network
+node bin/eigenstate.mjs check examples/orbital_design.es --json
+```
+
+`doctor --json` is the machine-readable answer to "what can this checkout do?"
+It reports whether rustc is available (system or the `@rustbin` toolchain
+installed by `npm ci`), what the native backend lowers, what it refuses by
+name, and the test loops.
+
+## The loop
+
+```sh
+node bin/eigenstate.mjs check  <file.es> --json     # parse, types, dimensions, authority
+node bin/eigenstate.mjs esir   <file.es>            # meaning: transforms, deps, obligations, statuses
+node bin/eigenstate.mjs solve  <file.es>            # run the searches, print evidence
+node bin/eigenstate.mjs compile <file.es> --support # would the native backend lower it? (no rustc needed)
+node bin/eigenstate.mjs compile <file.es> --out /tmp/app && /tmp/app
+node bin/eigenstate.mjs lineage <file.es>           # digests + dependency closure
+```
+
+Verification:
+
+```sh
+npm run test:fast   # checker, units, lineage, IR, certified search, agent CLI (~3 s)
+npm test            # everything, including native parity (~45 s, needs rustc)
+node bench/crucible_orbital.mjs   # interpreter vs native vs hand-written Rust: result + memo parity
+```
+
+Before you say a change is done, `npm test` must pass. If you changed codegen
+on purpose, regenerate goldens with `node tests/codegen_snapshot.test.mjs --update`
+and read the diff; never update goldens to make a failure disappear.
+
+## Machine interface: `check --json`
+
+```json
+{
+  "tool": "eigenstate", "version": "0.2.0", "esir": "0.2.0",
+  "file": "x.es", "ok": false, "exit": 1,
+  "diagnostics": [
+    { "severity": "error", "code": "ES0303", "category": "dimensions",
+      "message": "operator '+': cannot combine real<km> and real<m> — …",
+      "fix": "let b_in_km: real<km> = b", "line": 22, "declaration": "main" }
+  ],
+  "warnings": [],
+  "declarations": [{ "kind": "Fn", "name": "main", "status": "unchecked", "line": 19 }],
+  "obligations": { "unchecked": 2, "runtime_checked": 1 },
+  "native": { "backend": "native", "lowers": true, "refused": [], "lowered": [], "inert": [] },
+  "summary": { "declarations": 1, "transforms": 1, "dependencies": 0 }
+}
+```
+
+Exit code is `0` on success and `1` on any error, including a parse error
+(which is reported as `ES0100` in the same shape, never as prose alone).
+
+Codes in one line: `ES0100` parse · `ES0201–0205` names/shape · `ES0301` types ·
+`ES0302–0305` dimensions/units · `ES0306` arrays (length, element, index,
+iteration) · `ES0401–0402` design space · `ES0501` purity · `ES0502` authority ·
+`ES0601` no engine executes it · `ES0701` reserved name · `ES0900` other. `line` is the enclosing declaration or statement.
+
+## Language quick reference
+
+```text
+record OrbitState { x: real<km>, y: real<km>, vx: real<km/s>, vy: real<km/s> }
+
+space orbital {
+    solver: enum { analytic, rk4 }
+    steps: int in [100, 4000]
+    scale: real in [0.5, 4.0]
+    flag: bool
+}
+
+profile workstation {
+    energy_bound: real = 0.000000001
+    agreement_bound_km: real<km> = 0.001
+}
+
+constraint energy_fidelity {
+    energy_drift_relative(cfg.solver, cfg.steps) <= profile.energy_bound
+}
+
+cost work_model {
+    unit: "newton_iteration_equivalent"
+    calibration: "none"
+}
+
+eigenstate {
+    space orbital
+    profile workstation
+    subject to [energy_fidelity]
+    cost work_model
+    minimize work(cfg.solver, cfg.steps) as work
+    mode one                  // all | one | pareto
+    strategy certify 0.00001  // grid (default) | subsample 64 | certify <tol>
+    limit 1
+    evidence full
+}
+
+@derive Memo
+fn kepler_solve(a: real<km>, e: real, mu: real<km^3/s^2>, t: real<s>) -> KeplerResult { … }
+
+capability net { connect(url) }
+service db requires [net] { fn get(k: int) -> int { return k } }
+fn audited(k: int) requires [net] -> int { return k * 2 }
+```
+
+Statements: `let` (optionally annotated) · assignment · element assignment
+`a[i] = e` · `if`/`else` · `while` · `for x in lo..hi` (inclusive) · `return` ·
+`print` · expression statements.
+Builtins: `abs min max floor ceil round sqrt pow sin cos exp log print`
+(interpreter-only: `len push`). `PI` is built in.
+
+**Arrays** are fixed-size and value-typed: `[T; N]` with a literal length,
+element type `int`/`real`/`bool`/enum, literal `[a, b, c]`, read `xs[i]`, write
+`xs[i] = v`. An index is an `int`; constant out-of-range indices are refused at
+check time and dynamic ones panic with the same sentence in both engines. An
+array copies on assignment, argument passing and return — a callee never
+changes the caller's array. Mixed units inside a literal are converted only
+when the declaration names the element unit:
+
+```
+let dv: [real<km/s>; 3] = [0.62 km/s, 0.58 km/s, 0.0 km/s]
+dv[2] = 0.35 km/s
+print dv[1]
+```
+
+**Not in the language:** printing an array (print elements in a loop),
+`for x in array` (use `for i in 0..N-1`), `len`, `push`, dynamic or jagged
+arrays, generics, modules, a standard library, native concurrency
+(`race`/`par` are interpreter-only), and enforcement of `law`, `contract`,
+`budget`, `quantity`, `store`, `scope`. Do not try to work around this with
+syntax; the checker will refuse it and the native backend refuses more (see
+below).
+
+## Units
+
+`real<km>` and `real<m>` are both dimension `L` and are never silently
+interchanged. Where a type declares a unit (a `let` annotation, an argument, a
+return, a record field, a space bound, either side of a comparison), the
+checker inserts **one multiplication by a compile-time constant** (a `Convert`
+node) that both engines execute. In `+` and `-` there is no declared unit, so
+the program is refused with the fix in the message:
+
+```
+cannot combine real<km> and real<m> — same dimension, different units;
+convert one of them first, e.g. 'let b_in_km: real<km> = b'
+```
+
+Offset units (`degC`) do not exist; there is no conversion function to call.
+
+## Strategies and guarantees (never overclaim)
+
+| Strategy | Guarantee reported |
+|---|---|
+| `grid` (default) | `optimal_over_sampled_points` |
+| `subsample k` | `best_of_k_sampled_points`, without materialising the space |
+| `certify <tol> [budget]` | `certified_optimal_within_tolerance`, or an honest `certified_gap` |
+
+`certify` is interval branch and bound over the whole space, and it is
+**interpreter-only**: the native backend refuses it by name, because a proof is
+not a knob on a sampler. Enclosures cover `+ - * / sqrt`; `exp sin cos log
+floor ceil` are not enclosable yet.
+
+## What the native backend refuses (by name, never silently)
+
+`admit`, `refuse`, `observe`, `fit`, `replay`, `provide`, `race`, `par`,
+`service`, `store`, `len`, `push`, non-range `for` iterables, and
+`strategy certify`. Arrays and indexing are *not* on this list: they lower. `contract`, `capability`, `budget`, `law`, `quantity`,
+`cost` are accepted and **inert** in both engines. `scope` is refused at check
+time.
+
+Ask `compile <file> --support --json` before writing code that depends on a
+construct; the answer comes from the IR and needs no Rust toolchain.
+
+## Honesty rules (they are part of the codebase, not marketing)
+
+- Never call a sampled result optimal; say which strategy and which guarantee.
+- Never call a runtime observation a proof; constraints produce
+  `constraint_results`.
+- Never invent a calibrated cost model; `calibration: "none"` is the honest
+  default and is printed in every report.
+- Native parity is the invariant: same program → same numbers and same evidence
+  JSON in interpreter and binary. A divergence is a bug, not a tolerance.
+- Do not claim a speedup that was not measured on named hardware with a
+  recorded method.
+
+## Common failures → what to do
+
+| Message (code) | Do this |
+|---|---|
+| `cannot combine real<km> and real<m> … (ES0303)` | annotate one side: `let b_in_km: real<km> = b` |
+| `dimension mismatch — real<L> and real<L^3*T^-2> (ES0302)` | the arithmetic is wrong; units will not fix it |
+| `requires capability 'net', which function 'f' does not hold (ES0502)` | add `requires [net]`, or widen the enclosing list |
+| `search strategy 'certify' needs exactly one objective (ES0402)` | use `mode one`, or drop `certify` |
+| `bounds of dimension 'x' must be compile-time constants (ES0401)` | use a literal or a declared constant |
+| `no engine executes a scope block (ES0601)` | remove `scope`, run the body directly |
+| `'eig_foo': identifiers beginning with 'eig_' are reserved (ES0701)` | rename |
+| `may complete without returning real (ES0301)` | every path needs a `return` |
+| `array length must be a positive integer literal (ES0306)` | write the length: `[int; 4]`, not `[int; n]` |
+| `index 5 is out of bounds for [int; 4] … (ES0306)` | the length is part of the type; fix the bound or the index |
+| `for loop iterates over [int; 4]; index it instead (ES0306)` | `for i in 0..3 { print xs[i] }` |
+| `print: cannot print a value of type [int; 4] (ES0301)` | print elements in a loop; there is no array format contract |
+
+## Working on this repository
+
+- One change, one guarantee, one test that fails without it. The git history is
+  a sequence of slices (units, capability gating, certify, lineage, ESIR
+  expressions); follow that shape.
+- The compiler is layered: `parser → checker → ESIR → backends`. A backend may
+  read the IR only. `src/check.mjs` currently imports `solver.mjs` and
+  `certify.mjs`, and `src/codegen/rust.mjs` imports `check.mjs` — those are
+  known layering violations tracked in `docs/ARCHITECTURE-v1.md` §5; do not add
+  new ones.
+- The interpreter is the reference semantics. When interpreter and native
+  disagree, the interpreter is the specification and `tests/differential.test.mjs`
+  plus `tests/generator.mjs` are how you keep the agreement honest.
+- Golden files: `tests/snapshots/` (codegen). Update only after a deliberate
+  change, and read the diff.
+- Update the document that owns the behaviour (`SYNTAX-v0.2.md`,
+  `ESIR-v0.2.md`, `DIAGNOSTICS.md`) in the same change as the code.
+
+## Reference
+
+`reference.md` in this directory has a longer cheat sheet: full declaration
+list, statement/expression grammar summary, evidence JSON shape, and the
+`check --json` / `doctor --json` schemas.

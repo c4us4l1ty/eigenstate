@@ -298,7 +298,7 @@ same commit. It is now taken:
 - **One refusal table.** `src/esir.mjs` owns `BACKEND_SUPPORT` — the set of
   declaration kinds and builtins the native backend refuses (`admit`, `refuse`,
   `observe`, `fit`, `replay`, `provide`, `scope`, `race`, `par`, `service`,
-  `store`, `index`, and the `len`/`push` builtins over them) — plus
+  `store`, and the `len`/`push` builtins over them) — plus
   `backendRefusals(ast, backend)`, which returns the refused names in
   first-use order, deduplicated, and keeps the range-value check that refuses a
   range used as a value rather than as an iteration bound. The codegen module
@@ -417,10 +417,38 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   evidence record names a check by what the author wrote.
 - **Totality.** Every construct the parser can produce lowers or throws by name.
   That includes what the native backend refuses (`admit`, `observe`, `fit`,
-  `replay`, `refuse`, `provide`, service calls, index, range): ESIR describes the
+  `replay`, `refuse`, `provide`, service calls, range): ESIR describes the
   language, and a backend's refusal is a backend decision — which is why
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
+
+### 1.16 Arrays: the first container, and what it changed in the IR
+
+Fixed arrays arrived with three new facts and one deletion:
+
+- **The type carries the length.** `typeToEsir` turns `[real<km>; 3]` into
+  `{base:'array', elem:{base:'real', dimension:'L'}, size:3}`, so a backend
+  emits `[T; N]` from the IR without consulting the checker or the source.
+- **`arraylit` and `indexassign` are node kinds.** A literal is
+  `{k:'arraylit', elems:[…], elemType, t}`; an element write is
+  `{k:'indexassign', name, idx, e}`. Reads were already `index`; the difference
+  is that `index` now has a lowering instead of a refusal.
+- **`index` left the refusal table, and nothing replaced it.** The native
+  backend lowers both node kinds; what it cannot lower is an *element type*, and
+  that decision is made in the checker, where the message can name the type
+  (`records and strings have clone semantics…`). A backend refusal that says
+  "indexing" when the real problem is "an array of records" was the wrong layer
+  to report it from.
+
+Lowering `index` also settled two behaviours the IR had to state, because both
+engines must agree:
+
+1. *Bounds checks are one sentence.* Reads and writes go through `eig_index_get`
+   / `eig_index_set`, which panic with the interpreter's exact message; Rust's
+   own panic would be equally fatal and differently worded.
+2. *Arrays are values.* Rust copies `[T; N]` on assignment, argument passing and
+   return; the interpreter copies at the same three points. Without that,
+   `let out = dv; out[0] = …` would change the caller's array in one engine only.
 
 **The exit condition, measured two ways.**
 

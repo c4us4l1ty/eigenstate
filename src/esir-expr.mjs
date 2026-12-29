@@ -53,6 +53,11 @@ export function typeToEsir(t) {
   if (t.base === 'int' || t.base === 'real') {
     return { base: t.base, dimension: t.dim ? renderDim(t.dim) : '1' };
   }
+  // A fixed array: the length is part of the type, so a backend can emit
+  // `[T; N]` from the IR without consulting the checker or the source.
+  if (t.base === 'array') {
+    return { base: 'array', elem: typeToEsir(t.elem), size: t.size };
+  }
   return { base: t.base };
 }
 
@@ -155,6 +160,13 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
           t: typeToEsir(node._type),
         };
       }
+      case 'ArrayLit':
+        return {
+          k: 'arraylit',
+          elems: node.elements.map(expr),
+          elemType: typeToEsir(node._type && node._type.elem),
+          t: typeToEsir(node._type),
+        };
       case 'Range':
         return { k: 'range', lo: expr(node.lo), hi: expr(node.hi), t: typeToEsir(node._type) };
       case 'Index':
@@ -170,6 +182,8 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         return { k: 'let', name: node.name, t: typeToEsir(node._type), e: expr(node.expr) };
       case 'Assign':
         return { k: 'assign', name: node.name, e: expr(node.expr) };
+      case 'IndexAssign':
+        return { k: 'indexassign', name: node.name, idx: expr(node.index), e: expr(node.expr) };
       case 'ExprStmt':
         return { k: 'expr', e: expr(node.expr) };
       case 'PrintStmt':

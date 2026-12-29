@@ -1,0 +1,50 @@
+# Eigenstate diagnostics (normative code table)
+
+**Status:** normative for `src/diagnostics.mjs` and `eigenstate check --json`.
+The check `message` remains the source of truth; a diagnostic's `code` is
+derived from that message, so the two representations cannot disagree. A test
+(`tests/agent_cli.test.mjs`) asserts this document and the code table in
+`src/diagnostics.mjs` list the same set of codes.
+
+## Why codes exist
+
+An AI coding agent cannot act on prose reliably. `file:line: CODE: message`
+plus a `fix` (present only when the message already names an action) lets a
+tool decide *what kind* of repair is needed — convert a unit, declare a
+capability, rename an identifier — without parsing English.
+
+## Table
+
+| Code | Category | Meaning | Typical fix |
+|---|---|---|---|
+| `ES0100` | parse | source does not parse (lexer or parser) | fix the syntax at the reported line |
+| `ES0201` | names | unbound identifier | declare it, or fix the spelling |
+| `ES0202` | names | unknown function, record, space, store, constraint or service | declare it before use |
+| `ES0203` | names | a declaration used as a value (`f` without a call) | call it |
+| `ES0204` | names | wrong number of arguments | match the signature |
+| `ES0205` | names | duplicate or missing name, field, dimension or variant | remove the duplicate / add the field |
+| `ES0301` | types | non-numeric operand, void misuse, missing return, bad comparison | fix the operand or the signature |
+| `ES0302` | dimensions | two values of different dimensions combined | change the arithmetic, not the units |
+| `ES0303` | dimensions | same dimension, different units (`real<km>` + `real<m>`) | annotate one side so a `Convert` node can be inserted |
+| `ES0304` | dimensions | unit with no known conversion factor | use a unit in `src/units.mjs`'s table |
+| `ES0305` | dimensions | conversion into an `int` target would truncate | convert into a `real`, then round explicitly |
+| `ES0306` | arrays | array length, element type, index, or iteration over an array is invalid | use a positive literal length, a supported element type, an in-range index, or `for i in 0..n-1` |
+| `ES0401` | search | bounds, space, strategy, profile or objective is not a compile-time constant or is invalid | use literals or named constants |
+| `ES0402` | search | strategy or mode is not usable for this program | e.g. `mode pareto` needs two objectives; `grid` takes no count |
+| `ES0501` | purity | `@derive Memo` on a function that is not pure | remove the derive, or make the function pure |
+| `ES0502` | authority | capability required but not held, or named but never declared | add `requires [...]`, or declare the capability |
+| `ES0601` | backend | construct has no engine that executes it (refused, not ignored) | remove it, or run it where it is supported |
+| `ES0701` | backend | identifier uses the reserved `eig_` prefix | rename it |
+| `ES0900` | other | diagnostic with no more specific code | read the message |
+
+## Guarantees and limits
+
+- Codes are **stable**: a code's meaning does not change between versions.
+  New, more specific codes may be introduced; a message keeps its code.
+- `line` is the line of the **enclosing declaration or statement**. The AST
+  carries declaration and statement lines, not per-expression spans, and the
+  checker does not pretend otherwise.
+- `fix` is never invented. When the message does not already contain a
+  concrete action, `fix` is `null` and the message is the instruction.
+- Diagnostics are emitted in declaration order, and are deterministic for the
+  same source and version.

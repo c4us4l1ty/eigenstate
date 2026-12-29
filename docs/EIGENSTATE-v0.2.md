@@ -190,9 +190,10 @@ lexer → parser → AST
 - **Native backend:** lowers checked programs — functions, records, and the
   full design-space search (samplers, constraint predicates, objective,
   mode reduction, JSON evidence) — to Rust, compiled by a system `rustc`
-  or the `@rustbin` packages. Constructs without a lowering (`admit`,
-  `race`, services, stores, indexing) are refused by name, never silently
-  dropped. Rust is the bootstrap, never the product.
+  or the `@rustbin` packages. Fixed arrays `[T; N]` and element indexing are
+  lowered (bounds checked with the interpreter's wording); constructs without
+  a lowering (`admit`, `race`, services, stores) are refused by name, never
+  silently dropped. Rust is the bootstrap, never the product.
 - **CI is the compiler:** the GitHub Actions workflow compiles the Rust
   backend and runs the test suite (Cargo job for the v0.1 orbit-lab,
   Node job for the v0.2 interpreter, checker, and native parity).

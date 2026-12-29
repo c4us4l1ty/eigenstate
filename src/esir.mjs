@@ -86,6 +86,7 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
     switch (s.kind) {
       case 'Let': visitExpr(s.expr); break;
       case 'Assign': visitExpr(s.expr); break;
+      case 'IndexAssign': visitExpr(s.index); visitExpr(s.expr); break;
       case 'ExprStmt': visitExpr(s.expr); break;
       case 'PrintStmt': visitExpr(s.expr); break;
       case 'Return': if (s.expr) visitExpr(s.expr); break;
@@ -133,6 +134,7 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
         return;
       }
       case 'RecordLit': (e.fields || []).forEach((f) => visitExpr(f.expr)); return;
+      case 'ArrayLit': (e.elements || []).forEach(visitExpr); return;
       case 'Index': visitExpr(e.object); visitExpr(e.index); return;
       case 'Call': {
         if (e.callee) {
@@ -179,7 +181,8 @@ export const BACKEND_SUPPORT = Object.freeze({
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Replay: 'replay', Provide: 'provide', Scope: 'scope',
       Race: 'race', Par: 'par', Service: 'service', Store: 'store',
-      Index: 'indexing',
+      // Indexing is lowered now (fixed arrays). What is still refused is
+      // value-typed elements, and the checker refuses those with a reason.
     }),
     refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
     // Search strategies the generated Rust does not implement. `certify` is a
@@ -463,7 +466,7 @@ export function buildEsir(ast, options = {}) {
     support: {
       native: {
         refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile'],
+        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array'],
         inert: ['contract', 'capability', 'budget', 'law', 'quantity', 'cost'],
       },
     },

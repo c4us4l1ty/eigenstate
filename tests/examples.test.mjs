@@ -1,0 +1,76 @@
+// The examples are the language's contract with a reader.
+//
+// Every file in examples/ is either accepted (and, where relevant, lowerable)
+// or refused with a *specific* diagnostic. This suite pins which, so that a
+// change to the checker cannot silently make an example stop being refused for
+// the reason its comments say it is refused — and so an agent can tell in one
+// second whether its change moved the boundary.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
+const EXAMPLES = join(ROOT, 'examples');
+
+function check(file) {
+  const r = spawnSync(process.execPath, [CLI, 'check', join('examples', file), '--json'],
+    { cwd: ROOT, encoding: 'utf8' });
+  return { status: r.status, doc: JSON.parse(r.stdout) };
+}
+
+// What each example is for, stated as the outcome a reader is promised.
+const EXPECTED = {
+  'design_space.es': { ok: true, lowers: true },
+  'orbital_design.es': { ok: true, lowers: true },
+  'units_and_conversion.es': { ok: true, lowers: true },
+  'pareto_thermal.es': { ok: true, lowers: true },
+  // Fixed arrays: the numeric kernels' container. Values, not references.
+  'burn_schedule.es': { ok: true, lowers: true },
+  'certified_beam.es': { ok: true, lowers: false, refuses: /certify/ },
+  'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
+  'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
+  // The v0.1 orbit-lab dialect is a different grammar, and says so.
+  'kepler_period.es': { ok: false, code: 'ES0100', message: /v0\.1 orbit-lab/ },
+  'low_eccentricity_return.es': { ok: false, code: 'ES0100', message: /v0\.1 orbit-lab/ },
+};
+
+test('examples: every example has a stated outcome', () => {
+  const files = readdirSync(EXAMPLES).filter((f) => f.endsWith('.es')).sort();
+  assert.deepEqual(files, Object.keys(EXPECTED).sort(),
+    'a new example needs an expected outcome in this table (accepted or refused, and why)');
+});
+
+for (const [file, expected] of Object.entries(EXPECTED)) {
+  test(`examples: ${file} — ${expected.ok ? 'accepted' : `refused (${expected.code})`}`, () => {
+    const { status, doc } = check(file);
+    if (expected.ok) {
+      assert.equal(status, 0, `expected ${file} to check clean: ${JSON.stringify(doc.diagnostics)}`);
+      assert.equal(doc.ok, true);
+      assert.equal(doc.native.lowers, expected.lowers,
+        `${file}: native lowerability changed`);
+      if (expected.refuses) {
+        assert.ok(doc.native.refused.some((r) => expected.refuses.test(r)),
+          `${file} should be refused for ${expected.refuses}, got ${doc.native.refused.join(', ')}`);
+      }
+    } else {
+      assert.equal(status, 1, `expected ${file} to be refused`);
+      assert.equal(doc.ok, false);
+      const d = doc.diagnostics[0];
+      assert.equal(d.code, expected.code, `${file}: ${d.message}`);
+      if (expected.message) assert.match(d.message, expected.message);
+    }
+  });
+}
+
+test('examples: the orbital example is the one the docs name as the reference workload', () => {
+  const { doc } = check('orbital_design.es');
+  const search = doc.declarations.filter((d) => d.kind === 'Eigenstate');
+  assert.equal(search.length, 1, 'the reference workload declares exactly one search');
+  const memoized = execFileSync(process.execPath, [CLI, 'esir', 'examples/orbital_design.es'],
+    { cwd: ROOT, encoding: 'utf8' });
+  assert.match(memoized, /memoized \(purity checked\): kepler_solve/);
+});

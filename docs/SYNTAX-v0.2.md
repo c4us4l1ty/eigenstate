@@ -78,8 +78,9 @@ return OrbitState { x: x, y: y, vx: vx, vy: vy }
 
 Base types: `int`, `real`, `bool`, `string`, record names, enum types
 (named by the dimension that declares them, e.g. a dimension
-`solver: enum { analytic, rk4 }` gives the type `solver`), and the
-`cfg` pseudo-type available inside constraints/objectives.
+`solver: enum { analytic, rk4 }` gives the type `solver`), fixed-size arrays
+`[T; N]` (§3), and the `cfg` pseudo-type available inside
+constraints/objectives.
 
 ### Dimensional annotation
 
@@ -118,6 +119,57 @@ Rules enforced by `src/check.mjs`:
 `Cast` node, visible to both engines); `real` never demotes to `int`
 except for integer-valued literals in an `int` position. Division of two
 ints is real division in both engines (`1/2 = 0.5`), not truncation.
+
+### Fixed-size arrays
+
+A fixed array is written `[T; N]`: an element type and a **length that is a
+literal in the type**. It exists because the numeric kernels this language is
+for are written over fixed-length vectors — a burn schedule, a coefficient
+table, a sampled profile — and an agent needs a container whose size is visible
+to the checker.
+
+```
+let dv: [real<km/s>; 3] = [0.62 km/s, 0.58 km/s, 0.0 km/s]
+dv[2] = 0.35 km/s            // element write
+print dv[1]                  // element read
+```
+
+Rules, all enforced in `src/check.mjs`:
+
+- **The length is part of the type.** `N` must be a positive integer literal
+  (`[int; n]` is a parse error, `[int; 0]` and `[int; 1000001]` are `ES0306`).
+  A literal whose length disagrees with its annotation is refused, and no
+  literal may be empty: there is no "empty, fill later" array.
+- **Element types are `int`, `real` (any dimension), `bool`, or an enum.** A
+  record, string, or nested array element is refused with the reason: those
+  have clone semantics the native backend does not implement element-wise, and
+  guessing at them is how a container acquires a cost model nobody chose.
+- **Elements unify the way scalars do.** All elements must share a dimension;
+  `int` widens to `real` when the literal mixes the two (`[1, 2.5]` is
+  `[real; 2]`, one `Cast` per integer element).
+- **Units: the annotation decides, or the literal must agree.** If the
+  declaration names the element unit — `let ds: [real<km>; 3] = [1 km, 1500 m,
+  2 km]` — every element is converted to that unit, one `Convert` node per
+  element that needs it, exactly as a scalar annotation does. With no
+  annotation, elements spelled in different units of the same dimension are
+  refused (`ES0306`, "mixes units"): picking one silently would be the same
+  guess `real<km> + real<m>` refuses.
+- **Indices are `int`, and every access is checked.** A constant index outside
+  `0..N-1` is a compile-time error for both reads and writes. A computed index
+  is checked at run time, and the error is the same sentence in both engines:
+  `index 5 is out of bounds for an array of length 2`.
+- **An array is a value, not a reference.** Assignment, argument passing and
+  `return` copy it (Rust's `[T; N]` is `Copy`; the interpreter copies to match),
+  so a callee cannot change its caller's array.
+- **Writes are statements.** `a[i] = e` is the only mutation form; there is no
+  compound assignment, no slice, no `push`.
+
+What is deliberately absent: printing an array (no formatting contract is
+agreed between the engines — the checker says "print its elements with a
+loop"), `for x in array` (the checker suggests `for i in 0..N-1`), `len`, and
+jagged or dynamically sized arrays. Each is a separate feature with its own
+cost model; none is needed to write the kernels, and each refusal names the
+alternative.
 
 ### Units and conversion
 
@@ -589,13 +641,12 @@ Limits, stated plainly:
 - `contract` clauses, `quantity` facts, `law` forms, and `budget` limits
   are checked in an opaque mode where free identifiers are tolerated —
   they are declarations of intent, not yet enforced obligations.
-- Arrays/indexing and service method values are outside the typed core
-  (`index` types as opaque `any` in the checker and is refused by the
-  native backend). The checker tolerates `any` where it cannot decide
-  (builtin arguments, opaque declaration bodies); it never tolerates a
-  *known* wrong type. The v0.2 grammar has no array literal or array type,
-  so no checked program can currently produce `any` in executable code —
-  the tolerance exists so adding arrays does not immediately reject them.
+- Fixed arrays are checked and lowered (§3); what is outside the typed core
+  is everything *around* them: no printing, no `for x in array`, no `len`, no
+  slicing, no dynamic length, no jagged arrays. Service method values remain
+  outside it as well (`svcmethod` is refused by the native backend). The
+  checker tolerates `any` where it cannot decide (builtin arguments, opaque
+  declaration bodies); it never tolerates a *known* wrong type.
 
 ## 6. Native backend: supported subset
 
@@ -611,6 +662,10 @@ Limits, stated plainly:
   a compile-time constant (`((a) * 1000.0f64)`), identical to the interpreter's,
   so converted values agree bit for bit;
 - records, field access, record parameters (cloned at call sites);
+- fixed arrays `[T; N]` of `int`/`real`/`bool`/enum, array literals, reads and
+  element writes, with bounds checks whose panic message matches the
+  interpreter's (§3); the two `eig_index_*` helpers appear in the prelude only
+  for programs that index;
 - `@derive Memo` pure-function memoization (per-function caches, printed
   hit/miss evidence, §4.1);
 - the full design-space core of §4: space structs, samplers, constraint
@@ -619,8 +674,10 @@ Limits, stated plainly:
 
 Refused by name at compile time (never silently dropped): `admit`,
 `refuse`, `observe`, `fit`, `replay`, `provide`, `race`, `par`,
-`service`, `store`, indexing, `len`, `push`, non-range `for` iterables,
-and named types with no meaning (`named` types other than records/enums).
+`service`, `store`, `len`, `push`, non-range `for` iterables, and named types
+with no meaning (`named` types other than records/enums). Indexing is no longer
+refused; what the checker refuses instead is an array the backend cannot copy
+element-wise (§3).
 Inert declarations (`contract`, `capability`, `budget`, `law`,
 `quantity`) are accepted and ignored — they register intent in the
 interpreter and have no executable effect in either engine's main path.
@@ -676,6 +733,9 @@ not claim otherwise:
 - `i64` overflow wraps in optimized builds; the interpreter computes in
   f64. Programs near the i64 boundary will diverge.
 - `race`/`par` are interpreter-only and are not lowered at all.
+- Out-of-bounds array access: the interpreter reports a `RuntimeError`, the
+  binary panics with the same sentence. Same failure, same wording, different
+  transport (exit status vs exception).
 
 ## 7. Native binary output contract
 

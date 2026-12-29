@@ -25,6 +25,7 @@ import {
 import { foldConstant } from './solver.mjs';
 import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './certify.mjs';
 import { describeExpr } from './exprtext.mjs';
+import { diagnosticFrom } from './diagnostics.mjs';
 
 const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
 const BUILTIN_NAMES = new Set([
@@ -72,6 +73,7 @@ export function typeToString(t) {
       return d === 'dimensionless' ? t.base : `${t.base}<${d}>`;
     }
     case 'record': return t.record;
+    case 'array': return `[${typeToString(t.elem)}; ${t.size}]`;
     case 'enum': return `enum ${t.enumType}`;
     case 'enumlit': return `enumlit ${t.enumType}`;
     case 'named': return t.name;
@@ -83,6 +85,24 @@ export function typeToString(t) {
 }
 
 function isNumeric(t) { return t && (t.base === 'int' || t.base === 'real'); }
+
+// A fixed-size array type. The element type is an ordinary checker type, so
+// `[real<km>; 3]` carries its dimension exactly like a scalar does.
+function arrayType(elem, size) {
+  return { base: 'array', elem, size };
+}
+
+// Slice 1 of arrays: element types the native backend can copy without a
+// heap allocation. Records and strings are value types with clone semantics
+// that the generated Rust does not implement element-wise yet, so they are
+// refused with the reason rather than accepted and refused later at compile.
+function allowedArrayElem(t) {
+  return Boolean(t) && (t.base === 'int' || t.base === 'real' || t.base === 'bool' || t.base === 'enum');
+}
+
+const ARRAY_ELEM_REASON =
+  'array elements must be int, real, bool or an enum variant; records and strings '
+  + 'have clone semantics the native backend does not implement element-wise yet';
 function isLiteralish(node) {
   if (!node) return null;
   if (node.kind === 'Number') return node;
@@ -94,7 +114,16 @@ function isLiteralish(node) {
 export function checkProgram(ast) {
   const errors = [];
   const warnings = [];
-  const err = (msg) => errors.push(msg);
+  // Diagnostics carry what an agent needs and a string cannot: a stable code,
+  // a line, and the fix when the message already contains one. `errors` stays
+  // the plain-string list every existing caller and test asserts on, so the
+  // two representations cannot diverge.
+  const diagnostics = [];
+  const at = { line: null, declaration: null };
+  const err = (msg) => {
+    errors.push(msg);
+    diagnostics.push(diagnosticFrom(msg, { line: at.line, declaration: at.declaration }));
+  };
 
   const ctx = {
     fns: new Map(),        // name -> { params:[{name,type}], ret:type|null, decl }
@@ -164,6 +193,8 @@ export function checkProgram(ast) {
   };
 
   for (const decl of ast.decls) {
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
     // The native backend emits its own helpers and entry points with this
     // prefix (eig_mod, eig_cmp, eig_json_f64, eig_user_main, eig_sample_*,
     // eig_search_*). A user declaration with the same name produced a rustc
@@ -446,6 +477,29 @@ export function checkProgram(ast) {
     return node;
   }
 
+  /**
+   * Report array literals whose elements were written in different units and
+   * that never met a declaration naming the element unit.
+   *
+   * `expect` clears `_unitMix` when it converts per element; reaching this
+   * function with the flag still set means the program would have to pick a
+   * unit by itself. That guess is exactly what `real<km> + real<m>` refuses.
+   */
+  function reportUnsettledArrays(node, seen = new Set()) {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (node._unitMix) {
+      node._unitMix = false;
+      err('array literal mixes units; declare the element unit so the conversion can be inserted, '
+        + "e.g. 'let xs: [real<km>; 3] = [...]'");
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k.startsWith('_')) continue;
+      if (Array.isArray(v)) v.forEach((x) => reportUnsettledArrays(x, seen));
+      else if (v && typeof v === 'object') reportUnsettledArrays(v, seen);
+    }
+  }
+
   /** The unit a literal spells out (`5 min`), or null when it spells none. */
   function literalUnit(node) {
     if (!node) return null;
@@ -543,6 +597,56 @@ export function checkProgram(ast) {
     return true;
   }
 
+  /**
+   * Unify the element types of an array literal.
+   *
+   * The rules are the scalar rules, applied pairwise: the same dimension, the
+   * same unit (or a conversion the author must write, because picking a unit
+   * silently is a guess), and int widening to real when the literal mixes
+   * both. An enum variant is normalised to its enum type, which is what the
+   * native backend stores (`&'static str`).
+   */
+  function unifyArrayElements(types) {
+    let acc = null;
+    let bad = false;
+    let mixedUnits = false;
+    for (let i = 0; i < types.length; i++) {
+      const t = types[i];
+      if (!t || t.base === 'any') continue;
+      if (!acc) { acc = t; continue; }
+      if (isNumeric(acc) && isNumeric(t)) {
+        if (acc.dim && t.dim && !sameUnit(acc.dim, t.dim)) {
+          err(`array literal: element ${i} is ${unitLabel(t)}, but element 0 is ${unitLabel(acc)} — dimension mismatch`);
+          bad = true;
+          continue;
+        }
+        const accUnit = acc.unit || null;
+        const tUnit = t.unit || null;
+        if (accUnit !== tUnit && acc.scale !== t.scale) {
+          // The elements are written in different units of the same dimension.
+          // If a declaration names the element unit, the conversion is not a
+          // guess and `expect` inserts it per element; without one, the array
+          // is refused (see `reportUnsettledArrays`).
+          mixedUnits = true;
+          continue;
+        }
+        if (acc.base === 'int' && t.base === 'real') acc = t;
+        continue;
+      }
+      const enumish = (x) => x.base === 'enumlit' || x.base === 'enum';
+      if (enumish(acc) && enumish(t) && acc.enumType === t.enumType) continue;
+      if (typeToString(acc) !== typeToString(t)) {
+        err(`array literal: element ${i} is ${typeToString(t)}, but element 0 is ${typeToString(acc)}`);
+        bad = true;
+      }
+    }
+    if (acc && acc.base === 'enumlit') {
+      const known = ctx.enumTypes.get(acc.enumType);
+      return { elem: { base: 'enum', enumType: acc.enumType, variants: known ? [...known.variants] : [] }, bad, mixedUnits };
+    }
+    return { elem: acc || T_ANY_DIFF(), bad, mixedUnits };
+  }
+
   // Check `node` against `expected`; returns possibly-wrapped node.
   function expect(node, expected, what, env, opaque) {
     let out = checkExpr(node, env, opaque);
@@ -561,6 +665,55 @@ export function checkProgram(ast) {
         return promoted;
       }
       return applyConversion(promoted, expected, what);
+    }
+    // Arrays unify element-wise. A literal adopts the expected element type
+    // (so `[1, 2, 3]` fits `[real; 3]` with the same Cast nodes a scalar
+    // would get), a differing unit converts once per element, and a wrong
+    // length is refused rather than resized.
+    if (expected.base === 'array' && t.base === 'array') {
+      if (out._badArray) return out;
+      if (out._unitMix && out.kind === 'ArrayLit' && isNumeric(expected.elem)) {
+        // The declaration names the element unit, so this is the same
+        // unambiguous conversion a scalar annotation performs — one Convert
+        // node per element, executed identically by both engines.
+        out.elements = out.elements.map((el) => applyConversion(
+          isNumeric(el._type) && expected.elem.base === 'real' && el._type.base === 'int'
+            ? promote(el, 'real')
+            : el,
+          expected.elem,
+          what,
+        ));
+        out._unitMix = false;
+        out._type = arrayType(expected.elem, expected.size);
+        return out;
+      }
+      if (t.size !== expected.size) {
+        err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+        return out;
+      }
+      if (out.kind === 'ArrayLit') {
+        out.elements = out.elements.map((el) => {
+          if (!isNumeric(expected.elem) || !isNumeric(el._type)) return el;
+          let e = literalAdopt(el, expected.elem);
+          if (expected.elem.base === 'real' && e._type && e._type.base === 'int') e = promote(e, 'real');
+          if (e._type && e._type.dim && expected.elem.dim && !sameUnit(e._type.dim, expected.elem.dim)) {
+            err(`${what}: element dimension mismatch — expected ${typeToString(expected.elem)}, got ${typeToString(e._type)}`);
+            return e;
+          }
+          return applyConversion(e, expected.elem, what);
+        });
+        out._type = arrayType(expected.elem, expected.size);
+        return out;
+      }
+      if (typeToString(t.elem) !== typeToString(expected.elem)) {
+        err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+        return out;
+      }
+      return out;
+    }
+    if (expected.base === 'array' && t.base !== 'array' && t.base !== 'any') {
+      err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+      return out;
     }
     if (expected.base === 'enum' && t.base === 'enumlit') {
       if (t.enumType !== expected.enumType) {
@@ -702,10 +855,65 @@ export function checkProgram(ast) {
         node._type = T_ANY_DIFF();
         return node;
       }
+      case 'ArrayLit': {
+        if (!node.elements || node.elements.length === 0) {
+          err('array literal is empty; an array has a fixed length of at least 1');
+          node._type = arrayType(T_ANY_DIFF(), 0);
+          node._badArray = true;
+          return node;
+        }
+        node.elements = node.elements.map((e) => checkExpr(e, env, opaque));
+        const { elem, bad, mixedUnits } = unifyArrayElements(node.elements.map((e) => e._type));
+        if (bad) {
+          // One mistake, one diagnostic: downstream `expect`s must not pile on.
+          node._type = arrayType(T_ANY_DIFF(), node.elements.length);
+          node._badArray = true;
+          return node;
+        }
+        // A mixed int/real literal widens to real, exactly as `1 + 2.0` does.
+        if (isNumeric(elem) && elem.base === 'real') {
+          node.elements = node.elements.map((e) => {
+            let x = literalAdopt(e, elem);
+            if (x._type && x._type.base === 'int') x = promote(x, 'real');
+            return x;
+          });
+        }
+        if (elem && !allowedArrayElem(elem)) {
+          err(`array literal: ${ARRAY_ELEM_REASON}; got ${typeToString(elem)}`);
+          node._type = arrayType(T_ANY_DIFF(), node.elements.length);
+          node._badArray = true;
+          return node;
+        }
+        node._type = arrayType(elem, node.elements.length);
+        if (mixedUnits) node._unitMix = true;
+        return node;
+      }
       case 'Index': {
         node.object = checkExpr(node.object, env, opaque);
         node.index = checkExpr(node.index, env, opaque);
-        node._type = T_ANY_DIFF(); // arrays are not yet in the typed core
+        const ot = node.object._type;
+        const it = node.index._type;
+        const k = foldConstant(node.index);
+        if (it && isNumeric(it) && it.base === 'real') {
+          // A fractional or dimensioned index is one mistake with one name; it
+          // is not an int/real conversion the way a value position is.
+          err(`array index must be an integer, got ${k !== null ? k : typeToString(it)}`);
+          node.index._type = T_ANY_DIFF();
+        } else if (it && it.base !== 'any' && !(isNumeric(it) && it.base === 'int')) {
+          err(`array index must be an integer, got ${typeToString(it)}`);
+          node.index._type = T_ANY_DIFF();
+        }
+        if (ot && ot.base === 'array') {
+          node._type = ot.elem;
+          if (k !== null && Number.isInteger(k) && (k < 0 || k >= ot.size)) {
+            err(`index ${k} is out of bounds for ${typeToString(ot)}; valid indices are 0..${ot.size - 1}`);
+          }
+        } else if (ot && ot.base !== 'any') {
+          err(`indexing requires an array, got ${typeToString(ot)}`);
+          node._type = T_ANY_DIFF();
+        } else {
+          node._type = T_ANY_DIFF();
+        }
         return node;
       }
       case 'Range': {
@@ -986,6 +1194,7 @@ export function checkProgram(ast) {
     if (!t) return true;
     if (t.base === 'void') return false;
     if (t.base === 'record') return false;
+    if (t.base === 'array') return false;
     return true;
   }
 
@@ -993,7 +1202,8 @@ export function checkProgram(ast) {
     const t = node ? node._type : null;
     if (printableType(t)) return;
     err(`${where}: cannot print a value of type ${typeToString(t)}` +
-        (t.base === 'void' ? ' (the call returns no value)' : ''));
+        (t.base === 'void' ? ' (the call returns no value)' : '') +
+        (t.base === 'array' ? "; print its elements with a loop" : ''));
   }
 
   // A void expression cannot be bound: `let x = f()` where `f` returns
@@ -1146,6 +1356,16 @@ export function checkProgram(ast) {
   }
 
   function checkStmt(node, env, fnCtx, opaque = false) {
+    const previousLine = at.line;
+    if (node && Number.isInteger(node.line)) at.line = node.line;
+    try {
+      return checkStmtInner(node, env, fnCtx, opaque);
+    } finally {
+      at.line = previousLine;
+    }
+  }
+
+  function checkStmtInner(node, env, fnCtx, opaque = false) {
     switch (node.kind) {
       case 'Let': {
         if (node.annotation) {
@@ -1155,9 +1375,31 @@ export function checkProgram(ast) {
           node._type = expected;
         } else {
           node.expr = checkExpr(node.expr, env, opaque);
+          reportUnsettledArrays(node.expr);
           requireValue(node.expr, `let '${node.name}'`);
           env.set(node.name, node.expr._type || T_ANY_DIFF());
           node._type = node.expr._type;
+        }
+        return node;
+      }
+      case 'IndexAssign': {
+        if (!env.has(node.name)) {
+          err(`assignment to undeclared variable '${node.name}'`);
+          node.index = checkExpr(node.index, env, opaque);
+          node.expr = checkExpr(node.expr, env, opaque);
+          return node;
+        }
+        const target = env.get(node.name);
+        node.index = expect(node.index, T_INT(), `index into '${node.name}'`, env, opaque);
+        if (!target || target.base !== 'array') {
+          err(`'${node.name}' is not an array; element assignment needs an array`);
+          node.expr = checkExpr(node.expr, env, opaque);
+          return node;
+        }
+        node.expr = expect(node.expr, target.elem, `element of '${node.name}'`, env, opaque);
+        const k = foldConstant(node.index);
+        if (k !== null && Number.isInteger(k) && (k < 0 || k >= target.size)) {
+          err(`index ${k} is out of bounds for '${node.name}' of length ${target.size}; valid indices are 0..${target.size - 1}`);
         }
         return node;
       }
@@ -1207,8 +1449,13 @@ export function checkProgram(ast) {
         node.iter = checkExpr(node.iter, env, opaque);
         const it = node.iter._type;
         if (it?.base === 'range') env.set(node.name, T_INT());
-        else if (it?.base !== 'any') err(`for loop iterates over ${typeToString(it)}; only integer ranges are supported by the checker`);
-        else env.set(node.name, T_ANY_DIFF());
+        else if (it?.base === 'array') {
+          err(`for loop iterates over ${typeToString(it)}; index it instead, e.g. 'for i in 0..${it.size - 1}'`);
+          env.set(node.name, it.elem);
+        } else if (it?.base !== 'any') {
+          err(`for loop iterates over ${typeToString(it)}; only integer ranges are supported by the checker`);
+          env.set(node.name, T_ANY_DIFF());
+        } else env.set(node.name, T_ANY_DIFF());
         checkBlock(node.body, env, fnCtx, opaque);
         return node;
       }
@@ -1481,7 +1728,11 @@ export function checkProgram(ast) {
   }
 
   // ---------- main pass ----------
+  at.line = null;
+  at.declaration = null;
   for (const decl of ast.decls) {
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
     switch (decl.kind) {
       case 'Fn':
       case 'Task': {
@@ -1598,7 +1849,7 @@ export function checkProgram(ast) {
     }
   }
 
-  return { errors, warnings };
+  return { errors, warnings, diagnostics };
 }
 
 function parseUnitChecked(unitStr, err, what) {
@@ -1620,6 +1871,24 @@ function parseUnitChecked(unitStr, err, what) {
 export function resolveTypeRef(ref, ctx, err, what) {
   const fail = err || (() => {});
   if (ref === null || ref === undefined) return T_ANY_DIFF();
+  if (typeof ref === 'object' && ref.array) {
+    const raw = String(ref.array.size);
+    const size = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(size) || size < 1) {
+      fail(`${what}: array length must be a positive integer literal, got '${raw}'`);
+      return { ...T_ANY };
+    }
+    if (size > 1000000) {
+      fail(`${what}: array length ${size} is implausibly large; a fixed array is part of the value, not a data structure`);
+      return { ...T_ANY };
+    }
+    const elem = resolveTypeRef(ref.array.elem, ctx, fail, what);
+    if (!allowedArrayElem(elem)) {
+      fail(`${what}: ${ARRAY_ELEM_REASON}; got ${typeToString(elem)}`);
+      return arrayType(elem, size);
+    }
+    return arrayType(elem, size);
+  }
   if (typeof ref === 'object' && ref.base) {
     // { base: 'real'|'int', unit: 'km/s' }
     const base = ref.base;

@@ -11,7 +11,14 @@ import { UNIT_SCALE } from './units.mjs';
 // the declared units) rather than being silently read as a unit here.
 const KNOWN_UNITS = new Set(Object.keys(UNIT_SCALE));
 
-export class ParseError extends Error {}
+export class ParseError extends Error {
+  constructor(message, line = null, column = null) {
+    super(message);
+    this.name = 'ParseError';
+    this.line = line;
+    this.column = column;
+  }
+}
 
 export function parse(src) {
   const tokens = tokenize(src);
@@ -48,12 +55,20 @@ class Parser {
     return true;
   }
   eat() { return this.toks[this.pos++]; }
+  /** Throw a parse error that names the line, not a character offset. */
+  fail(where, t = this.cur()) {
+    throw new ParseError(
+      `Parser: ${where} at line ${t.line} (position ${t.pos})`, t.line, null
+    );
+  }
+
   expect(type, value) {
     const t = this.cur();
     if (t.type !== type || (value !== undefined && t.value !== value)) {
       const want = value !== undefined ? `${type} '${value}'` : type;
       throw new ParseError(
-        `Parser: expected ${want} but got ${t.type} '${t.value}' at ${t.pos}`
+        `Parser: expected ${want} but got ${t.type} '${t.value}' at line ${t.line} (position ${t.pos})`,
+        t.line
       );
     }
     return this.eat();
@@ -72,6 +87,13 @@ class Parser {
   }
 
   parseDecl() {
+    const start = this.cur();
+    const decl = this.parseDeclBody();
+    if (decl && decl.line === undefined && start) decl.line = start.line;
+    return decl;
+  }
+
+  parseDeclBody() {
     // @derive decorator prefix (Blood-style compile-time codegen)
     // Syntax: @derive <Name> <decl>  — the keyword names the codegen,
     // the following identifier is the name being derived.
@@ -86,7 +108,7 @@ class Parser {
     }
     const t = this.cur();
     if (t.type !== TT.KEYWORD) {
-      throw new ParseError(`Parser: expected declaration keyword at ${t.pos}`);
+      this.fail('expected a declaration keyword', t);
     }
     switch (t.value) {
       case 'space': return this.parseSpace();
@@ -106,7 +128,7 @@ class Parser {
       case 'fn': return this.parseFn(false);
       case 'task': return this.parseFn(true);
       default:
-        throw new ParseError(`Parser: unknown declaration '${t.value}' at ${t.pos}`);
+        this.fail(`unknown declaration '${t.value}'`, t);
     }
   }
 
@@ -125,6 +147,13 @@ class Parser {
   }
 
   parseDim() {
+    const start = this.cur();
+    const dim = this.parseDimBody();
+    if (dim && dim.line === undefined && start) dim.line = start.line;
+    return dim;
+  }
+
+  parseDimBody() {
     const name = this.expect(TT.IDENT).value;
     this.expectPunct(':');
     const typ = this.parseDimType();
@@ -414,6 +443,18 @@ class Parser {
 
   parseTypeRef() {
     const t = this.cur();
+    // Fixed-size array type: [elem; N]. The size is a literal, not an
+    // expression: an array whose length is decided at run time would need a
+    // different value model (and a heap allocation on every constructor), and
+    // neither engine has one.
+    if (t.type === TT.PUNCT && t.value === '[') {
+      this.eat();
+      const elem = this.parseTypeRef();
+      this.expectPunct(';');
+      const sizeTok = this.expect(TT.NUMBER);
+      this.expectPunct(']');
+      return { array: { elem, size: sizeTok.value, line: sizeTok.line } };
+    }
     if (t.type === TT.KEYWORD && (t.value === 'real' || t.value === 'int' || t.value === 'bool')) {
       this.eat();
       // Optional dimensional annotation: real<km>, real<km^3/s^2>, int<...>.
@@ -433,7 +474,7 @@ class Parser {
       this.eat();
       return t.value;
     }
-    throw new ParseError(`Parser: expected type at ${t.pos}`);
+    this.fail('expected a type', t);
   }
 
   // ---- records ( §5 state abstraction, minimal form ) ----
@@ -651,6 +692,13 @@ class Parser {
   }
 
   parseStmt() {
+    const start = this.cur();
+    const stmt = this.parseStmtBody();
+    if (stmt && stmt.line === undefined && start) stmt.line = start.line;
+    return stmt;
+  }
+
+  parseStmtBody() {
     const t = this.cur();
     if (t.type === TT.KEYWORD) {
       switch (t.value) {
@@ -684,7 +732,32 @@ class Parser {
         case 'contract': return this.parseContract();
         case 'service': return this.parseService();
         default:
-          throw new ParseError(`Parser: unexpected keyword '${t.value}' at ${t.pos}`);
+          this.fail(`unexpected keyword '${t.value}'`, t);
+      }
+    }
+    // element assignment: Ident [ expr ] = expr
+    // `==` is a distinct token, so `a[i] == x` never matches this lookahead.
+    if (t.type === TT.IDENT && this.peek(1).type === TT.PUNCT && this.peek(1).value === '[') {
+      let depth = 0;
+      let j = 1;
+      for (; this.pos + j < this.toks.length; j++) {
+        const tk = this.peek(j);
+        if (tk.type === TT.PUNCT && tk.value === '[') depth++;
+        else if (tk.type === TT.PUNCT && tk.value === ']') {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      const after = this.peek(j + 1);
+      if (after && after.type === TT.PUNCT && after.value === '=') {
+        const name = this.eat().value;
+        this.eat(); // '['
+        const index = this.parseExpr();
+        this.expectPunct(']');
+        this.expectPunct('=');
+        const expr = this.parseExpr();
+        this.optSemi();
+        return { kind: 'IndexAssign', name, index, expr };
       }
     }
     // assignment: Ident = expr
@@ -955,6 +1028,13 @@ class Parser {
   }
 
   parsePrimary() {
+    const line = this.cur() ? this.cur().line : null;
+    const expr = this.parsePrimaryBody();
+    if (expr && expr.line === undefined && line !== null) expr.line = line;
+    return expr;
+  }
+
+  parsePrimaryBody() {
     const t = this.cur();
     if (t.type === TT.NUMBER) {
       this.eat();
@@ -1020,6 +1100,16 @@ class Parser {
       this.expectPunct(')');
       return expr;
     }
+    if (t.type === TT.PUNCT && t.value === '[') {
+      this.eat();
+      const elements = [];
+      while (!this.at(TT.PUNCT, ']') && !this.at(TT.EOF)) {
+        elements.push(this.parseExpr());
+        if (!this.at(TT.PUNCT, ']')) this.expectPunct(',');
+      }
+      this.expectPunct(']');
+      return { kind: 'ArrayLit', elements };
+    }
     if (t.type === TT.IDENT) {
       // Record literal: KnownRecordName { field: expr, ... }
       if (this.recordNames.has(t.value) && /[A-Z]/.test(t.value[0]) &&
@@ -1040,13 +1130,12 @@ class Parser {
       this.eat();
       return { kind: 'Ident', name: t.value };
     }
-    throw new ParseError(`Parser: unexpected token ${t.type} '${t.value}' at ${t.pos}`);
+    this.fail(`unexpected token ${t.type} '${t.value}'`, t);
   }
 
   expectEOF() {
     if (!this.at(TT.EOF)) {
-      const t = this.cur();
-      throw new ParseError(`Parser: trailing input '${t.value}' at ${t.pos}`);
+      this.fail(`trailing input '${this.cur().value}'`, this.cur());
     }
   }
 }

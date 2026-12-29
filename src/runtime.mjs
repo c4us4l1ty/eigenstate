@@ -42,7 +42,36 @@ export function formatNumber(x) {
 export function formatValue(v) {
   if (typeof v === 'number') return formatNumber(v);
   if (typeof v === 'boolean') return v ? 'true' : 'false';
+  // An array prints like a list. The checker refuses `print <array>` outright
+  // (there is no agreed formatting contract between the engines), so this is
+  // for error messages and for the unchecked interpreter path only.
+  if (Array.isArray(v)) return `[${v.map(formatValue).join(', ')}]`;
   return String(v);
+}
+
+/**
+ * Arrays are values, not references.
+ *
+ * Rust copies a `[T; N]` on assignment, on argument passing and on return, so
+ * the interpreter must too — otherwise `let out = dv; out[0] = …` would change
+ * the caller's array here and not in the binary. Elements are scalars, so a
+ * shallow slice is a full copy.
+ */
+export function copyValue(v) {
+  return Array.isArray(v) ? v.slice() : v;
+}
+
+/** One bounds rule, shared by reads and writes, with the same message shape. */
+function checkIndex(array, idx, length) {
+  if (!Array.isArray(array)) {
+    throw new RuntimeError(`indexing requires an array, got ${typeof array === 'number' ? 'a number' : typeof array}`);
+  }
+  if (typeof idx !== 'number' || !Number.isInteger(idx)) {
+    throw new RuntimeError(`array index must be an integer, got ${formatValue(idx)}`);
+  }
+  if (idx < 0 || idx >= length) {
+    throw new RuntimeError(`index ${idx} is out of bounds for an array of length ${length}`);
+  }
 }
 
 export class RuntimeError extends Error {
@@ -125,6 +154,11 @@ export async function evalExpr(node, env, services, rt) {
       }
       return out;
     }
+    case 'ArrayLit': {
+      const out = [];
+      for (const e of node.elements) out.push(await evalExpr(e, env, services, rt));
+      return out;
+    }
     case 'Binary': return await evalBinary(node, env, services, rt);
     case 'Unary': {
       const v = await evalExpr(node.operand, env, services, rt);
@@ -142,6 +176,10 @@ export async function evalExpr(node, env, services, rt) {
     case 'Index': {
       const obj = await evalExpr(node.object, env, services, rt);
       const idx = await evalExpr(node.index, env, services, rt);
+      checkIndex(obj, idx, Array.isArray(obj) ? obj.length : 0);
+      // A fixed array holds a fixed number of elements; the declared length is
+      // the type's, and the runtime value always has it (the checker inserts
+      // no resizing), so the value's own length is the right bound.
       return obj[idx];
     }
     case 'Call': return await evalCall(node, env, services, rt);
@@ -248,7 +286,7 @@ async function evalCall(node, env, services, rt) {
   } else {
     throw new RuntimeError('Invalid call target');
   }
-  const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+  const args = (await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)))).map(copyValue);
   checkCapabilityGate(fn, rt);
   return await rt.callFn(fn, args, env, services);
 }
@@ -265,11 +303,19 @@ export class ReturnSignal {
 export async function evalStmt(node, env, services, rt) {
   switch (node.kind) {
     case 'Let': {
-      env[node.name] = await evalExpr(node.expr, env, services, rt);
+      env[node.name] = copyValue(await evalExpr(node.expr, env, services, rt));
       return null;
     }
     case 'Assign': {
-      env[node.name] = await evalExpr(node.expr, env, services, rt);
+      env[node.name] = copyValue(await evalExpr(node.expr, env, services, rt));
+      return null;
+    }
+    case 'IndexAssign': {
+      const target = env[node.name];
+      const idx = await evalExpr(node.index, env, services, rt);
+      const value = await evalExpr(node.expr, env, services, rt);
+      checkIndex(target, idx, Array.isArray(target) ? target.length : 0);
+      target[idx] = value;
       return null;
     }
     case 'ExprStmt':
@@ -280,7 +326,7 @@ export async function evalStmt(node, env, services, rt) {
       return null;
 
     case 'Return':
-      throw new ReturnSignal(node.expr !== null ? await evalExpr(node.expr, env, services, rt) : null);
+      throw new ReturnSignal(node.expr !== null ? copyValue(await evalExpr(node.expr, env, services, rt)) : null);
 
     case 'If': {
       const test = truthy(await evalExpr(node.test, env, services, rt));

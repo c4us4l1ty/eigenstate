@@ -34,6 +34,13 @@ export const TOOL = { version: '0.2.0', esir: 'v0.2.0', lineage: LINEAGE_VERSION
 /** Keys that carry checker annotations rather than source meaning. */
 const isAnnotation = (k) => k.startsWith('_');
 
+// Position fields are how a diagnostic finds its line, not what the program
+// means. Reformating a file, or moving a declaration, must not invalidate a
+// cached result — so a digest never folds in where something was written.
+// (This is why adding line tracking to the lexer did not change any digest.)
+const POSITION_FIELDS = new Set(['line', 'column', 'pos', 'offset', 'span']);
+const isPosition = (k) => POSITION_FIELDS.has(k);
+
 /**
  * Canonical JSON: object keys sorted, `undefined` dropped, annotations removed.
  * Two trees with the same meaning produce the same string.
@@ -47,7 +54,9 @@ export function canonical(value) {
     return JSON.stringify(value === undefined ? null : value);
   }
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  const keys = Object.keys(value).filter((k) => !isAnnotation(k) && value[k] !== undefined).sort();
+  const keys = Object.keys(value)
+    .filter((k) => !isAnnotation(k) && !isPosition(k) && value[k] !== undefined)
+    .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
 }
 
@@ -72,7 +81,7 @@ export function sourceShape(value) {
   const derived = DERIVED_FIELDS[value.kind];
   const out = {};
   for (const [k, v] of Object.entries(value)) {
-    if (isAnnotation(k)) continue;
+    if (isAnnotation(k) || isPosition(k)) continue;
     if (derived && derived.has(k)) continue;
     out[k] = sourceShape(v);
   }
