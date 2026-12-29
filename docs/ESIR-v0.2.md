@@ -808,7 +808,14 @@ shortcut would have made it false:
    `floor`/`ceil` stay outside: a step function's interval image is the whole
    line unless the box happens to miss the step, which prunes nothing and
    proves nothing.
-5. **Some enclosures are newer than the others.** `exp`, `log`, `sin` and `cos`
+5. **Constraints narrow before they prune.** A box that survived refutation is
+   bisected per dimension and any half whose constraints are definitely false is
+   dropped, up to six halvings per dimension (`narrowBox`). Both engines run the
+   same loop with the same round count, because a different box is a different
+   certificate. This is box consistency; it uses only the forward enclosure and
+   the refutation test above, so it adds no new way to be unsound — and the test
+   that pins it samples the box and requires every feasible point to survive.
+6. **Some enclosures are newer than the others.** `exp`, `log`, `sin` and `cos`
    became enclosable in the same slice that moved branch and bound into the
    emitted backend (`src/interval.mjs`). `exp`/`log` are monotone, so the image
    of a box is the image of its ends; `sin`/`cos` additionally check whether the
@@ -822,7 +829,7 @@ shortcut would have made it false:
 
 | program | space | result |
 |---|---|---|
-| `examples/certified_beam.es` | 2 reals, h³w ≥ 2e-4, minimize h·w | `certified_optimal`, area 0.0043105 at h = 0.21553, w = 0.02, **proven gap ≤ 1e-5**, 109 boxes, 335 exact evaluations |
+| `examples/certified_beam.es` | 2 reals, h³w ≥ 2e-4, minimize h·w | `certified_optimal`, area 0.0043105 at h = 0.21553, w = 0.02, **proven gap ≤ 1e-5**, 81 boxes, 251 exact evaluations, 44 halvings discarded by propagation |
 | bowl, 2 reals, dense feasible set | x² + y² ≤ 4, minimize (x-0.5)² + (y+0.25)² | `certified_optimal`, objective 0 at (0.5, -0.25), **21 boxes**, 71 evaluations |
 | same space, budget 4 | — | `certified_gap` 0.005 with incumbent 0.005; the true optimum is 0 and `inc - gap ≤ 0` holds |
 | `x > 2` over `[0, 1]` | — | `proven_infeasible`, 1 box |
@@ -840,10 +847,18 @@ whole of it.
   version, so "certified within 1e-5" is a statement modulo float noise of the
   objective's own evaluation. With tolerances ≫ 1e-12 this is immaterial; it is
   not zero, and it is not hidden.
-- Feasibility is refuted soundly but not *propagated*: a box that survives keeps
-  its full extent, so an objective that is only interesting near a constraint
-  boundary converges more slowly than constraint propagation would allow. The
-  guarantee is unaffected; the box count is.
+- Constraint propagation is **box consistency, not HC4.** A surviving box is
+  narrowed before it is sampled: bisect a dimension, refute a half with the same
+  three-valued test that prunes boxes, keep the other, up to six halvings per
+  dimension (§1.13 rule 6). A half is discarded *only* when a constraint line is
+  definitely false over it, so the narrowed box still contains every feasible
+  point of the original and the guarantee is unchanged — the count moves, not the
+  claim. On the beam that is 109 → 81 boxes and 335 → 251 exact evaluations with
+  the same gap and the same incumbent, and 44 halvings are reported as
+  `narrowed`. What this is *not*: an inverse (HC4-revise) pass, which would narrow
+  in one traversal rather than by halving and would help more on constraints with
+  many variables. That remains future work, and the report distinguishes the two:
+  `narrowed` counts halvings, `pruned_infeasible` counts boxes killed outright.
 - **The strategy is no longer the interpreter's alone.** The emitted Rust runs
   the same best-first box search over the same outward-rounded enclosures:
   `src/codegen/rust.mjs` emits the interval arithmetic, the sampler that picks
@@ -1083,7 +1098,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 2. Status lattice | **Done** for printing and refusal-by-name. The backend's refusals now come from the IR rather than a private list, but the refusal is still a *kind* table (`BACKEND_SUPPORT.refusedKinds`), not a read of each node's status lattice entry. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
-| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. The interpreter encloses `exp`/`log`/`sin`/`cos` as well; the backend refuses those by name until one enclosure implementation is shared by both (§1.13). Still missing: constraint *propagation* (constraints prune boxes, they do not narrow them), `floor`/`ceil` enclosures, and any gradient-based strategy. |
+| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. The interpreter encloses `exp`/`log`/`sin`/`cos` as well; the backend refuses those by name until one enclosure implementation is shared by both (§1.13). Constraints now *narrow* boxes as well as prune them (box consistency, both engines, reported as `narrowed`); HC4 inverse propagation is still missing, as are `floor`/`ceil` enclosures and any gradient-based strategy. |
 | 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's

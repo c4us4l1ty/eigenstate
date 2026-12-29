@@ -172,6 +172,26 @@ fn eig_split_box(b: &Vec<EigCoord>) -> Option<(Vec<EigCoord>, Vec<EigCoord>)> {
         }
     }
 }
+fn eig_split_at(b: &Vec<EigCoord>, i: usize) -> Option<(Vec<EigCoord>, Vec<EigCoord>)> {
+    let c = *b.get(i)?;
+    if eig_settled(c) { return None; }
+    match c {
+        EigCoord::Real { lo, hi } => {
+            let m = if lo.is_finite() && hi.is_finite() { lo + (hi - lo) / 2.0 } else { lo };
+            if !(m > lo && m < hi) { return None; }
+            let mut left = b.clone(); left[i] = EigCoord::Real { lo, hi: m };
+            let mut right = b.clone(); right[i] = EigCoord::Real { lo: m, hi };
+            Some((left, right))
+        }
+        EigCoord::Int { lo, hi } => {
+            if hi - lo < 1 { return None; }
+            let m = lo + (hi - lo) / 2;
+            let mut left = b.clone(); left[i] = EigCoord::Int { lo, hi: m };
+            let mut right = b.clone(); right[i] = EigCoord::Int { lo: m + 1, hi };
+            Some((left, right))
+        }
+    }
+}
 fn eig_js_round(x: f64) -> f64 {
     if !x.is_finite() { return x; }
     let f = x.floor();
@@ -304,6 +324,7 @@ struct EigCert {
     remaining: usize,
     pruned_by_bound: usize,
     pruned_infeasible: usize,
+    narrowed: usize,
     status: &'static str,
 }
 fn eig_check_0_stiff_enough_0(cfg: &EigSpace_beam) -> bool { ((((cfg.h * cfg.h) * cfg.h) * cfg.w) >= 0.0002f64) }
@@ -330,6 +351,7 @@ fn eig_cert_json_0(c: &EigCert) -> String {
     s.push_str(&format!("\"remaining\":{},", c.remaining));
     s.push_str(&format!("\"pruned_by_bound\":{},", c.pruned_by_bound));
     s.push_str(&format!("\"pruned_infeasible\":{},", c.pruned_infeasible));
+    s.push_str(&format!("\"narrowed\":{},", c.narrowed));
     s.push_str(&format!("\"status\":\"{}\",", c.status));
     s.push_str("\"objective\":\"area\",");
     s.push_str("\"direction\":\"minimize\",");
@@ -372,6 +394,22 @@ fn eig_bounds_0(b: &Vec<EigCoord>, sign: f64) -> (f64, f64) {
     let enc = eig_iv_obj_0(b);
     if sign == 1.0 { (enc.hi, enc.lo) } else { (-enc.lo, -enc.hi) }
 }
+fn eig_narrow_0(b: &Vec<EigCoord>, narrowed: &mut usize) -> Option<Vec<EigCoord>> {
+    let mut cur = b.clone();
+    for i in 0..cur.len() {
+        for _ in 0..6usize {
+            let parts = match eig_split_at(&cur, i) { Some(p) => p, None => break };
+            let (left, right) = parts;
+            if eig_refutable_0(&left) {
+                if eig_refutable_0(&right) { return None; }
+                cur = right; *narrowed += 1; continue;
+            }
+            if eig_refutable_0(&right) { cur = left; *narrowed += 1; continue; }
+            break;
+        }
+    }
+    Some(cur)
+}
 fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_beam, [f64; 1])>, Option<String>, Option<EigCert>) {
     let sign: f64 = if false { -1.0 } else { 1.0 };
     let mut evaluated: usize = 0;
@@ -380,8 +418,10 @@ fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_beam, [f64; 1])
     let mut pruned_by_bound: usize = 0;
     let mut pruned_infeasible: usize = 0;
     let mut exhausted = false;
+    let mut narrowed: usize = 0;
     let mut incumbent: Option<(EigSpace_beam, f64)> = None;
-    let root = eig_initial_box_0();
+    let root_raw = eig_initial_box_0();
+    let root = match eig_narrow_0(&root_raw, &mut narrowed) { Some(b) => b, None => root_raw.clone() };
     for vals in eig_sample_values(&root, 12) {
         let cfg = eig_cfg_0(&vals);
         if let Err(e) = eig_consider_0(&cfg, &mut evaluated, &mut incumbent, sign) {
@@ -413,6 +453,10 @@ fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_beam, [f64; 1])
         for child in [children.0, children.1] {
             boxes += 1;
             splits += 1;
+            let child = match eig_narrow_0(&child, &mut narrowed) {
+                Some(b) => b,
+                None => { pruned_infeasible += 1; continue; }
+            };
             for vals in eig_sample_values(&child, 3) {
                 let cfg = eig_cfg_0(&vals);
                 if let Err(e) = eig_consider_0(&cfg, &mut evaluated, &mut incumbent, sign) {
@@ -435,7 +479,7 @@ fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_beam, [f64; 1])
         budget: 20000usize,
         gap, boxes, splits, evaluated,
         remaining: heap.size(),
-        pruned_by_bound, pruned_infeasible, status,
+        pruned_by_bound, pruned_infeasible, narrowed, status,
     };
     let mut scored: Vec<(EigSpace_beam, [f64; 1])> = Vec::new();
     if let Some((cfg, v)) = incumbent { scored.push((cfg, [v])); }

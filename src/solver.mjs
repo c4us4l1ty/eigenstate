@@ -345,6 +345,17 @@ function paretoFront(candidates, objectives) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Bisections per dimension when constraints narrow a box (src/certify.mjs).
+ *
+ * Six is a budget, not a depth: each round costs two refutation checks and can
+ * only discard a half the constraints have already disproved, so a larger number
+ * narrows further at a linear cost in enclosure work. The emitted backend uses
+ * the same constant, because a different one would give a different box, hence a
+ * different certificate.
+ */
+const NARROW_ROUNDS = 6;
+
+/**
  * Run branch and bound for `strategy certify` and return the incumbent plus the
  * proof status (ESIR-v0.2 §1.13).
  *
@@ -397,6 +408,14 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
     return false;
   };
 
+  // Constraint propagation narrows a box before anything is sampled in it
+  // (src/certify.mjs narrowBox). With no constraint line there is nothing to
+  // narrow against, and the loop would spend enclosure work to learn nothing —
+  // the emitted backend makes the same decision from the same data, so the
+  // certificate stays identical.
+  const constraintLines = constraintNames.reduce(
+    (n, name) => n + ((rt.constraints.get(name) || { body: [] }).body || []).length, 0);
+
   const outcome = await branchAndBound(dims, {
     tolerance: strategy.tolerance,
     budget: strategy.budget,
@@ -405,6 +424,7 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
     value: (cfg) => evaluateObjective(cfg, objective, env, rt),
     enclose: encloseObjective,
     refutable,
+    narrowRounds: constraintLines > 0 ? NARROW_ROUNDS : 0,
   });
 
   return {

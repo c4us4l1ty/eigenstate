@@ -67,6 +67,7 @@ struct EigCert {
     remaining: usize,
     pruned_by_bound: usize,
     pruned_infeasible: usize,
+    narrowed: usize,
     status: &'static str,
 }
 fn eig_check_0_payload_envelope_0(cfg: &EigSpace_envelope) -> bool { (cfg.payload <= (60.0f64 - (0.1f64 * (cfg.altitude - 200.0f64)))) }

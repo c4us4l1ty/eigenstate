@@ -988,7 +988,9 @@ constraint propagation and enclosures for the rest of the builtin surface
 runs branch and bound and proves the same bound (`certified_parity.test.mjs`),
 and the interpreter encloses `exp`/`log`/`sin`/`cos` (the backend refuses those
 by name until one enclosure implementation is shared, because two libms would
-mean two different "proven" gaps); constraint propagation is still open; (b) a
+mean two different "proven" gaps); constraints now narrow boxes as well as
+pruning them (box consistency, both engines, reported as `narrowed`) — HC4
+inverse propagation is the next step on that axis, not a gap in the claim; (b) a
 backend that is not Rust, now that the IR is
 actually sufficient — MLIR/LLVM investigation comes after that, not before, since
 a downstream backend cannot compensate for a missing semantic layer.

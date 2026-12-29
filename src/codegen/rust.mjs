@@ -1195,6 +1195,28 @@ function certifyPrelude() {
   L.push('        }');
   L.push('    }');
   L.push('}');
+  // Halve one chosen dimension (the narrowing loop needs the other halves of a
+  // named axis; `eig_split_box` picks the widest one itself).
+  L.push('fn eig_split_at(b: &Vec<EigCoord>, i: usize) -> Option<(Vec<EigCoord>, Vec<EigCoord>)> {');
+  L.push('    let c = *b.get(i)?;');
+  L.push('    if eig_settled(c) { return None; }');
+  L.push('    match c {');
+  L.push('        EigCoord::Real { lo, hi } => {');
+  L.push('            let m = if lo.is_finite() && hi.is_finite() { lo + (hi - lo) / 2.0 } else { lo };');
+  L.push('            if !(m > lo && m < hi) { return None; }');
+  L.push('            let mut left = b.clone(); left[i] = EigCoord::Real { lo, hi: m };');
+  L.push('            let mut right = b.clone(); right[i] = EigCoord::Real { lo: m, hi };');
+  L.push('            Some((left, right))');
+  L.push('        }');
+  L.push('        EigCoord::Int { lo, hi } => {');
+  L.push('            if hi - lo < 1 { return None; }');
+  L.push('            let m = lo + (hi - lo) / 2;');
+  L.push('            let mut left = b.clone(); left[i] = EigCoord::Int { lo, hi: m };');
+  L.push('            let mut right = b.clone(); right[i] = EigCoord::Int { lo: m + 1, hi };');
+  L.push('            Some((left, right))');
+  L.push('        }');
+  L.push('    }');
+  L.push('}');
   // `Math.round`: half **up**, not half away from zero. Rust's `f64::round` is
   // half-away-from-zero, which differs exactly on the values a split produces.
   L.push('fn eig_js_round(x: f64) -> f64 {');
@@ -1331,6 +1353,7 @@ function certifyStruct() {
     '    remaining: usize,',
     '    pruned_by_bound: usize,',
     '    pruned_infeasible: usize,',
+    '    narrowed: usize,',
     '    status: &\'static str,',
     '}',
   ];
@@ -1556,6 +1579,30 @@ function emitCertifySearch(ctx) {
   L.push('    if sign == 1.0 { (enc.hi, enc.lo) } else { (-enc.lo, -enc.hi) }');
   L.push('}');
 
+  // Constraint propagation (src/certify.mjs narrowBox): bisect a dimension,
+  // discard a half the constraints have already refuted, keep the other. Same
+  // round count, same order of refutation calls, same early exit when both
+  // halves are refuted — the box the search then splits has to be the same box
+  // in both engines or the certificates differ, and a certificate that differs
+  // is not a proof of the same thing.
+  const narrowRounds = refutableParts.length > 0 ? 6 : 0;
+  L.push(`fn eig_narrow_${idx}(b: &Vec<EigCoord>${profParam}, narrowed: &mut usize) -> Option<Vec<EigCoord>> {`);
+  L.push('    let mut cur = b.clone();');
+  L.push('    for i in 0..cur.len() {');
+  L.push(`        for _ in 0..${narrowRounds}usize {`);
+  L.push('            let parts = match eig_split_at(&cur, i) { Some(p) => p, None => break };');
+  L.push('            let (left, right) = parts;');
+  L.push(`            if eig_refutable_${idx}(&left${profArg}) {`);
+  L.push(`                if eig_refutable_${idx}(&right${profArg}) { return None; }`);
+  L.push('                cur = right; *narrowed += 1; continue;');
+  L.push('            }');
+  L.push(`            if eig_refutable_${idx}(&right${profArg}) { cur = left; *narrowed += 1; continue; }`);
+  L.push('            break;');
+  L.push('        }');
+  L.push('    }');
+  L.push('    Some(cur)');
+  L.push('}');
+
   const tolerance = decl.tolerance;
   // The IR carries the author's budget; the interpreter's default applies when
   // the source did not name one (src/certify.mjs DEFAULT_CERTIFY_BUDGET).
@@ -1572,8 +1619,10 @@ function emitCertifySearch(ctx) {
   L.push('    let mut pruned_by_bound: usize = 0;');
   L.push('    let mut pruned_infeasible: usize = 0;');
   L.push('    let mut exhausted = false;');
+  L.push('    let mut narrowed: usize = 0;');
   L.push(`    let mut incumbent: Option<(${structName}, f64)> = None;`);
-  L.push(`    let root = eig_initial_box_${idx}();`);
+  L.push(`    let root_raw = eig_initial_box_${idx}();`);
+  L.push(`    let root = match eig_narrow_${idx}(&root_raw${profArg}, &mut narrowed) { Some(b) => b, None => root_raw.clone() };`);
   L.push('    for vals in eig_sample_values(&root, 12) {');
   L.push(`        let cfg = eig_cfg_${idx}(&vals);`);
   L.push(`        if let Err(e) = eig_consider_${idx}(&cfg${profArg}, &mut evaluated, &mut incumbent, sign) {`);
@@ -1605,6 +1654,10 @@ function emitCertifySearch(ctx) {
   L.push('        for child in [children.0, children.1] {');
   L.push('            boxes += 1;');
   L.push('            splits += 1;');
+  L.push(`            let child = match eig_narrow_${idx}(&child${profArg}, &mut narrowed) {`);
+  L.push('                Some(b) => b,');
+  L.push('                None => { pruned_infeasible += 1; continue; }');
+  L.push('            };');
   L.push('            for vals in eig_sample_values(&child, 3) {');
   L.push(`                let cfg = eig_cfg_${idx}(&vals);`);
   L.push(`                if let Err(e) = eig_consider_${idx}(&cfg${profArg}, &mut evaluated, &mut incumbent, sign) {`);
@@ -1627,7 +1680,7 @@ function emitCertifySearch(ctx) {
   L.push(`        budget: ${budget}usize,`);
   L.push('        gap, boxes, splits, evaluated,');
   L.push('        remaining: heap.size(),');
-  L.push('        pruned_by_bound, pruned_infeasible, status,');
+  L.push('        pruned_by_bound, pruned_infeasible, narrowed, status,');
   L.push('    };');
   L.push('    let mut scored: Vec<(' + structName + ', [f64; ' + N + '])> = Vec::new();');
   L.push('    if let Some((cfg, v)) = incumbent { scored.push((cfg, [v])); }');
@@ -1679,6 +1732,7 @@ function certifyRecordJson(idx, objectiveName, direction) {
   L.push('    s.push_str(&format!("\\"remaining\\":{},", c.remaining));');
   L.push('    s.push_str(&format!("\\"pruned_by_bound\\":{},", c.pruned_by_bound));');
   L.push('    s.push_str(&format!("\\"pruned_infeasible\\":{},", c.pruned_infeasible));');
+  L.push('    s.push_str(&format!("\\"narrowed\\":{},", c.narrowed));');
   L.push('    s.push_str(&format!("\\"status\\":\\"{}\\",", c.status));');
   L.push(`    s.push_str("\\"objective\\":\\"${escString(objectiveName)}\\",");`);
   L.push(`    s.push_str("\\"direction\\":\\"${direction}\\",");`);

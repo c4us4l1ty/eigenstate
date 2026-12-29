@@ -69,6 +69,7 @@ struct EigCert {
     remaining: usize,
     pruned_by_bound: usize,
     pruned_infeasible: usize,
+    narrowed: usize,
     status: &'static str,
 }
 fn eig_check_0_reasonable_0(cfg: &EigSpace_thermal) -> bool { ((cfg.thickness / (cfg.conductivity * cfg.area)) <= 2.0f64) }
