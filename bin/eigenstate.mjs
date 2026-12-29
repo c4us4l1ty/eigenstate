@@ -62,6 +62,8 @@ Usage:
      Check, then run the eigenstate design-space searches.
   eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>]
      Compile to a standalone native binary via the Rust backend.
+     --support prints what this backend lowers, treats as inert, and refuses
+     by name for the given program (the same decision the compiler acts on).
   eigenstate esir <file.es> [--json]
      Check, then print the ESIR semantic graph: transforms, dependencies,
      effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
@@ -80,6 +82,7 @@ function parseFlags(args) {
     if (a === '--resolution') { flags.resolution = Number(args[++i]); }
     else if (a === '--json') { flags.json = true; }
     else if (a === '--quiet') { flags.quiet = true; }
+    else if (a === '--support') { flags.support = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
@@ -239,6 +242,21 @@ async function compileCmd(args) {
     process.exit(1);
   }
   const ast = loadProgram(files[0]);
+  if (flags.support) {
+    // ESIR-v0.1 §10.3: a backend's supported subset is data, printed by
+    // `eigenstate compile`, not a prose promise. This prints exactly the
+    // decision the compiler will act on.
+    const checked = enforceCheck(ast, files[0]);
+    const ir = buildEsir(checked, { source: files[0], checked: true });
+    const native = ir.support.native;
+    console.log(`native backend (rust) on ${files[0]}:`);
+    console.log(`  lowers:          ${native.lowered.join(', ')}`);
+    console.log(`  inert:           ${native.inert.join(', ')}`);
+    console.log(native.refused.length
+      ? `  refuses by name: ${native.refused.join(', ')}`
+      : `  refuses by name: (nothing: this program is fully lowered)`);
+    return;
+  }
   const resolution = flags.resolution ?? 16;
   let rustSrc;
   try {

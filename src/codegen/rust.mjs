@@ -17,7 +17,7 @@
 // registration-only role in the interpreter's main path.
 
 import { assertChecked } from '../check.mjs';
-import { ESIR_VERSION } from '../esir.mjs';
+import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
 import { describeExpr } from '../exprtext.mjs';
 import { foldConstant } from '../solver.mjs';
 
@@ -71,45 +71,6 @@ function rustTypeOf(t, what) {
   }
 }
 
-const UNSUPPORTED_KINDS = new Map([
-  ['Admit', 'admit'], ['Refuse', 'refuse'], ['Observe', 'observe'],
-  ['Fit', 'fit'], ['Replay', 'replay'], ['Provide', 'provide'],
-  ['Scope', 'scope'], ['race', 'race'], ['par', 'par'],
-  ['Race', 'race'], ['Par', 'par'], ['Service', 'service'], ['Store', 'store'],
-  ['Index', 'indexing'],
-]);
-
-function collectUnsupported(ast) {
-  const found = [];
-  const rangeNodes = new Set();
-  (function markRanges(node) {
-    if (!node || typeof node !== 'object') return;
-    if (node.kind === 'For' && node.iter) rangeNodes.add(node.iter);
-    for (const v of Object.values(node)) {
-      if (Array.isArray(v)) v.forEach(markRanges);
-      else if (v && typeof v === 'object') markRanges(v);
-    }
-  })(ast);
-  (function walk(node) {
-    if (!node || typeof node !== 'object') return;
-    if (typeof node.kind === 'string') {
-      if (UNSUPPORTED_KINDS.has(node.kind)) found.push(UNSUPPORTED_KINDS.get(node.kind));
-      if (node.kind === 'Range' && !rangeNodes.has(node)) found.push('range value');
-      if (node.kind === 'Call' && node.callee?.kind === 'Ident' &&
-          (node.callee.name === 'len' || node.callee.name === 'push')) {
-        found.push(`builtin '${node.callee.name}'`);
-      }
-    }
-    for (const v of Object.values(node)) {
-      if (Array.isArray(v)) v.forEach(walk);
-      else if (v && typeof v === 'object') walk(v);
-    }
-  })(ast);
-  // Service declarations only matter if used; the declaration itself was
-  // collected above. Deduplicate, preserving order.
-  return [...new Set(found)];
-}
-
 function cfgFieldsOf(node, out = new Set()) {
   if (!node || typeof node !== 'object') return out;
   if (node.kind === 'Field' && node.object?.kind === 'Ident' && node.object.name === 'cfg') {
@@ -125,7 +86,18 @@ function cfgFieldsOf(node, out = new Set()) {
 export function compileRust(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
   assertChecked(ast);
-  const unsupported = collectUnsupported(ast);
+  // Structure and metadata come from ESIR; expression bodies still travel as
+  // AST nodes (the IR links them rather than copying them). Where the two
+  // disagreed — objective names, strategy, sample budget, cost model — the IR
+  // is now the single source, and `tests/codegen_snapshot.test.mjs` proves the
+  // generated Rust is byte-identical to the pre-IR generator.
+  const ir = options.ir || buildEsir(ast, { checked: true });
+  // The supported subset is data, not a second walk: ESIR owns the table
+  // (src/esir.mjs, `BACKEND_SUPPORT`) and reports what this backend cannot
+  // lower, in first-use order. `eigenstate compile --support` prints the same
+  // decision without compiling.
+  const unsupported = (options.ir && options.ir.support.native.refused)
+    || backendRefusals(ast, 'native');
   if (unsupported.length > 0) {
     throw new Error(
       'codegen: the native backend does not yet lower: ' + unsupported.join(', ') +
@@ -424,7 +396,8 @@ export function compileRust(ast, options = {}) {
     if (!space) throw new Error(`codegen: unknown space '${decl.space}'`);
     const structName = `EigSpace_${escIdent(space.name)}`;
     const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
-    const objName = (o, j) => o._name || o.name || (j === 0 ? 'objective' : `objective_${j + 1}`);
+    const irSearch = ir.module.searches[idx];
+    const objName = (o, j) => irSearch.objectives[j].name;
     const dimNames = new Set(space.dims.map((d) => d.name));
     decl.subjectTo.forEach((cname) => {
       const c = constraints.get(cname);
@@ -458,7 +431,7 @@ export function compileRust(ast, options = {}) {
     lines.push(`fn eig_search_${idx}() -> (usize, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
     lines.push(`    let all = eig_sample_${escIdent(space.name)}();`);
     lines.push(`    let total = all.len();`);
-    const strat = decl.strategy || { name: 'grid', k: null };
+    const strat = { name: irSearch.strategy, k: irSearch.sampleBudget };
     if (strat.name === 'subsample') {
       lines.push(`    let idx: Vec<usize> = eig_subsample_indices(total, ${strat.k});`);
     } else {
@@ -527,6 +500,7 @@ export function compileRust(ast, options = {}) {
   searches.forEach((decl, idx) => {
     const space = spaces.get(decl.space);
     const structName = `EigSpace_${escIdent(space.name)}`;
+    const irSearch = ir.module.searches[idx];
     lines.push(`    {`);
     lines.push(`        let (total, considered, admissible, result, search_error) = eig_search_${idx}();`);
     if (decl.profile) lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
@@ -552,13 +526,16 @@ export function compileRust(ast, options = {}) {
     // the strategy and what it guarantees, the declared cost model and its
     // calibration, and the provenance of this run. Built as JSON here and
     // injected as one escaped literal so no hand-written escaping can drift.
-    const strat = decl.strategy || { name: 'grid', k: null };
     const metaJson = JSON.stringify({
-      strategy: strat.name,
-      guarantee: strat.name === 'subsample' ? 'best_of_k_sampled_points' : 'optimal_over_sampled_points',
-      sample: strat.name === 'subsample' ? { k: strat.k } : null,
-      cost_model: decl.cost
-        ? { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration }
+      strategy: irSearch.strategy,
+      guarantee: irSearch.guarantee,
+      sample: irSearch.strategy === 'subsample' ? { k: irSearch.sampleBudget } : null,
+      cost_model: irSearch.objectives.length > 0 && irSearch.objectives[0].costModel
+        ? {
+          name: irSearch.objectives[0].costModel,
+          unit: irSearch.objectives[0].unit,
+          calibration: irSearch.objectives[0].calibration,
+        }
         : null,
       provenance: {
         backend: 'native',
@@ -586,7 +563,7 @@ export function compileRust(ast, options = {}) {
       }
     });
     const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
-    const objName = (o, j) => o._name || o.name || (j === 0 ? 'objective' : `objective_${j + 1}`);
+    const objName = (o, j) => irSearch.objectives[j].name;
     lines.push(`            js.push_str("},\\"objective\\":");`);
     lines.push(`            js.push_str(&eig_json_f64(values.first().copied().unwrap_or(0.0)));`);
     lines.push(`            js.push_str(",\\"objectives\\":{");`);
