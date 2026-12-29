@@ -1,0 +1,6 @@
+{
+  "files.associations": {
+    "**/*.es": "eigenstate",
+    "**/*.eigenstate": "eigenstate"
+  }
+}
