@@ -5,6 +5,8 @@
 import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal, formatValue } from './runtime.mjs';
 import { solveEigenstate } from './solver.mjs';
 import { thermoReport } from './thermo.mjs';
+import { buildLineage, searchKey, searchParts } from './lineage.mjs';
+import { openCache } from './cache.mjs';
 
 export async function evaluateProgram(ast, options = {}) {
   const rt = new Runtime();
@@ -17,6 +19,7 @@ export async function evaluateProgram(ast, options = {}) {
     thermo: null,
     memo: null,
     function_calls: {},
+    cache: null,
   };
 
   const pendingEigenstates = [];
@@ -117,14 +120,52 @@ export async function evaluateProgram(ast, options = {}) {
   }
 
   // 4. execute pending eigenstate directives
+  //
+  // With `options.cache` (a directory), a search is reused only when the digest
+  // of its whole dependency closure is identical to the one it was stored
+  // under (src/cache.mjs). The lineage is built from the parsed tree, so it is
+  // computed once and every search keys off it.
+  const resolution = options.resolution ?? 16;
+  const cache = options.cache ? openCache(options.cache) : null;
+  const lineage = cache ? buildLineage(ast) : null;
+  if (cache) report.cache = { dir: cache.dir, reused: 0, computed: 0, invalidated: [] };
+
   for (const decl of pendingEigenstates) {
     try {
+      const search = cache
+        ? lineage.searches.find((s) => s.declId === `Eigenstate:#${ast.decls.indexOf(decl)}`)
+        : null;
+      if (cache && search) {
+        const parts = searchParts(search, { resolution });
+        const key = searchKey(search, { resolution });
+        const found = cache.lookup({ key, search: search.id, parts });
+        if (found.hit) {
+          const reused = { ...found.result, cache: { status: 'reused', key, stored: found.entry.created } };
+          // The path is not part of the digest (identical content under another
+          // name is the same program), so the provenance is relabelled to the
+          // file actually being run.
+          if (reused.provenance) reused.provenance = { ...reused.provenance, source: options.source ?? null };
+          report.eigenstates.push(reused);
+          report.cache.reused += 1;
+          continue;
+        }
+        const res = await solveEigenstate(decl, rt, { resolution, source: options.source ?? null });
+        cache.store({ key, search: search.id, parts, result: res });
+        report.eigenstates.push({ ...res, cache: { status: 'computed', key, reason: found.reason } });
+        report.cache.computed += 1;
+        report.cache.invalidated.push({ search: search.id, reason: found.reason });
+        continue;
+      }
       const res = await solveEigenstate(decl, rt, {
-        resolution: options.resolution ?? 16,
+        resolution,
         source: options.source ?? null,
       });
       report.eigenstates.push(res);
     } catch (e) {
+      // A cache that cannot be read is not a search failure to be reported and
+      // skipped: it means the reuse decision itself is untrustworthy, so it
+      // stops the run (src/cache.mjs).
+      if (e && e.name === 'CacheError') throw e;
       report.errors.push(`Eigenstate '${decl.space}': ${e.message}`);
     }
   }

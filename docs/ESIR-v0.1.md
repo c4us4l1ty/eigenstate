@@ -532,7 +532,7 @@ Honest mapping, this commit:
 | `Unit` (scale/conversion) | — | dimension only; **no conversion** (§4.4) |
 | `State` (`record`) | parser/runtime/codegen | implemented, value semantics |
 | `Transform` | — | **not represented**; functions are procedures |
-| `Dependency` | memo cache (args only) | partial: no graph, no invalidation |
+| `Dependency` | `src/lineage.mjs` (closure digests), `src/cache.mjs` | **implemented** for searches: declaration graph, content digests, exact-digest reuse, named invalidation (ESIR-v0.2 §1.15). No multi-file graph |
 | `Invariant` | — | **not represented** |
 | `Obligation` | — | **not represented** |
 | `Effect` | interpreter (`admit`, `race`, …) | runtime-only; refused by native |
@@ -541,7 +541,7 @@ Honest mapping, this commit:
 | `Candidate` | `src/solver.mjs` | implemented (immutable per run) |
 | `Objective` | `src/solver.mjs` | implemented; **no unit/calibration field** (§9 C-3) |
 | `Evidence` | `src/solver.mjs`, `src/codegen/rust.mjs` | implemented; `constraint_results` renamed; **no classification field** (§7.2) |
-| `Lineage` | — | **not implemented** |
+| `Lineage` | — | **not implemented**: declaration lineage exists (§1.15), candidate/promotion lineage does not |
 | Search strategy interface | `enumerateSpace` + mode reduction | exhaustive only; no interface (§8) |
 | Cost model | `work()` in the example | scalar, uncalibrated (§9 C-3) |
 | Declaration status | `eigenstate check` prints kinds | kinds printed; **status lattice not implemented** (§2) |

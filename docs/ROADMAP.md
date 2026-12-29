@@ -867,20 +867,84 @@ after `/` or `*` continues the unit, so a variable named exactly `s`, `m`, `g`,
 `N`, `A`, `V`, `W` or `J` in that one position is read as a unit.
 `tests/units.test.mjs` pins the rule and `SYNTAX-v0.2` §3 states it.
 
+### 2026-12-29 — lineage: a result knows what it is a function of
+
+`Dependency` was the last entity in ESIR v0.1 §3.1 marked *partial: no graph, no
+invalidation*, and it was the next horizon item for a practical reason: without
+it, "reuse this result" is a promise nobody can check.
+
+**A digest per declaration, a digest per closure.** `src/lineage.mjs` hashes a
+canonical projection of each declaration — checker annotations and
+checker-inserted `Cast`/`Convert` wrappers removed, checker-resolved fields
+(the default strategy, the resolved cost model) removed, keys sorted — and folds
+each declaration's digest into the digests of everything it references, computed
+over strongly connected components so recursion terminates. Two properties are
+load-bearing, and each has a test that the obvious implementation would fail:
+
+- **transitive** — changing a leaf three edges from the search (`gain`, called by
+  `scorer`, called by `within`) moves the search's key;
+- **not "the whole file"** — changing `main`, which no search reaches, does not.
+
+The second is the one that makes the cache worth having: a key that hashed the
+file would pass the first test and quietly recompute everything forever.
+
+**Reuse is exact; a miss explains itself.** `src/cache.mjs` stores each search's
+result under the digest of *(closure, resolution, tool identity)* and reuses it
+only on equality — no time-based staleness, no filename heuristic, no "probably
+unchanged", because each of those returns a number that was true of a different
+program. Because the entry keeps the per-declaration digests it was computed
+from, a miss is reported in the author's vocabulary, not as "stale":
+
+```
+cache: 0 reused, 1 computed (/tmp/cache)
+  orbital#0: profile workstation changed
+  orbital#0: resolution changed (16 → 8)
+```
+
+A cache entry that will not parse, or whose contents disagree with its own
+filename, is an error (`CacheError`, exit 1) rather than a silent recompute —
+a corrupt cache is exactly where "just compute it again" hides a bug in the
+cache. A `CacheError` also stops the run instead of being collected with search
+failures: the reuse decision itself is what became untrustworthy.
+
+**A bug this gate caught in itself.** Digests were first taken over the tree the
+checker hands back, which meant the same file keyed one way through the CLI
+(which checks first) and another way when solved directly — the cache simply
+missed. `sourceShape` now removes exactly what the checker adds (annotations,
+`Cast`/`Convert`, resolved defaults), and a test requires a checked and an
+unchecked parse to key identically.
+
+**Measured.** `tests/lineage.test.mjs` (20 tests): formatting/comment stability,
+leaf and profile invalidation naming the declaration, resolution invalidation
+naming both values, reuse when an unreferenced function changes, identical
+content at another path reusing (the path is not part of the digest; provenance
+is relabelled to the file being run), corrupt and tampered entries both refused,
+two searches in one file invalidating independently, and a reused result
+byte-identical to the computed one once the `cache` block is stripped.
+
+Suite: 209/209 (was 189).
+
+**Not built, and stated in ESIR-v0.2 §1.15:** *candidate* lineage in ESIR's
+sense (parent candidate, transformation history, promotion state) — what exists
+is declaration lineage; a per-module graph (the language has no imports);
+lineage inside the evidence record (the native binary's JSON is untouched, so
+the compiled backend carries none); and pruning (content-keyed entries are
+forgotten by deleting the directory).
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
-evidence consolidation, ESIR v0.2 construction, certified search, and unit
-conversion all landed the same day. Next, in dependency order: (a) lineage and
-incremental invalidation — nothing yet records which measurement a candidate's
-evidence descends from, so a derived result cannot be re-used or re-validated
-when an input changes; (b) branch and bound outside the interpreter, so the one
-guarantee in the system is not interpreter-only, plus constraint propagation and
-enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`);
-(c) a backend that is not Rust, now that the IR is actually sufficient —
-MLIR/LLVM belongs here, after the semantic layer rather than before it. MLIR/LLVM
+evidence consolidation, ESIR v0.2 construction, certified search, unit
+conversion, and declaration lineage with exact-digest reuse all landed the same
+day. Next, in dependency order: (a) branch and bound outside the interpreter, so
+the one guarantee in the system is not interpreter-only, plus constraint
+propagation and enclosures for the rest of the builtin surface (`exp`, `sin`,
+`cos`, `log`); (b) lineage inside the evidence record, so the compiled binary's
+JSON carries what it is a function of rather than the interpreter alone; (c) a
+backend that is not Rust, now that the IR is actually sufficient — MLIR/LLVM
+belongs here, after the semantic layer rather than before it. MLIR/LLVM
 investigation comes after that, not before — a downstream backend cannot
 compensate for a missing semantic layer.

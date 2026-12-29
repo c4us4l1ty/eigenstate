@@ -591,6 +591,81 @@ no conversion *function* to call explicitly (a conversion exists only where a
 type declares it), no unit inference for printing, and no `real<m>` → `real<km>`
 shorthand beyond writing the target type.
 
+### 1.15 Lineage: what a result is a function of
+
+ESIR v0.1 §3.1 defines `Dependency` as an edge `u → v` meaning "v's value is a
+function of u" (§12 lists it as *partial: no graph, no invalidation*). This gate
+builds the graph and the invalidation, and keeps the other half of the entity —
+*Candidate* lineage, promotion history — honestly absent.
+
+**A digest per declaration, and a digest per closure.** `src/lineage.mjs` hashes a
+canonical projection of each declaration (`sourceShape`: checker annotations and
+checker-inserted `Cast`/`Convert` wrappers removed, checker-*resolved* fields such
+as the default `strategy` removed, keys sorted). Each declaration's closure digest
+then folds in the closed-over digests of everything it references:
+
+```
+Fn         scorer                2b0a…  ← Fn:gain
+Constraint within                9c31…  ← Fn:scorer, Profile:goal
+Eigenstate ·                     5e77…  ← Constraint:within, Space:line
+search line#0: key 0d5b…
+  closure: 5e77… Eigenstate:#3  9c31… Constraint:within  2b0a… Fn:scorer  …
+```
+
+Two properties are load-bearing and are tested:
+
+- **Transitive.** Changing a leaf three edges away (`gain`) moves the key; the
+  test that changes `main` — a declaration no search reaches — requires the key
+  *not* to move. A key that only hashed the file would pass the first test and
+  silently fail this one the first time a program had two searches.
+- **Stable.** Checking annotates and rewrites the tree, so the digest is taken
+  over the source shape, not the worked-on tree: a checked parse and an unchecked
+  parse of the same text key the same. Recursion (self or mutual) is handled by
+  digesting strongly connected components, so a natural `fib` does not hang the
+  graph builder. Reformatting and comments change nothing (the lexer dropped them
+  already); a literal, operator or type changes the digest.
+
+**Reuse is exact; a miss explains itself.** `eigenstate solve <file> --cache <dir>`
+stores each search's result under the digest of *(its closure, the resolution, the
+tool identity)* and reuses it only on equality — there is no time-based staleness
+and no "probably unchanged" path, because each of those is a way to return a
+number that was true of a different program. When the key does not match, the
+stored entry still carries the per-declaration digests it was computed from, so
+the report names the cause in the author's vocabulary:
+
+```
+cache: 0 reused, 1 computed (/tmp/cache)
+  orbital#0: profile workstation changed
+  orbital#0: resolution changed (16 → 8)
+```
+
+A cache entry that cannot be parsed, or whose contents disagree with its own
+filename, is an **error** (`CacheError`, exit 1), not a silent recompute: a
+corrupted cache is exactly where "just do it again" hides a bug in the cache.
+
+**Measured.** `examples/units_and_conversion.es` and `examples/orbital_design.es`:
+the second run of either reuses; editing one profile bound of the orbital example
+invalidates it with `profile workstation changed`; editing `main`'s print does
+not; changing `--resolution` invalidates with both values named; two searches in
+one file are cached independently, and editing one's profile invalidates only
+that one. A reused result is byte-identical to the computed one apart from the
+`cache` block (a test compares the JSON with that block stripped).
+
+**Not built, and therefore not claimed:**
+
+- **Candidate lineage** in ESIR's sense — parent candidate, transformation
+  history, promotion state. What is built is *declaration* lineage: which
+  declarations a result is a function of. Nothing here promotes a candidate.
+- The digest is **per file**, not per module graph: there is no multi-file
+  lineage because the language has no imports.
+- Searches are cached; `main`'s side effects are not, so `--cache` is a `solve`
+  flag and not a property of `run`.
+- The lineage is **not yet inside the evidence record**, so a compiled binary's
+  JSON does not carry it (the native backend is unaffected by this gate). That is
+  the next step for this entity, not a claim it is done.
+- No pruning or garbage collection: entries are keyed by content, and deleting
+  the directory is the documented way to forget.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -617,12 +692,12 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
 | 6. Differential testing | **Done** across thirteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, listed so it is not forgotten: a dependency-graph execution
-engine with lineage and incremental invalidation, proof discharging (obligations
+Also still absent, listed so it is not forgotten: proof discharging (obligations
 are recorded, never consumed by a checker), capability grants, attenuation or
-revocation (§1.11), and branch and bound outside the interpreter — `certify`'s guarantee is real but only
-the interpreter can produce it, which is a gap the next slice should close rather
-than a footnote.
+revocation (§1.11), candidate lineage/promotion (§1.15 builds *declaration*
+lineage only), and branch and bound outside the interpreter — `certify`'s
+guarantee is real but only the interpreter can produce it, which is a gap the
+next slice should close rather than a footnote.
 
 The generator's remaining surface is named in the table above. It now emits
 records, strings, recursion, dimensional signatures and memoized chains — the
