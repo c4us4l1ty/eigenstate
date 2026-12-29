@@ -1,28 +1,38 @@
-// Differential testing, in-repo (audit F-1/F-2: the earlier fuzzers lived in
-// /tmp, so the evidence for "the two engines agree" evaporated with them).
+// Differential testing, in-repo (ESIR-v0.1 §13 gate 6; audit F-1/F-2: the
+// earlier fuzzers lived in /tmp, so the evidence for "the two engines agree"
+// evaporated with them).
 //
-// Every case is generated from a seed, so a failure is reproducible from one
-// integer. The suite runs a fixed set of seeds on every `npm test`; `npm run
-// fuzz` runs many more.
+// Every case is generated from a seed, so a failure reproduces from one
+// integer:
 //
 //   node tests/differential.test.mjs             # default seeds, quick
 //   node tests/differential.test.mjs --fuzz 500  # fuzz mode, N seeds
 //
-// What is compared:
-//   * checker: the program checks without errors (a generated program must be
-//     a legal program, or the case is a generator bug, not an engine bug);
-//   * interpreter vs native: total/admissible/returned counts, every objective
-//     value, and (when the search has constraints) the satisfied set;
-//   * evidence metadata: strategy/guarantee/cost_model agree, and provenance
-//     agrees except for the `backend` field.
+// The generator emits seven shapes of program:
 //
-// The native engine is a Rust binary; when no toolchain is available the
-// differential half is skipped with an explicit message rather than passing
-// silently.
+//   arith      numeric expressions, promotions, comparisons, casts, printing
+//   control    if / while / for with accumulators
+//   records    record literals, field reads, field arithmetic
+//   strings    string literals with escapes and interpolated prints
+//   recursion  bounded factorial / fibonacci / gcd
+//   dims       quantity-typed functions: km, s, km/s, km^2, dimension agreement
+//   search     design-space searches (constraints, objectives, modes, limits)
+//
+// plus a deliberate-refusal shape:
+//
+//   refused    programs the checker must refuse (dimension mismatch, void
+//              print, literal % 0, `main` with parameters) — both engines must
+//              refuse them with the same message, because a disagreement about
+//              what is legal is as bad as a disagreement about a value.
+//
+// For non-search programs the comparison is byte-for-byte stdout between
+// `eigenstate run --quiet` and the compiled binary. For search programs it is
+// the full evidence record (counts, objectives, constraints, classification,
+// strategy, guarantee, cost model, provenance).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,91 +44,13 @@ import { buildEsir } from '../src/esir.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
 
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** Generate one legal program from a seed. */
-export function generate(seed) {
-  const rnd = mulberry32(seed);
-  const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
-  const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
-
-  const lo = int(-8, 4);
-  const hi = lo + int(1, 6);
-  const nReal = int(0, 2);
-  const dims = [`n: int in [${lo}, ${hi}]`];
-  for (let i = 0; i < nReal; i++) {
-    const a = int(-2, 0);
-    const b = a + int(1, 3);
-    dims.push(`x${i}: real in [${a}.0, ${b}.5]`);
-  }
-  const bounds = pick(['boolean', 'count']);
-  if (rnd() < 0.5) dims.push('flag: bool');
-
-  const profile = `profile p { cap: int = ${int(0, Math.max(1, hi - lo))} weight: real = 1.5 }`;
-  const constraintBody = [];
-  if (bounds === 'boolean') constraintBody.push(`cfg.n >= ${lo + 1}`);
-  else constraintBody.push(`cfg.n <= ${hi - 1}`);
-  if (nReal > 0) constraintBody.push('cfg.x0 >= 0.0');
-  if (rnd() < 0.4) constraintBody.push('cfg.n * profile.weight >= 0.0');
-  const constraint = `constraint c ${constraintBody.length > 1 ? '{\n  ' + constraintBody.join('\n  ') + '\n}' : '{ ' + constraintBody[0] + ' }'}`;
-
-  const objective = pick(['cfg.n', 'cfg.n * 2', 'cfg.n * cfg.n']);
-  const nObjectives = rnd() < 0.25 ? 2 : 1;
-  // mode 'one' needs a single total order; two objectives require pareto.
-  const mode = nObjectives === 2 ? 'pareto' : pick(['one', 'all']);
-  const dir = pick(['minimize']); // maximize covered by unit tests; keep fuzz minimising
-  const cost = rnd() < 0.5
-    ? `cost m { unit: "count" calibration: "none" }`
-    : '';
-  const costRef = cost ? '\n    cost m' : '';
-  const objectives = [`${dir} ${objective} as a`];
-  if (nObjectives === 2) objectives.push(`${pick(['maximize', 'minimize'])} cfg.n + 1.0 as b`);
-
-  const showN = pick(['print "n"', 'print 1.5', 'print 2 * 3']);
-
-  return `// generated by tests/differential.test.mjs seed=${seed}
-space s {
-  ${dims.join('\n  ')}
-}
-${profile}
-${constraint}
-${cost}
-eigenstate {
-    space s
-    profile p
-    subject to [c]${costRef}
-    ${objectives.join('\n    ')}
-    mode ${mode}
-    limit 4
-    evidence full
-}
-fn main {
-    ${showN}
-}
-`;
-}
-
-function runInterp(src) {
-  const ast = parse(src);
-  const c = checkProgram(ast);
-  return { ast, errors: c.errors };
-}
+const { generate, SHAPES } = await import('./generator.mjs');
 
 function nativeAvailable() {
-  const r = spawnSync(process.execPath, [CLI, 'esir', '--help'], { encoding: 'utf8' });
-  // The cheapest reliable probe is compiling a trivial program once.
   const tmp = mkdtempSync(join(tmpdir(), 'eig-probe-'));
   try {
-    const src = 'fn main { print 1 }\n';
     const f = join(tmp, 'p.es');
-    writeFileSync(f, src);
+    writeFileSync(f, 'fn main { print 1 }\n');
     const out = spawnSync(process.execPath, [CLI, 'compile', f, '--out', join(tmp, 'p')], { encoding: 'utf8' });
     return out.status === 0;
   } finally {
@@ -128,73 +60,64 @@ function nativeAvailable() {
 
 const fuzzIdx = process.argv.indexOf('--fuzz');
 const fuzzSeeds = fuzzIdx > 0 ? Number(process.argv[fuzzIdx + 1] || 200) : 0;
-const defaultSeeds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const defaultSeeds = Array.from({ length: 16 }, (_, i) => i + 1);
 const seeds = fuzzSeeds > 0
   ? Array.from({ length: fuzzSeeds }, (_, i) => i + 1)
   : defaultSeeds;
 
-test('differential: generated programs check cleanly and lower to ESIR', () => {
+test('differential: generated programs behave as the shape declares', () => {
   for (const seed of seeds) {
-    const src = generate(seed);
+    const { src, shape, expect } = generate(seed);
     let ast;
     try { ast = parse(src); } catch (e) {
-      assert.fail(`seed ${seed}: generated program failed to parse (generator bug): ${e.message}\n${src}`);
+      assert.fail(`seed ${seed} (${shape}): generated program failed to parse (generator bug): ${e.message}\n${src}`);
     }
     const { errors } = checkProgram(ast);
-    assert.deepEqual(errors, [], `seed ${seed}: generated program did not check\n${src}\n${errors.join('\n')}`);
+    if (shape === 'refused') {
+      assert.ok(errors.length > 0, `seed ${seed}: expected a refusal, got a clean check\n${src}`);
+      assert.ok(errors.some((e) => expect.test(e)), `seed ${seed}: refusal did not match ${expect}\n${errors.join('\n')}`);
+      continue;
+    }
+    assert.deepEqual(errors, [], `seed ${seed} (${shape}): generated program did not check\n${src}\n${errors.join('\n')}`);
     const ir = buildEsir(ast, { checked: true, source: `seed:${seed}` });
-    assert.ok(ir.module.transforms.length >= 1);
-    assert.equal(ir.module.searches.length, 1);
+    assert.equal(ir.module.searches.length, shape === 'search' ? 1 : 0);
   }
 });
 
 test('differential: interpreter and native agree, or the native gap is stated', async (t) => {
-  const haveNative = nativeAvailable();
-  if (!haveNative) {
+  if (!nativeAvailable()) {
     t.skip('no Rust toolchain (@rustbin) in this environment; differential half skipped');
     return;
   }
   const dir = mkdtempSync(join(tmpdir(), 'eig-diff-'));
   try {
     for (const seed of seeds) {
-      const src = generate(seed);
+      const gen = generate(seed);
+      const { src, shape } = gen;
       const file = join(dir, `s${seed}.es`);
       writeFileSync(file, src);
-      const { ast, errors } = runInterp(src);
-      assert.deepEqual(errors, [], `seed ${seed}: check errors`);
-
-      const report = await evaluateProgram(ast, { resolution: 16, source: file });
-      const es = report.eigenstates[0];
-
       const bin = join(dir, `s${seed}`);
+
+      if (shape === 'refused') {
+        // A refusal must be a refusal in the same place with the same message:
+        // compile goes through the same checker, so the messages must match.
+        const { errors } = checkProgram(parse(src));
+        const compiled = spawnSync(process.execPath, [CLI, 'compile', file, '--out', bin], { encoding: 'utf8' });
+        assert.notEqual(compiled.status, 0, `seed ${seed}: compile accepted a refused program (${gen.why})`);
+        const printed = `${compiled.stdout}\n${compiled.stderr}`;
+        for (const e of errors) {
+          assert.ok(printed.includes(e), `seed ${seed}: compile did not report the checker error verbatim\n${e}\n${printed}`);
+        }
+        continue;
+      }
+
       const compiled = spawnSync(process.execPath, [CLI, 'compile', file, '--out', bin], { encoding: 'utf8' });
-      assert.equal(compiled.status, 0, `seed ${seed}: compile failed\n${compiled.stderr}`);
-      const ran = spawnSync(bin, [], { encoding: 'utf8' });
-      assert.equal(ran.status, 0, `seed ${seed}: native run failed\n${ran.stderr}`);
-      const records = ran.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
-      const nat = records.find((r) => r.space);
-      assert.ok(nat, `seed ${seed}: native emitted no search record`);
+      assert.equal(compiled.status, 0, `seed ${seed} (${shape}): compile failed\n${compiled.stderr}\n${src}`);
 
-      assert.equal(nat.total, es.total, `seed ${seed}: total`);
-      assert.equal(nat.admissible, es.admissible, `seed ${seed}: admissible`);
-      assert.equal(nat.returned, es.returned, `seed ${seed}: returned`);
-      assert.equal(nat.strategy, es.strategy, `seed ${seed}: strategy`);
-      assert.equal(nat.guarantee, es.guarantee, `seed ${seed}: guarantee`);
-      assert.deepEqual(nat.cost_model, es.cost_model, `seed ${seed}: cost model`);
-      assert.equal(nat.provenance.esir, es.provenance.esir, `seed ${seed}: esir version`);
-      assert.equal(nat.provenance.resolution, es.provenance.resolution, `seed ${seed}: resolution`);
-
-      for (let i = 0; i < es.eigenstates.length; i++) {
-        const a = es.eigenstates[i];
-        const b = nat.eigenstates[i];
-        assert.deepEqual(b.config, a.config, `seed ${seed}: eigenstate ${i} config`);
-        assert.deepEqual(b.objectives, a.objectives, `seed ${seed}: eigenstate ${i} objectives`);
-        assert.deepEqual(b.classification, a.classification, `seed ${seed}: eigenstate ${i} classification`);
-        // The whole evidence record must match, not just the booleans: the two
-        // engines disagreed on this shape while agreeing on every number, which
-        // is exactly the class of divergence this harness exists to catch.
-        assert.deepEqual(b.constraint_results, a.evidence.constraint_results,
-          `seed ${seed}: eigenstate ${i} constraint results`);
+      if (shape === 'search') {
+        await compareSearch(seed, src, file, bin);
+      } else {
+        compareStdout(seed, shape, file, bin);
       }
     }
   } finally {
@@ -202,12 +125,82 @@ test('differential: interpreter and native agree, or the native gap is stated', 
   }
 });
 
-test('differential: a generated program round-trips through the example set', () => {
-  // Cheap sanity: the generator itself must stay parseable as the grammar
-  // evolves. If this fails, every other differential test is meaningless.
-  const src = generate(12345);
-  assert.match(src, /eigenstate \{/);
+async function compareSearch(seed, src, file, bin) {
   const ast = parse(src);
-  assert.equal(ast.decls.filter((d) => d.kind === 'Eigenstate').length, 1);
-  assert.ok(readFileSync(join(ROOT, 'examples', 'orbital_design.es'), 'utf8').includes('cost work_model'));
+  // Mirror the CLI: check first, then evaluate. (The interpreter must also
+  // report correctly on an unchecked AST — solver.mjs resolves the cost model
+  // from the runtime registry as a fallback — but the documented entry point
+  // is check-then-run.)
+  assert.deepEqual(checkProgram(ast).errors, [], `seed ${seed}: check errors`);
+  const report = await evaluateProgram(ast, { resolution: 16, source: file });
+  const es = report.eigenstates[0];
+
+  const ran = spawnSync(bin, [], { encoding: 'utf8' });
+  assert.equal(ran.status, 0, `seed ${seed}: native run failed\n${ran.stderr}`);
+  const records = ran.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  const nat = records.find((r) => r.space);
+  assert.ok(nat, `seed ${seed}: native emitted no search record`);
+
+  // Totals are compared whether or not anything was admissible: "no admissible
+  // configuration" is an outcome both engines must agree on.
+  if (!es) {
+    assert.equal(nat.returned, 0, `seed ${seed}: interpreter returned nothing, native returned ${nat.returned}`);
+    assert.equal(report.errors.length, 0, `seed ${seed}: interpreter reported an error instead of a search result: ${report.errors.join('; ')}`);
+    return;
+  }
+
+  assert.equal(nat.total, es.total, `seed ${seed}: total`);
+  assert.equal(nat.admissible, es.admissible, `seed ${seed}: admissible`);
+  assert.equal(nat.returned, es.returned, `seed ${seed}: returned`);
+  assert.equal(nat.strategy, es.strategy, `seed ${seed}: strategy`);
+  assert.equal(nat.guarantee, es.guarantee, `seed ${seed}: guarantee`);
+  assert.deepEqual(nat.cost_model, es.cost_model, `seed ${seed}: cost model`);
+  assert.equal(nat.provenance.esir, es.provenance.esir, `seed ${seed}: esir version`);
+  assert.equal(nat.provenance.resolution, es.provenance.resolution, `seed ${seed}: resolution`);
+
+  for (let i = 0; i < es.eigenstates.length; i++) {
+    const a = es.eigenstates[i];
+    const b = nat.eigenstates[i];
+    assert.deepEqual(b.config, a.config, `seed ${seed}: eigenstate ${i} config`);
+    assert.deepEqual(b.objectives, a.objectives, `seed ${seed}: eigenstate ${i} objectives`);
+    assert.deepEqual(b.classification, a.classification, `seed ${seed}: eigenstate ${i} classification`);
+    // The whole evidence record must match, not just the booleans: the two
+    // engines disagreed on this shape while agreeing on every number, which is
+    // exactly the class of divergence this harness exists to catch.
+    assert.deepEqual(b.constraint_results, a.evidence.constraint_results,
+      `seed ${seed}: eigenstate ${i} constraint results`);
+  }
+}
+
+function compareStdout(seed, shape, file, bin) {
+  const interp = spawnSync(process.execPath, [CLI, 'run', file, '--quiet'], { encoding: 'utf8' });
+  const ran = spawnSync(bin, [], { encoding: 'utf8' });
+  assert.equal(interp.status, 0, `seed ${seed} (${shape}): interpreter failed\n${interp.stderr}`);
+  assert.equal(ran.status, 0, `seed ${seed} (${shape}): native run failed\n${ran.stderr}`);
+  assert.equal(ran.stdout, interp.stdout,
+    `seed ${seed} (${shape}): stdout differs\n--- interpreter ---\n${interp.stdout}\n--- native ---\n${ran.stdout}`);
+}
+
+test('differential: every shape is actually generated', () => {
+  const shapes = new Set();
+  for (let s = 1; s <= SHAPES.length * 2; s++) shapes.add(generate(s).shape);
+  for (const shape of SHAPES) assert.ok(shapes.has(shape), `shape '${shape}' never generated`);
+});
+
+test('differential: the refusal shapes are refused for the stated reason', () => {
+  // A refusal that stops being a refusal is a regression even if it is "only"
+  // the checker: silently accepting a dimension mismatch is the failure the
+  // language exists to prevent.
+  let n = 0;
+  for (let s = 1; s <= 60; s++) {
+    const g = generate(s);
+    if (g.shape !== 'refused') continue;
+    n++;
+    let ast;
+    try { ast = parse(g.src); } catch { continue; }
+    const { errors } = checkProgram(ast);
+    assert.ok(errors.some((e) => g.expect.test(e)),
+      `seed ${s} (${g.why}): expected a refusal matching ${g.expect}, got:\n${errors.join('\n') || '(none)'}`);
+  }
+  assert.ok(n >= 6, `expected to exercise refusals, saw ${n}`);
 });

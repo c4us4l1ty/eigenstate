@@ -19,14 +19,14 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, differential (117 tests)
+npm test             # checker, interpreter, native parity, ESIR, differential (118 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
-npm run fuzz          # 200 seeded random programs, interpreter vs native, ~90 s
+npm run fuzz          # 300 seeded random programs (8 shapes), interpreter vs native
 ```
 
 `eigenstate check` prints a **status** for every declaration, and `eigenstate

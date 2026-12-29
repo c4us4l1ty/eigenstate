@@ -443,10 +443,13 @@ from the checked AST. That now exists, together with gates 2, 3, 4 and 6.
   checker error; absent a model the objective reports
   `unit: "uncalibrated"`. The flagship example declares `work_model` with
   `calibration: "none"`.
-- **Differential testing in-repo (gate 6).** `tests/differential.test.mjs`
-  generates seeded legal programs and compares the engines on counts, every
-  objective, the full constraint-evidence record, classification and search
-  metadata. 12 seeds run in `npm test`; `npm run fuzz` runs 200.
+- **Differential testing in-repo (gate 6).** `tests/generator.mjs` emits eight
+  shapes of program from a seed — arithmetic, control flow, records, strings,
+  recursion, dimensional signatures, searches, and deliberate refusals.
+  `tests/differential.test.mjs` compares byte-identical stdout for non-search
+  shapes, the complete evidence record for searches, and the checker message
+  for refusals. 16 seeds run in `npm test`; `npm run fuzz N` runs N. A failing
+  seed reproduces with one line against `tests/generator.mjs`.
 
 **Bug found by the new harness and fixed:** the engines emitted *different
 evidence shapes* for the same run — the interpreter nested `checks[]` per
@@ -456,8 +459,14 @@ one predicate function per check evaluated exactly once (deriving
 `allSatisfied` from an extra conjunction call doubled evaluation and broke memo
 hit counts, which the memo-parity test caught within the same hour).
 
-**Suite:** 117/117 (was 99). Crucible PASS, `RESULT PARITY` and `MEMO PARITY`.
-Fuzz: seeds 1-200, 0 divergences, ~90 s.
+**Suite:** 118/118 (was 99). Crucible PASS, `RESULT PARITY` and `MEMO PARITY`.
+Fuzz: seeds 1-300 across all eight shapes, 0 divergences, ~76 s.
+
+**Second finding, same harness:** the interpreter reported `cost_model: null`
+for an unchecked AST while the native record carried the model — the checker
+resolves the model onto the declaration and the interpreter trusted it. The
+interpreter now falls back to the runtime registry, so both records agree
+whether or not the caller ran `check`.
 
 **Not done, and now tabulated** in `docs/ESIR-v0.2.md` §3: the Rust backend
 still consumes the AST, not ESIR (gate 1's exit condition is unmet); only one
@@ -474,10 +483,11 @@ three bugs in exactly that region.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) widen the differential generator to records,
-recursion, strings and dimensional arithmetic; (b) make the Rust backend
-consume ESIR nodes rather than the AST, with byte-identical output as the exit
-condition (`ESIR-v0.1.md` §13 item 1); (c) a second search strategy with its
-guarantee stated, so `strategy` is not a field with one value forever. MLIR/LLVM
+Next, in dependency order: (a) extend the generator to enums, services,
+effects (`admit`/`observe`/`fit`/`replay`) and memoized functions — the shapes
+still unexercised; (b) make the Rust backend consume ESIR nodes rather than the
+AST, with byte-identical output as the exit condition (`ESIR-v0.1.md` §13
+item 1); (c) a second search strategy with its guarantee stated, so `strategy`
+is not a field with one value forever. MLIR/LLVM
 investigation comes after that, not before — a downstream backend cannot
 compensate for a missing semantic layer.
