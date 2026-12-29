@@ -574,6 +574,56 @@ Also fixed in the harness while adding the service/scope cases:
 
 Suite: 131/131 (was 122). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
+### 2026-12-29 — the backend contract becomes IR data (gate 1, honest half)
+
+Gate 1's exit condition — "the Rust backend consumes ESIR nodes, not AST nodes,
+with byte-identical output" — could be reached two ways: port expression
+emission to an IR expression tree (a large rewrite with real regression risk),
+or take the spec's own §10.3 rule that *a backend's supported subset is data*.
+The second is now done, and the first is left explicitly undone rather than
+half-done:
+
+- **The refusal table moved into the IR.** `src/esir.mjs` owns
+  `BACKEND_SUPPORT` (refused kinds and builtins) and
+  `backendRefusals(ast, backend)`: first-use order, deduplicated, plus the
+  range-used-as-value check. `src/codegen/rust.mjs` lost its private walker
+  entirely — `UNSUPPORTED_KINDS`/`collectUnsupported` are deleted — and
+  `compileRust` refuses from `ir.support.native.refused`. The user-visible
+  message is unchanged, because the tests assert on it; only the decision moved.
+- **Every IR states its own coverage** as
+  `support.native = { refused, lowered, inert }`, and `eigenstate esir` prints
+  it. `eigenstate compile --support prog.es` prints the same three lines and
+  exits 0 without a Rust toolchain: whether a program can be lowered is a
+  property of the IR, not of the build machine.
+- **Search metadata now comes from ESIR**: objective names, strategy, its
+  guarantee, the sample budget, and the declared cost model with unit and
+  calibration. `compileRust` also requires the checker's annotations
+  (`decl._name`, `ir.module.searches`), so an unchecked AST is refused instead
+  of silently compiled.
+- **Expression bodies still travel as the annotated AST.** Arithmetic, calls,
+  casts, field access and statement sequencing are emitted by walking AST nodes.
+  A backend could therefore *decide* what it supports from ESIR alone, but not
+  yet *emit* a program from ESIR alone. Both documents say this in those words.
+
+**Measured, not asserted:** a copy of `src/codegen/rust.mjs` at `651e5a3` and
+the IR-driven version emit byte-identical Rust for `orbital_design.es` (17 945
+chars), `design_space.es` (7 561), `pareto_thermal.es` (8 578) and a new
+`tests/fixtures/cost_and_strategy.es` (7 099 — a declared cost model plus
+`subsample 5` plus `mode pareto`, a combination no example covered).
+`tests/codegen_snapshot.test.mjs` pins all four as scrubbed golden files in
+`tests/snapshots/`, with `--update` as the only way to change them; it is part
+of `npm test` now.
+
+Building that harness paid for itself immediately: the fixture, which no
+example resembled, exposed a temporal-dead-zone bug in the new codegen
+(`irSearch` read before its declaration in the JSON-evidence block) that every
+existing example would have missed. The snapshots were generated before the
+metadata rewiring and matched byte-for-byte afterwards, which is exactly the
+signal the gate asked for.
+
+Suite: 133/133 (was 131). Fuzz seeds 1-250: 0 divergences. Crucible PASS with
+`RESULT PARITY` and `MEMO PARITY`.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -581,11 +631,11 @@ Suite: 131/131 (was 122). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) make the Rust backend consume ESIR nodes rather
-than the AST, with byte-identical output as the exit condition (`ESIR-v0.1.md`
-§13 item 1) — the largest remaining structural item; (b) a strategy that does
-not materialise the enumerated space, so `subsample` stops being O(total) in
-memory; (c) capability enforcement for service calls, which is currently
-recorded as an undischarged `capability_gating` obligation. MLIR/LLVM
-investigation comes after that, not before — a downstream backend cannot
-compensate for a missing semantic layer.
+Next, in dependency order: (a) an expression tree in ESIR, so the backend stops
+reading AST nodes at all — the remaining half of gate 1, now scoped precisely:
+the IR already carries structure, metadata and the support contract, and only
+expression bodies are missing; (b) a strategy that does not materialise the
+enumerated space, so `subsample` stops being O(total) in memory; (c) capability
+enforcement for service calls, which is currently recorded as an undischarged
+`capability_gating` obligation. MLIR/LLVM investigation comes after that, not
+before — a downstream backend cannot compensate for a missing semantic layer.

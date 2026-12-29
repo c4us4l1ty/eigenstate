@@ -547,9 +547,12 @@ repository may describe it as present.
 ## 13. What would make ESIR v0.2
 
 > **Implementation status (2026-12-29).** Gates 2, 3, 4 and 6 are built, gate 1
-> is partly built and gate 5 is named-only; the authoritative table, with what
-> is *not* claimed, is `docs/ESIR-v0.2.md` §3. This section remains the
-> ambition and is deliberately not edited to match the implementation.
+> is met for structure and metadata but not for expressions (the backend
+> refuses, names objectives, strategy, sample budget and cost model from the IR,
+> yet still emits expression bodies from the annotated AST), and gate 5 is
+> named-only; the authoritative table, with what is *not* claimed, is
+> `docs/ESIR-v0.2.md` §3. This section remains the ambition and is deliberately
+> not edited to match the implementation.
 
 In order, each with an exit condition:
 

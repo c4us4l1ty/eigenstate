@@ -240,6 +240,57 @@ Refusing is the right shape here: executing the body while ignoring its
 capabilities would imply enforcement that does not exist, and skipping it
 silently would drop code the author wrote.
 
+### 1.9 The backend contract is data, not a second walker
+
+The spec's rule that "a backend's supported subset is data" (§10.3) was the
+only route to gate 1 that did not require rewriting expression emission in the
+same commit. It is now taken:
+
+- **One refusal table.** `src/esir.mjs` owns `BACKEND_SUPPORT` — the set of
+  declaration kinds and builtins the native backend refuses (`admit`, `refuse`,
+  `observe`, `fit`, `replay`, `provide`, `scope`, `race`, `par`, `service`,
+  `store`, `index`, and the `len`/`push` builtins over them) — plus
+  `backendRefusals(ast, backend)`, which returns the refused names in
+  first-use order, deduplicated, and keeps the range-value check that refuses a
+  range used as a value rather than as an iteration bound. The codegen module
+  no longer has a walker of its own: `UNSUPPORTED_KINDS`/`collectUnsupported`
+  are deleted, and `compileRust` refuses from `ir.support.native.refused`.
+- **The IR states its own coverage.** Every IR carries
+  `support.native = { refused, lowered, inert }`; `eigenstate esir prog.es`
+  prints three lines (`lowers:`, `inert:`, `refuses by name:`). The refusal is
+  therefore inspectable *before* a Rust toolchain is involved, which matters
+  because a refusal is a property of the IR, not of the build machine.
+- **`compile --support`** answers the question without compiling: it builds the
+  IR, prints the same three lines, and exits 0. `compile` on a program with a
+  refused construct still exits non-zero with the unchanged message
+  `codegen: the native backend does not yet lower: admit, observe. Run the
+  program with the interpreter …` — the text is stability the tests rely on;
+  only the *decision* moved.
+- **What the backend reads from ESIR now**: the refusal set, and for each
+  search the objective names, the strategy and its guarantee, the sample
+  budget, and the declared cost model with its unit and calibration. It also
+  requires the checker to have annotated declarations (`decl._name`), so
+  `compileRust` refuses an unchecked AST instead of guessing.
+
+**What still travels as AST, stated precisely:** expression bodies. Arithmetic,
+calls, casts, field access and statement sequencing are emitted by walking the
+checker-annotated AST — the IR carries search-level structure and metadata, not
+an expression tree. So gate 1's exit condition is met for *structure and
+metadata* and not yet for *expressions*; a backend could not be written against
+ESIR alone.
+
+**The measurement, not the claim.** A copy of `src/codegen/rust.mjs` from
+`651e5a3` (the AST-walking version) and the IR-driven version were run over
+`examples/orbital_design.es`, `examples/design_space.es`,
+`examples/pareto_thermal.es` and a new
+`tests/fixtures/cost_and_strategy.es` (declared cost model + `subsample 5` +
+`mode pareto`, a combination no example used). All four emit **byte-identical**
+Rust: 17 945 / 7 561 / 8 578 / 7 099 characters respectively, equal before and
+after. `tests/codegen_snapshot.test.mjs` pins the result as four golden files
+under `tests/snapshots/`, scrubbing only the source path, the resolution line
+and the toolchain semver; `--update` regenerates them, so drift is a deliberate
+edit and not an accident. The suite is part of `npm test` (133 assertions).
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -259,8 +310,8 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 
 | §13 gate | Status |
 |---|---|
-| 1. ESIR construction | **Partial.** Construction exists, is total, tested. The exit condition — the Rust backend consuming ESIR nodes with byte-identical output — is **not met**: the backend still walks the AST. ESIR is a projection, not yet the lowering source. |
-| 2. Status lattice | **Done** for printing and refusal-by-name; the native backend still refuses interpreter-only constructs by name rather than by consulting status. |
+| 1. ESIR construction | **Partial, and the boundary is exact.** Construction exists, is total and tested; the backend's supported subset is now IR data (`BACKEND_SUPPORT`, `support.native`), and refusal, objective names, strategy, sample budget, guarantee and cost model all come from ESIR. Byte-identical Rust output is pinned by four golden snapshots and was checked against the pre-change generator. **Not met:** expression bodies still travel as the checker-annotated AST, so ESIR alone is not yet sufficient to lower a program. |
+| 2. Status lattice | **Done** for printing and refusal-by-name. The backend's refusals now come from the IR rather than a private list, but the refusal is still a *kind* table (`BACKEND_SUPPORT.refusedKinds`), not a read of each node's status lattice entry. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods), and any strategy that does not materialise the enumerated space first — `subsample` draws from the full list, so its memory is still O(total). |
@@ -284,11 +335,18 @@ node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
             tests/differential.test.mjs        # 131 tests
 node tests/differential.test.mjs --fuzz 250    # ~84 s, 0 divergences
 node bench/crucible_orbital.mjs                # PASS, memo parity
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 4 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
+node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
 ```
 
-Measured on this machine at the time of writing: **131/131 tests**, 250 fuzz
+`compile --support` is the one-command answer to "would this compile, and what
+would be refused?" — it needs no Rust toolchain, because the answer is in the IR.
+`tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
+deliberate codegen change.
+
+Measured on this machine at the time of writing: **133/133 tests**, 250 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

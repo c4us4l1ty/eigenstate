@@ -168,6 +168,64 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
 }
 
 // ---------------------------------------------------------------------------
+// Backend contract, as data (ESIR-v0.1 §10.3)
+// ---------------------------------------------------------------------------
+//
+// "A backend declares which entities it lowers and refuses the rest by name.
+// That list is the model: a backend's supported subset is data, printed by
+// `eigenstate compile`, not a prose promise."
+//
+// The table below is that data. `backendRefusals` walks a checked program and
+// reports every construct the named backend cannot lower, in first-use order.
+// The Rust codegen refuses on this list rather than by its own walk, so the
+// message and the documented subset cannot drift apart.
+export const BACKEND_SUPPORT = Object.freeze({
+  native: Object.freeze({
+    // AST node kind -> the name used in the refusal message
+    refusedKinds: Object.freeze({
+      Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
+      Replay: 'replay', Provide: 'provide', Scope: 'scope',
+      Race: 'race', Par: 'par', Service: 'service', Store: 'store',
+      Index: 'indexing',
+    }),
+    refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
+  }),
+});
+
+export function backendRefusals(ast, backend = 'native') {
+  const spec = BACKEND_SUPPORT[backend];
+  if (!spec) throw new Error(`ESIR: unknown backend '${backend}'`);
+  const found = [];
+  // `for x in expr` ranges are lowered; a range value anywhere else is not.
+  const rangeNodes = new Set();
+  (function markRanges(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.kind === 'For' && node.iter) rangeNodes.add(node.iter);
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) v.forEach(markRanges);
+      else if (v && typeof v === 'object') markRanges(v);
+    }
+  })(ast);
+  (function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.kind === 'string') {
+      if (Object.hasOwn(spec.refusedKinds, node.kind)) found.push(spec.refusedKinds[node.kind]);
+      if (node.kind === 'Range' && !rangeNodes.has(node)) found.push('range value');
+      if (node.kind === 'Call' && node.callee?.kind === 'Ident'
+          && Object.hasOwn(spec.refusedBuiltins, node.callee.name)) {
+        found.push(spec.refusedBuiltins[node.callee.name]);
+      }
+    }
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === 'object') walk(v);
+    }
+  })(ast);
+  // First use order, deduplicated: the message reads like the program does.
+  return [...new Set(found)];
+}
+
+// ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------
 
@@ -344,6 +402,15 @@ export function buildEsir(ast, options = {}) {
       costModels,
       inert,
     },
+    // What each backend does with this program, decided from the table above
+    // rather than by the backend's own walk (ESIR-v0.1 §10.3).
+    support: {
+      native: {
+        refused: backendRefusals(ast, 'native'),
+        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile'],
+        inert: ['contract', 'capability', 'budget', 'law', 'quantity', 'cost'],
+      },
+    },
     dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
     obligations,
     status: Object.fromEntries(Object.entries(status).sort(([a], [b]) => (a < b ? -1 : 1))),
@@ -455,6 +522,10 @@ export function describeEsir(ir) {
   const byStatus = new Map();
   for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);
   lines.push('  obligations: ' + [...byStatus.entries()].map(([k, v]) => `${v} ${k}`).join(', '));
+  const refused = ir.support.native.refused;
+  lines.push(refused.length
+    ? `  native backend: refuses by name — ${refused.join(', ')}`
+    : '  native backend: lowers this program entirely');
   if (m.inert.length) {
     lines.push('  registered but unenforced: ' + m.inert.map((i) => `${i.kind} ${i.name ?? ''}`.trim()).join(', '));
   }
