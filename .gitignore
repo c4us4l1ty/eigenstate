@@ -1,3 +1,13 @@
 /target/
 /eigenstate-report.json
 /rust-only-baseline-report.json
+/node_modules/
+/.build/
+/eigenstate-bin
+/design_space_bin
+/cli_test_bin
+/cli_final
+/sum_test
+/regression_test_bin
+/verify_bin
+*.rs.bk

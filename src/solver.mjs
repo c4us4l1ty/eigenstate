@@ -1,0 +1,228 @@
+// Eigenstate — Solver
+// Searches a declared design space subject to constraints, optimizes an
+// objective, and returns eigenstates (extremal configurations) with
+// evidence. This is the engine that goes beyond Rattle (which proves one
+// program) and Blood (which checks one program): it searches across the
+// space of programs and returns a ranked, auditable set of admissible
+// extremal points.
+
+import { evalExpr, RuntimeError, truthy } from './runtime.mjs';
+
+// ---------------------------------------------------------------------------
+// Dimension sampling / enumeration
+// ---------------------------------------------------------------------------
+
+export function enumerateSpace(space, resolution = 16) {
+  const configs = [{}];
+  for (const dim of space.dims) {
+    const next = [];
+    const values = sampleDim(dim, resolution);
+    for (const base of configs) {
+      for (const v of values) next.push({ ...base, [dim.name]: v });
+    }
+    configs.length = 0;
+    configs.push(...next);
+  }
+  return configs;
+}
+
+function sampleDim(dim, resolution) {
+  // enum dims store their variants as { enum: [...] } rather than a string type
+  if (dim.type && dim.type.enum) return dim.type.enum;
+  switch (dim.type) {
+    case 'bool': return [false, true];
+    case 'int': {
+      const lo = Math.ceil(evalBound(dim.bounds.lo));
+      const hi = Math.floor(evalBound(dim.bounds.hi));
+      const out = [];
+      for (let i = lo; i <= hi; i++) out.push(i);
+      return out;
+    }
+    case 'real': {
+      const lo = Number(evalBound(dim.bounds.lo));
+      const hi = Number(evalBound(dim.bounds.hi));
+      const out = [];
+      const steps = Math.max(1, Math.floor(resolution));
+      for (let i = 0; i <= steps; i++) out.push(lo + ((hi - lo) * i) / steps);
+      return out;
+    }
+    default: return [];
+  }
+}
+
+function evalBound(node) {
+  if (node.kind === 'Number') return node.value;
+  if (node.kind === 'Binary') {
+    const l = evalBound(node.left);
+    const r = evalBound(node.right);
+    switch (node.op) {
+      case '+': return l + r;
+      case '-': return l - r;
+      case '*': return l * r;
+      case '/': return l / r;
+      default: return 0;
+    }
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Constraint checking
+// ---------------------------------------------------------------------------
+
+export async function isAdmissible(cfg, constraintNames, env, rt) {
+  const e = { cfg, ...env };
+  for (const name of constraintNames) {
+    const c = rt.constraints.get(name);
+    if (!c) throw new RuntimeError(`Unknown constraint '${name}'`);
+    for (const expr of c.body) {
+      const v = await evalExpr(expr, e, rt.services, rt);
+      if (!truthy(v)) return false;
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Objective evaluation
+// ---------------------------------------------------------------------------
+
+export async function evaluateObjective(cfg, objective, env, rt) {
+  const e = { cfg, ...env };
+  return Number(await evalExpr(objective.expr, e, rt.services, rt));
+}
+
+// ---------------------------------------------------------------------------
+// Pareto dominance
+// ---------------------------------------------------------------------------
+
+function paretoFront(candidates, dir) {
+  const out = [];
+  for (const c of candidates) {
+    let dominated = false;
+    for (const other of candidates) {
+      if (other === c) continue;
+      if (dir === 'minimize' && other.value <= c.value && other.value < c.value) { dominated = true; break; }
+      if (dir === 'maximize' && other.value >= c.value && other.value > c.value) { dominated = true; break; }
+    }
+    if (!dominated) out.push(c);
+  }
+  out.sort((a, b) => (dir === 'minimize' ? a.value - b.value : b.value - a.value));
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The eigenstate search
+// ---------------------------------------------------------------------------
+
+export async function solveEigenstate(decl, rt, options = {}) {
+  const space = rt.spaces.get(decl.space);
+  if (!space) throw new RuntimeError(`Unknown space '${decl.space}'`);
+  const resolution = options.resolution ?? 16;
+
+  // 1. enumerate the design space
+  const all = enumerateSpace(space, resolution);
+
+  // Collect enum variant names so constraints can reference them as literals
+  // (e.g. `cfg.kind == fast`).
+  const env = {};
+  for (const dim of space.dims) {
+    if (dim.type && dim.type.enum) {
+      for (const v of dim.type.enum) env[v] = v;
+    }
+  }
+
+  // 2. filter by constraints -> admissible set
+  const admissible = [];
+  for (const cfg of all) {
+    if (await isAdmissible(cfg, decl.subjectTo, env, rt)) admissible.push(cfg);
+  }
+
+  // 3. compute objective values
+  let scored;
+  if (decl.objective) {
+    scored = await Promise.all(admissible.map(async (cfg) => ({
+      cfg,
+      value: await evaluateObjective(cfg, decl.objective, env, rt),
+    })));
+  } else {
+    scored = admissible.map((cfg) => ({ cfg, value: 0 }));
+  }
+
+  // 4. reduce by mode
+  let result;
+  switch (decl.mode) {
+    case 'all':
+      result = scored;
+      break;
+    case 'one':
+      scored.sort((a, b) =>
+        decl.objective?.dir === 'maximize' ? b.value - a.value : a.value - b.value
+      );
+      result = scored.slice(0, 1);
+      break;
+    case 'pareto':
+      result = decl.objective ? paretoFront(scored, decl.objective.dir) : scored;
+      break;
+    default:
+      throw new RuntimeError(`Unknown eigenstate mode '${decl.mode}'`);
+  }
+
+  // 5. apply limit
+  const limit = decl.limit !== null
+    ? Math.floor(await evalExpr(decl.limit, {}, null, null))
+    : result.length;
+  if (result.length > limit) result = result.slice(0, limit);
+
+  // 6. build evidence for each eigenstate
+  const eigenstates = await Promise.all(result.map(async (e, i) => ({
+    index: i,
+    config: e.cfg,
+    objective: e.value,
+    evidence: await buildEvidence(e, decl, rt, env, i, all.length, admissible.length),
+  })));
+
+  return {
+    space: decl.space,
+    mode: decl.mode,
+    total: all.length,
+    admissible: admissible.length,
+    returned: eigenstates.length,
+    eigenstates,
+  };
+}
+
+async function buildEvidence(e, decl, rt, env, index, total, admissibleCount) {
+  const proofs = [];
+  for (const name of decl.subjectTo) {
+    const c = rt.constraints.get(name);
+    if (!c) continue;
+    const ce = { cfg: e.cfg, ...env };
+    const checks = await Promise.all(c.body.map(async (expr) => {
+      const v = await evalExpr(expr, ce, rt.services, rt);
+      return { check: describeExpr(expr), satisfied: truthy(v), value: v };
+    }));
+    proofs.push({ constraint: name, checks, allSatisfied: checks.every((r) => r.satisfied) });
+  }
+  return {
+    strategy: `enumerate-filter-${decl.mode}`,
+    spaceSize: total,
+    admissibleCount,
+    rank: index,
+    objective: decl.objective ? { dir: decl.objective.dir, value: e.value } : null,
+    proofs,
+    granularity: decl.evidence,
+  };
+}
+
+function describeExpr(node) {
+  switch (node.kind) {
+    case 'Binary': return `${describeExpr(node.left)} ${node.op} ${describeExpr(node.right)}`;
+    case 'Unary': return `${node.op}${describeExpr(node.operand)}`;
+    case 'Field': return `${describeExpr(node.object)}.${node.field}`;
+    case 'Ident': return node.name;
+    case 'Number': return String(node.value);
+    case 'Bool': return String(node.value);
+    default: return node.kind;
+  }
+}
