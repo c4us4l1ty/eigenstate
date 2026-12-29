@@ -41,6 +41,10 @@ const UPDATE = process.argv.includes('--update');
 // to check and to have a snapshot.
 const DELIBERATELY_NOT_LOWERED = {
   'orbital_wrong_units.es': 'a dimensional error, refused by the checker',
+  // `strategy certify` is interval branch and bound, a whole search algorithm
+  // rather than a sampler the generated Rust can be pointed at. The refusal is
+  // in BACKEND_SUPPORT.refusedStrategies and is reported by `compile --support`.
+  'certified_beam.es': "search strategy 'certify' (branch and bound)",
 };
 
 // Not v0.2 programs at all: the pilot's line-oriented corpus, kept as the M0

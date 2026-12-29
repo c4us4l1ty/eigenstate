@@ -178,6 +178,11 @@ export const BACKEND_SUPPORT = Object.freeze({
       Index: 'indexing',
     }),
     refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
+    // Search strategies the generated Rust does not implement. `certify` is a
+    // whole search algorithm (interval branch and bound), not a knob on the
+    // sampler, and pretending otherwise would emit a program that ranks a grid
+    // while the source asked for a proof.
+    refusedStrategies: Object.freeze({ certify: "search strategy 'certify' (branch and bound)" }),
   }),
 });
 
@@ -208,6 +213,21 @@ export function backendRefusals(ast, backend = 'native') {
     for (const v of Object.values(node)) {
       if (Array.isArray(v)) v.forEach(walk);
       else if (v && typeof v === 'object') walk(v);
+    }
+  })(ast);
+  // Search strategies are a node-less property of an `eigenstate` declaration,
+  // so they need their own walk rather than a `kind` check.
+  (function walkSearches(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.kind === 'Eigenstate') {
+      const name = node.strategy ? node.strategy.name : node.strategyName;
+      if (name && Object.hasOwn(spec.refusedStrategies || {}, name)) {
+        found.push(spec.refusedStrategies[name]);
+      }
+    }
+    for (const v of Object.values(node)) {
+      if (Array.isArray(v)) v.forEach(walkSearches);
+      else if (v && typeof v === 'object') walkSearches(v);
     }
   })(ast);
   // First use order, deduplicated: the message reads like the program does.
@@ -313,10 +333,23 @@ export function buildEsir(ast, options = {}) {
       // asserted by the program. `grid` sees every enumerated point; `subsample`
       // sees k of them and says so.
       strategy: strategyName(d),
-      guarantee: strategyName(d) === 'subsample'
-        ? 'best_of_k_sampled_points'
+      // `certify` is the one strategy whose guarantee is not "over the points I
+      // evaluated": it bounds the whole space by interval enclosures, and the
+      // IR can only describe the *intent* — what was actually proven is a
+      // property of the run and lives in the report (src/certify.mjs).
+      guarantee: strategyName(d) === 'subsample' ? 'best_of_k_sampled_points'
+        : strategyName(d) === 'certify' ? 'certified_within_tolerance'
         : 'optimal_over_sampled_points',
       sampleBudget: strategyName(d) === 'subsample' ? foldLimit(d.strategyCount) : null,
+      // The tolerance is the promise the search makes; carrying it as data is
+      // what lets a backend refuse a guarantee it cannot deliver (it does:
+      // `certify` is in the native refusal table).
+      tolerance: strategyName(d) === 'certify'
+        ? (d.strategy ? d.strategy.tolerance : foldLimit(d.strategyCount))
+        : null,
+      boxBudget: strategyName(d) === 'certify'
+        ? (d.strategy ? d.strategy.budget : (d.strategyBudget ? foldLimit(d.strategyBudget) : null))
+        : null,
       status: STATUS.RUNTIME_CHECKED,
     };
   });
@@ -492,7 +525,9 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
     add('optimality_scope', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
       s.strategy === 'subsample'
         ? `best of ${s.sampleBudget} seeded points; no claim about points not sampled`
-        : 'optimal over the sampled grid only; no claim about unsampled points');
+        : s.strategy === 'certify'
+          ? `certified within ${s.tolerance} over the whole space by interval branch and bound; the proven gap is reported per run`
+          : 'optimal over the sampled grid only; no claim about unsampled points');
   }
   for (const svc of services) {
     add('effects', svc.name, STATUS.RUNTIME_CHECKED, 'interpreter',
@@ -545,7 +580,8 @@ export function describeEsir(ir) {
   for (const s of m.searches) {
     lines.push(`  search '${s.space}' [${s.mode}]: constraints [${s.constraints.join(', ')}] ` +
       `objectives [${s.objectives.map((o) => `${o.direction} ${o.name} (${o.unit}, calibration ${o.calibration})`).join('; ')}]`);
-    const budget = s.strategy === 'subsample' ? ` (${s.sampleBudget} points)` : '';
+    const budget = s.strategy === 'subsample' ? ` (${s.sampleBudget} points)`
+      : s.strategy === 'certify' ? ` (tolerance ${s.tolerance})` : '';
     lines.push(`    guarantee: ${s.guarantee} via ${s.strategy}${budget}`);
   }
   const byStatus = new Map();

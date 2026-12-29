@@ -417,6 +417,7 @@ eigenstate {
 |---|---|---|
 | `grid` (default) | every point of the enumerated space at the given resolution | `optimal_over_sampled_points` |
 | `subsample k` | k distinct points of that space, chosen by a seeded draw | `best_of_k_sampled_points` |
+| `certify tol [budget]` | boxes of the *whole* space, enclosed by outward-rounded interval arithmetic; a box is discarded only when its enclosure proves nothing in it can beat the best point found | `certified_optimal_within_tolerance`, `certified_gap`, `proven_infeasible_over_the_whole_space`, or `no_feasible_point_found` |
 
 `subsample` uses Floyd's algorithm over a splitmix64 stream with a fixed seed,
 so the chosen points are a deterministic function of `(total, k)` and the two
@@ -448,6 +449,58 @@ first checking it does not change this: the solver reads the strategy the
 program declared and refuses the same cases, so `subsample` can never quietly
 become an exhaustive `grid`. The sample size is folded at
 check time because it determines what the evidence means.
+
+#### `certify`: a guarantee about the points nobody evaluated
+
+`grid` and `subsample` both rank a set of evaluated points; neither can say
+anything about the rest of the space. `certify <tolerance> [<box budget>]`
+(the budget defaults to 20 000 boxes) is branch and bound over interval
+enclosures, and it reports a *proof* rather than a selection:
+
+```
+eigenstate {
+    space beam
+    subject to [stiff_enough]
+    minimize cfg.h * cfg.w as area
+    strategy certify 0.00001
+    mode one
+}
+```
+
+- The space is partitioned into boxes. An **enclosure** is computed for the
+  objective over each box with outward-rounded interval arithmetic, so the
+  enclosure is guaranteed to contain every value the expression takes anywhere
+  in that box.
+- A box is discarded only on evidence: its *upper* bound cannot beat the best
+  exactly-evaluated feasible point found so far, or one of its constraint lines
+  is *definitely* false over the whole box (an undecided line keeps the box
+  alive — "I could not decide" is not evidence against feasibility).
+- When the queue empties (or every survivor is within the tolerance), the
+  reported point is optimal within the tolerance over the **whole space**, not
+  over a sample. That is `certified_optimal`.
+- When the budget runs out first, the surviving boxes still yield a proven
+  lower bound, and the report carries the **gap** between that bound and the
+  incumbent: `certified_gap`. The claim is then "nothing beats this by more than
+  `<gap>`", which is worse than the tolerance and is reported as such.
+- `proven_infeasible` / `no_feasible_point_found` distinguish "the constraints
+  admit nothing anywhere" (a proof) from "the budget ran out before finding
+  anything" (not a proof). Collapsing those two into one empty result would be
+  the kind of silent claim this repository refuses.
+
+A `certify` search is refused **by the checker** when it cannot see through the
+program: an objective or constraint that calls a user function, uses `%`, or
+uses a builtin outside `abs`/`min`/`max`/`sqrt`/`pow` (with a literal integer
+exponent) has no interval form, so the guarantee was never on offer and the
+program is rejected with the offending construct named. It also requires
+`mode one` and exactly one objective: a Pareto set has no single gap. And the
+native backend refuses it by name (`eigenstate compile --support` reports it) —
+branch and bound is a search algorithm, not a sampler the generated Rust can be
+pointed at.
+
+What the tolerance does and does not cover is stated in `ESIR-v0.2` §1.13: the
+enclosure bounds the *real-arithmetic* value of the objective, and the
+accumulated rounding of a floating-point evaluation chain is not bounded by this
+version.
 
 ## 5. Checker guarantees and limits
 
@@ -599,11 +652,15 @@ unified them, and `tests/differential.test.mjs` now compares the whole record.
 A `true` there is a *runtime result for this run*: not a proof, not an
 independent measurement, and not a statement about unsampled points.
 
-`strategy` names the algorithm — `grid` or `subsample` (§4.5); `guarantee`
-names what it establishes (`optimal_over_sampled_points` for a full grid,
-`best_of_k_sampled_points` for a sample, never global optimality); `sample` is
-`{"k":…}` for a subsample and `null` otherwise; `considered` is how many points
-the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
+`strategy` names the algorithm — `grid`, `subsample` or `certify` (§4.5);
+`guarantee` names what it establishes (`optimal_over_sampled_points` for a full
+grid, `best_of_k_sampled_points` for a sample, `certified_optimal_within_tolerance`
+or `certified_gap` for branch and bound — the only one of the three that is a
+statement about configurations the search did not evaluate); `sample` is
+`{"k":…}` for a subsample, `{"tolerance":…, "budget":…}` for a certified search
+and `null` otherwise; `certified` carries the run's proof (status, proven gap,
+box and evaluation counts) and is `null` for the sampling strategies;
+`considered` is how many points the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
 records which backend, which ESIR version, which resolution, profile and source
 produced the record. A record is reproducible from those fields or it is not
 evidence. A refused search (non-finite objective, §4.2) emits

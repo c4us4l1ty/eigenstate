@@ -19,7 +19,7 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (154 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (169 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
@@ -47,6 +47,13 @@ cannot be manufactured by a call (`requires []` holds nothing). A gated call fro
 without the capability is refused with the fix in the message, and ESIR records
 the service's `capability_gating` obligation as discharged by the checker — or,
 for an ungated service, says plainly that it is not.
+
+Three search strategies exist and none of them lies about what it did: `grid`
+evaluates the enumerated space, `subsample k` evaluates `k` seeded points, and
+`strategy certify <tolerance>` runs interval branch and bound over the whole
+space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
+an honest `certified_gap` when its budget runs out, instead of ranking a sample
+and calling it optimal. Example: `examples/certified_beam.es`.
 
 The Rust backend now reads the IR and nothing else: structure, metadata, types,
 folded dimension bounds and expression/statement bodies all live in ESIR, and a

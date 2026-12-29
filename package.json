@@ -13,7 +13,7 @@
     "check": "node bin/eigenstate.mjs check",
     "solve": "node bin/eigenstate.mjs solve",
     "compile": "node bin/eigenstate.mjs compile",
-    "test": "node --test tests/eigenstate.test.mjs tests/checker.test.mjs tests/native_parity.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/codegen_snapshot.test.mjs tests/differential.test.mjs",
+    "test": "node --test tests/eigenstate.test.mjs tests/checker.test.mjs tests/native_parity.test.mjs tests/esir.test.mjs tests/esir_expr.test.mjs tests/certified_search.test.mjs tests/codegen_snapshot.test.mjs tests/differential.test.mjs",
     "fuzz": "node tests/differential.test.mjs --fuzz 200",
     "crucible": "node bench/crucible_orbital.mjs"
   },

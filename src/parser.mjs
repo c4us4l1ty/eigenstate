@@ -205,6 +205,7 @@ class Parser {
     let costName = null;
     let strategyName = null;
     let strategyCount = null;
+    let strategyBudget = null;
 
     while (!this.at(TT.PUNCT, '}')) {
       const t = this.cur();
@@ -240,11 +241,14 @@ class Parser {
         this.eat();
         limit = this.parseExpr();
       } else if (t.type === TT.KEYWORD && t.value === 'strategy') {
-        // `strategy grid` (default, exhaustive over the enumerated grid) or
-        // `strategy subsample <k>` (k distinct points, seeded).
+        // `strategy grid` (default, exhaustive over the enumerated grid),
+        // `strategy subsample <k>` (k distinct points, seeded), or
+        // `strategy certify <tolerance> [budget]` (branch and bound over
+        // interval enclosures; the optional budget caps the number of boxes).
         this.eat();
         strategyName = this.expect(TT.IDENT).value;
-        if (this.at(TT.NUMBER)) strategyCount = this.parseExpr();
+        if (this.at(TT.NUMBER) || this.at(TT.PUNCT, '-')) strategyCount = this.parseExpr();
+        if (this.at(TT.NUMBER)) strategyBudget = this.parseExpr();
       } else if (t.type === TT.KEYWORD && t.value === 'cost') {
         this.eat();
         costName = this.expect(TT.IDENT).value;
@@ -262,7 +266,7 @@ class Parser {
       kind: 'Eigenstate', space, profile, subjectTo,
       objective: objectives[0] || null, objectives,
       mode, limit, evidence, costName,
-      strategyName, strategyCount,
+      strategyName, strategyCount, strategyBudget,
     };
   }
 

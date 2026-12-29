@@ -443,6 +443,82 @@ start uppercase (`SYNTAX-v0.2` §2), so `record point { … }` can be declared b
 never constructed. None of these is a regression from this work; all three are
 now known rather than assumed.
 
+### 1.13 A search whose guarantee is not "best of the points I sampled"
+
+Every strategy before this one ranked a set of evaluated configurations. `grid`
+evaluates the enumerated space (which for a real dimension is `resolution + 1`
+values, not the interval), `subsample k` evaluates `k` of them. Both are honest
+about it — `optimal_over_sampled_points`, `best_of_k_sampled_points` — and both
+say nothing whatsoever about the configurations they did not evaluate. For a
+space with two real dimensions, that is all but finitely many of them.
+
+`strategy certify <tolerance> [<box budget>]` answers a different question, and
+the difference is the point of this section:
+
+> Given the objective `f`, the incumbent value `v` and the tolerance `t`, is
+> there a configuration anywhere in the space whose `f` is below `v - t`?
+
+**The method** (`src/certify.mjs`, `src/interval.mjs`). Partition the space into
+boxes; enclose `f` over each box with outward-rounded interval arithmetic;
+discard a box only when the enclosure proves nothing inside it can beat the best
+exactly-evaluated feasible point found so far. When no box survives, no such
+configuration exists — `certified_optimal`. When the budget runs out first, the
+surviving boxes still bound the truth from below, and the gap between that bound
+and the incumbent is reported as a **proven** number — `certified_gap`.
+
+Four rules make the claim meaningful, and each is a place where the obvious
+shortcut would have made it false:
+
+1. **A box dies only on evidence.** Refuted if a constraint line is *definitely*
+   false over the whole box (`&&`/`||` handled three-valued: an undecided line is
+   not evidence against feasibility); pruned if its upper bound cannot beat the
+   incumbent within the tolerance. "I could not decide" keeps the box alive.
+2. **The incumbent is a real point.** Sampling inside a box evaluates the program
+   exactly, and the reported configuration is one of those evaluations. An
+   enclosure endpoint is never reported as a result — the failure mode this
+   repository keeps returning to is a number no execution produced.
+3. **Enclosures round outward**, one representable float per operation, and the
+   stopping rule uses the tolerance rather than an equality. A box that spans
+   zero is squared *tightly* (`[-2, 1]² = [0, 4]`, not the `[-2, 4]` that
+   independent multiplication gives), because the dependency problem is what
+   separates "prunes in 21 boxes" from "never converges".
+4. **What cannot be enclosed is refused by name, at check time.** A user function
+   call, `%`, or a builtin outside `abs`/`min`/`max`/`sqrt`/`pow` (literal integer
+   exponent) has no interval form, so the guarantee was never on offer and the
+   program is rejected with the offending construct quoted. The runtime refuses
+   the same construct if the checker was skipped.
+
+**Measured.**
+
+| program | space | result |
+|---|---|---|
+| `examples/certified_beam.es` | 2 reals, h³w ≥ 2e-4, minimize h·w | `certified_optimal`, area 0.0043105 at h = 0.21553, w = 0.02, **proven gap ≤ 1e-5**, 109 boxes, 335 exact evaluations |
+| bowl, 2 reals, dense feasible set | x² + y² ≤ 4, minimize (x-0.5)² + (y+0.25)² | `certified_optimal`, objective 0 at (0.5, -0.25), **21 boxes**, 71 evaluations |
+| same space, budget 4 | — | `certified_gap` 0.005 with incumbent 0.005; the true optimum is 0 and `inc - gap ≤ 0` holds |
+| `x > 2` over `[0, 1]` | — | `proven_infeasible`, 1 box |
+
+For comparison: the beam at resolution 16 is 289 grid points and returns the best
+of those 289 with no statement about the rest; at resolution 100 it is 10 201 and
+still cannot say how far from optimal it is. The certified search does not sample
+a grid at all, and its 335 evaluations are incidental to the proof rather than the
+whole of it.
+
+**What is *not* claimed.** Stated here because a proven gap invites over-reading:
+
+- The enclosure bounds the objective's **real-arithmetic** value over a box. The
+  accumulated rounding of a chain of float operations is *not* bounded by this
+  version, so "certified within 1e-5" is a statement modulo float noise of the
+  objective's own evaluation. With tolerances ≫ 1e-12 this is immaterial; it is
+  not zero, and it is not hidden.
+- Feasibility is refuted soundly but not *propagated*: a box that survives keeps
+  its full extent, so an objective that is only interesting near a constraint
+  boundary converges more slowly than constraint propagation would allow. The
+  guarantee is unaffected; the box count is.
+- The strategy is the interpreter's. `compile --support` reports
+  `search strategy 'certify' (branch and bound)` as refused, and `compile` fails
+  with that name rather than emitting a grid search the source did not ask for.
+- `mode one` with exactly one objective only: a Pareto front has no single gap.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -466,15 +542,16 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 2. Status lattice | **Done** for printing and refusal-by-name. The backend's refusals now come from the IR rather than a private list, but the refusal is still a *kind* table (`BACKEND_SUPPORT.refusedKinds`), not a read of each node's status lattice entry. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
-| 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). `subsample` no longer materialises the space: positions are decoded, so memory is O(k + dimensions) and 17^8 configurations are sampled in milliseconds by both engines (§1.7b). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods). |
+| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
 | 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, unchanged from v0.1 and listed so it is not forgotten:
-unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution
-engine with lineage and incremental invalidation, proof discharging (obligations
-are recorded, never consumed by a checker), any search that is not a selection
-over enumerated grid positions, and capability grants, attenuation or revocation
-(§1.11).
+Also still absent, listed so it is not forgotten: unit conversion (`km` vs `m`
+share dimension `L`), a dependency-graph execution engine with lineage and
+incremental invalidation, proof discharging (obligations are recorded, never
+consumed by a checker), capability grants, attenuation or revocation (§1.11), and
+branch and bound outside the interpreter — `certify`'s guarantee is real but only
+the interpreter can produce it, which is a gap the next slice should close rather
+than a footnote.
 
 The generator's remaining surface is named in the table above. It now emits
 records, strings, recursion, dimensional signatures and memoized chains — the
@@ -486,7 +563,8 @@ region where H0b found three bugs — but not enums, services, effects (`admit`,
 ```bash
 node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
             tests/native_parity.test.mjs tests/esir.test.mjs \
-            tests/differential.test.mjs        # 131 tests
+            tests/esir_expr.test.mjs tests/certified_search.test.mjs \
+            tests/differential.test.mjs        # 169 tests in total via npm test
 node tests/differential.test.mjs --fuzz 250    # ~84 s, 0 divergences
 node bench/crucible_orbital.mjs                # PASS, memo parity
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 5 golden files
@@ -500,7 +578,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **154/154 tests**, 250 fuzz
+Measured on this machine at the time of writing: **169/169 tests**, 250 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.
