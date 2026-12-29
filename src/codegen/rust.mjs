@@ -18,8 +18,6 @@
 
 import { assertChecked } from '../check.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
-import { describeExpr } from '../exprtext.mjs';
-import { foldConstant } from '../solver.mjs';
 
 const RUST_KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern',
@@ -64,23 +62,12 @@ function rustTypeOf(t, what) {
     case 'bool': return 'bool';
     case 'string': return 'String';
     case 'enum': return "&'static str";
-    case 'record': return t.record;
+    // An IR type names its record; the checker's `_type` used `record`.
+    case 'record': return t.name || t.record;
     case 'void': return '';
     default:
       throw new Error(`codegen: unsupported type ${t.base} ${t.name || t.enumType || ''} (${what}) — only int/real/bool/string/enum/record are supported by the native backend`);
   }
-}
-
-function cfgFieldsOf(node, out = new Set()) {
-  if (!node || typeof node !== 'object') return out;
-  if (node.kind === 'Field' && node.object?.kind === 'Ident' && node.object.name === 'cfg') {
-    out.add(node.field);
-  }
-  for (const v of Object.values(node)) {
-    if (Array.isArray(v)) v.forEach((x) => cfgFieldsOf(x, out));
-    else if (v && typeof v === 'object') cfgFieldsOf(v, out);
-  }
-  return out;
 }
 
 export function compileRust(ast, options = {}) {
@@ -104,10 +91,17 @@ export function compileRust(ast, options = {}) {
       '. Run the program with the interpreter (`eigenstate run`) or remove the construct.');
   }
 
-  const spaces = new Map(ast.decls.filter((d) => d.kind === 'Space').map((d) => [d.name, d]));
-  const constraints = new Map(ast.decls.filter((d) => d.kind === 'Constraint').map((d) => [d.name, d]));
-  const records = ast.decls.filter((d) => d.kind === 'Record');
-  const searches = ast.decls.filter((d) => d.kind === 'Eigenstate');
+  // From here down the backend reads the IR and nothing else: no `ast.decls`,
+  // no `_type` annotation, no checker side-channel. `tests/esir_expr.test.mjs`
+  // proves it by compiling from an IR built elsewhere while passing an AST whose
+  // declarations have been emptied — if any of this reached back into the AST,
+  // the bytes would change.
+  const module = ir.module;
+  const spaces = new Map(module.spaces.map((sp) => [sp.name, sp]));
+  const constraints = new Map(module.constraints.map((c) => [c.name, c]));
+  const records = module.records;
+  const searches = module.searches;
+  const transforms = module.transforms;
 
   let uniq = 0;
   const lines = [];
@@ -118,7 +112,7 @@ export function compileRust(ast, options = {}) {
 
   // ---- records ----
   for (const rec of records) {
-    const fields = rec.fields.map((f) => `${escIdent(f.name)}: ${rustTypeOf(f._type, `record '${rec.name}' field '${f.name}'`)}`);
+    const fields = rec.fields.map((f) => `${escIdent(f.name)}: ${rustTypeOf(f.type, `record '${rec.name}' field '${f.name}'`)}`);
     lines.push('#[derive(Debug, Clone, PartialEq)]');
     lines.push(`struct ${escIdent(rec.name)} { ${fields.join(', ')} }`);
     lines.push('');
@@ -126,108 +120,139 @@ export function compileRust(ast, options = {}) {
 
   // ---- spaces ----
   for (const space of spaces.values()) {
-    const fields = space.dims.map((d) => `${escIdent(d.name)}: ${rustTypeOf(d._type, `space '${space.name}' dimension '${d.name}'`)}`);
+    const fields = space.dimensions.map((d) => `${escIdent(d.name)}: ${rustTypeOf(d.type, `space '${space.name}' dimension '${d.name}'`)}`);
     lines.push('#[derive(Debug, Clone)]');
     lines.push(`struct EigSpace_${escIdent(space.name)} { ${fields.join(', ')} }`);
     lines.push('');
   }
 
-  // ---- expressions ----
+  // ---- expressions (IR nodes, not AST nodes) ----
+  // The node kinds here are ESIR's: `ident` is a local, `enumlit` an enum
+  // variant, `const` a named constant, `call` a user function, `builtin` one of
+  // the language's primitives. The AST's `Ident` (four meanings) and `Call`
+  // (two) are resolved once, at IR construction, so no backend has to redo it.
   function expr(node) {
-    switch (node.kind) {
-      case 'Number': {
-        if (node._type?.base === 'real') return f64lit(node.value);
-        if (Number.isInteger(node.value) && node.value >= -9223372036854775808 && node.value < 9223372036854775808) {
-          return `${BigInt(node.value)}i64`;
+    switch (node.k) {
+      case 'num': {
+        if (node.t?.base === 'real') return f64lit(node.v);
+        if (Number.isInteger(node.v) && node.v >= -9223372036854775808 && node.v < 9223372036854775808) {
+          return `${BigInt(node.v)}i64`;
         }
-        return f64lit(node.value);
+        return f64lit(node.v);
       }
-      case 'String': return `"${escString(node.value)}".to_string()`;
-      case 'Bool': return node.value ? 'true' : 'false';
-      case 'Ident': {
-        if (node.name === 'PI') return 'std::f64::consts::PI';
-        if (node._type?.base === 'enumlit') return `"${escString(node.name)}"`;
-        return escIdent(node.name);
+      case 'str': return `"${escString(node.v)}".to_string()`;
+      case 'bool': return node.v ? 'true' : 'false';
+      case 'const': return node.name === 'PI' ? 'std::f64::consts::PI' : escIdent(node.name);
+      case 'enumlit': return `"${escString(node.variant)}"`;
+      case 'ident': return escIdent(node.name);
+      case 'cast': return `(${expr(node.e)} as f64)`;
+      case 'unary': return node.op === '!' ? `!(${expr(node.e)})` : `-(${expr(node.e)})`;
+      case 'binary': {
+        if (node.op === '%') return `eig_mod(${expr(node.l)}, ${expr(node.r)})`;
+        return `(${expr(node.l)} ${node.op} ${expr(node.r)})`;
       }
-      case 'Cast': return `(${expr(node.expr)} as f64)`;
-      case 'Unary': return node.op === '!' ? `!(${expr(node.operand)})` : `-(${expr(node.operand)})`;
-      case 'Binary': {
-        if (node.op === '%') return `eig_mod(${expr(node.left)}, ${expr(node.right)})`;
-        const op = node.op === '==' ? '==' : node.op;
-        return `(${expr(node.left)} ${op} ${expr(node.right)})`;
-      }
-      case 'Field': return `${expr(node.object)}.${escIdent(node.field)}`;
-      case 'RecordLit': {
-        const fs = node.fields.map((f) => `${escIdent(f.name)}: ${expr(f.expr)}`).join(', ');
+      case 'field': return `${expr(node.obj)}.${escIdent(node.name)}`;
+      case 'recordlit': {
+        const fs = node.fields.map((f) => `${escIdent(f.name)}: ${expr(f.e)}`).join(', ');
         return `${escIdent(node.name)} { ${fs} }`;
       }
-      case 'Call': return callExpr(node);
+      case 'call': case 'builtin': return callExpr(node);
+      // These lower into the IR (the language has them) but this backend does
+      // not emit them; the refusal table stops such a program before it gets
+      // here, so reaching this case would be a bug in `support.native`.
+      case 'svcmethod': case 'range': case 'index':
+        throw new Error(`codegen: '${node.k}' is in the IR but not lowered by this backend — the refusal table should have caught it`);
       default:
-        throw new Error(`codegen: cannot lower expression kind '${node.kind}'`);
+        throw new Error(`codegen: cannot lower expression kind '${node.k}'`);
     }
+  }
+
+  /** A constant-folded numeric argument, for `pow`'s integer fast path. */
+  function foldedNumber(node) {
+    if (!node) return null;
+    if (node.k === 'num') return node.v;
+    if (node.k === 'unary' && node.op === '-') {
+      const v = foldedNumber(node.e);
+      return v === null ? null : -v;
+    }
+    if (node.k === 'binary' && node.l && node.r) {
+      const l = foldedNumber(node.l);
+      const r = foldedNumber(node.r);
+      if (l === null || r === null) return null;
+      switch (node.op) {
+        case '+': return l + r;
+        case '-': return l - r;
+        case '*': return l * r;
+        case '/': return r === 0 ? null : l / r;
+        default: return null;
+      }
+    }
+    return null;
   }
 
   function callExpr(node) {
-    const callee = node.callee;
-    if (callee.kind === 'Ident') {
-      const name = callee.name;
-      const args = node.args.map(expr);
-      switch (name) {
-        case 'abs': return `(${args[0]}).abs()`;
-        case 'min': return `(${args[0]}).min(${args[1]})`;
-        case 'max': return `(${args[0]}).max(${args[1]})`;
-        case 'floor': case 'ceil': case 'round': {
-          const inner = node.args[0]._type?.base === 'int' ? `(${args[0]} as f64)` : `(${args[0]})`;
-          return `${inner}.${name}() as i64`;
-        }
-        case 'sqrt': return `(${args[0]}).sqrt()`;
-        case 'pow': {
-          const k = foldConstant(node.args[1]);
-          if (k !== null && Number.isInteger(k)) return `(${args[0]}).powi(${k})`;
-          return `(${args[0]}).powf(${args[1]} as f64)`;
-        }
-        case 'sin': case 'cos': case 'exp': case 'log':
-          return `(${args[0]}).${name}()`;
-        case 'print': return `{ let __es_p = ${args[0]}; println!("{}", __es_p); __es_p }`;
-        default: {
-          // Record arguments are cloned at the call site: Eigenstate values
-          // are reusable after a call (value semantics), Rust moves by default.
-          return `${escIdent(name)}(${node.args.map((a) => a._type?.base === 'record' ? `(${expr(a)}).clone()` : expr(a)).join(', ')})`;
-        }
-      }
+    const name = node.name;
+    if (node.k === 'call') {
+      // Record arguments are cloned at the call site: Eigenstate values are
+      // reusable after a call (value semantics), Rust moves by default.
+      return `${escIdent(name)}(${node.args.map((a, i) => (node.argTypes[i]?.base === 'record' ? `(${expr(a)}).clone()` : expr(a))).join(', ')})`;
     }
-    throw new Error(`codegen: cannot lower call target kind '${callee.kind}'`);
+    const args = node.args.map(expr);
+    switch (name) {
+      case 'abs': return `(${args[0]}).abs()`;
+      case 'min': return `(${args[0]}).min(${args[1]})`;
+      case 'max': return `(${args[0]}).max(${args[1]})`;
+      case 'floor': case 'ceil': case 'round': {
+        const inner = node.argTypes[0]?.base === 'int' ? `(${args[0]} as f64)` : `(${args[0]})`;
+        return `${inner}.${name}() as i64`;
+      }
+      case 'sqrt': return `(${args[0]}).sqrt()`;
+      case 'pow': {
+        const k = foldedNumber(node.args[1]);
+        if (k !== null && Number.isInteger(k)) return `(${args[0]}).powi(${k})`;
+        return `(${args[0]}).powf(${args[1]} as f64)`;
+      }
+      case 'sin': case 'cos': case 'exp': case 'log':
+        return `(${args[0]}).${name}()`;
+      case 'print': return `{ let __es_p = ${args[0]}; println!("{}", __es_p); __es_p }`;
+      default:
+        throw new Error(`codegen: builtin '${name}' has no native lowering`);
+    }
   }
 
-  // ---- statements ----
+  // ---- statements (IR nodes) ----
   function stmt(node, depth) {
     const pad = '    '.repeat(depth);
-    switch (node.kind) {
-      case 'Let': {
-        const t = rustTypeOf(node._type, `let '${node.name}'`);
-        return `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.expr)};`;
+    switch (node.k) {
+      case 'let': {
+        const t = rustTypeOf(node.t, `let '${node.name}'`);
+        return `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
       }
-      case 'Assign': return `${pad}${escIdent(node.name)} = ${expr(node.expr)};`;
-      case 'ExprStmt': return `${pad}${expr(node.expr)};`;
-      case 'PrintStmt': {
-        const fmt = node.expr._type?.base === 'record' ? '{:?}' : '{}';
-        return `${pad}println!("${fmt}", ${expr(node.expr)});`;
+      case 'assign': return `${pad}${escIdent(node.name)} = ${expr(node.e)};`;
+      case 'expr': return `${pad}${expr(node.e)};`;
+      case 'print': {
+        // `{:?}` for a record: the interpreter prints the value, and Rust's
+        // Display is not implemented for generated structs.
+        const fmt = node.t?.base === 'record' ? '{:?}' : '{}';
+        return `${pad}println!("${fmt}", ${expr(node.e)});`;
       }
-      case 'Return':
-        return node.expr ? `${pad}return ${expr(node.expr)};` : `${pad}return;`;
-      case 'If': {
+      case 'return':
+        return node.e ? `${pad}return ${expr(node.e)};` : `${pad}return;`;
+      case 'if': {
         let out = `${pad}if ${expr(node.test)} {\n${block(node.then, depth + 1)}\n${pad}}`;
-        if (node.else_ && node.else_.length > 0) {
-          out += ` else {\n${block(node.else_, depth + 1)}\n${pad}}`;
-        } else if (node.else_) {
+        if (node.else && node.else.length > 0) {
+          out += ` else {\n${block(node.else, depth + 1)}\n${pad}}`;
+        } else if (node.else) {
           out += ` else {}`;
         }
         return out;
       }
-      case 'While':
+      case 'while':
         return `${pad}while ${expr(node.test)} {\n${block(node.body, depth + 1)}\n${pad}}`;
-      case 'For': {
-        if (node.iter.kind !== 'Range') throw new Error('codegen: for-loop over a non-range value is not supported by the native backend');
+      case 'for': {
+        if (node.iter.k !== 'range') {
+          throw new Error('codegen: for-loop over a non-range value is not supported by the native backend');
+        }
         const id = uniq++;
         const lo = `__es_lo_${id}`;
         const hi = `__es_hi_${id}`;
@@ -236,16 +261,16 @@ export function compileRust(ast, options = {}) {
           `${pad}if ${lo} <= ${hi} { for ${escIdent(node.name)} in ${lo}..=${hi} {\n${body}\n${pad}  } } else { for ${escIdent(node.name)} in (${hi}..=${lo}).rev() {\n${body}\n${pad}  } } }`;
       }
       default:
-        throw new Error(`codegen: cannot lower statement kind '${node.kind}'`);
+        throw new Error(`codegen: cannot lower statement kind '${node.k}'`);
     }
   }
+
   function block(stmts, depth) {
     return stmts.map((s) => stmt(s, depth)).join('\n');
   }
 
   // ---- @derive Memo machinery (emitted only when used) ----
-  const memoDecls = ast.decls.filter((d) =>
-    (d.kind === 'Fn' || d.kind === 'Task') && (d.derives || []).includes('Memo'));
+  const memoDecls = transforms.filter((t) => t.memoized);
   if (memoDecls.length > 0) {
     lines.splice(3, 0,
       'use std::cell::RefCell;',
@@ -271,26 +296,24 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
-  // ---- user functions ----
+  // ---- user functions (IR transforms) ----
   let memoIndex = 0;
-  for (const decl of ast.decls) {
-    if (decl.kind !== 'Fn' && decl.kind !== 'Task') continue;
+  for (const decl of transforms) {
     const rustName = decl.name === 'main' ? 'eig_user_main' : escIdent(decl.name);
-    const sig = decl._sig;
-    const params = sig.params.map((p) => `${escIdent(p.name)}: ${rustTypeOf(p.type, `parameter '${p.name}' of '${decl.name}'`)}`).join(', ');
-    const retT = sig.ret && sig.ret.base !== 'void' ? ` -> ${rustTypeOf(sig.ret, `return type of '${decl.name}'`)}` : '';
+    const params = decl.parameters.map((p) => `${escIdent(p.name)}: ${rustTypeOf(p.type, `parameter '${p.name}' of '${decl.name}'`)}`).join(', ');
+    const retT = decl.returns && decl.returns.base !== 'void' ? ` -> ${rustTypeOf(decl.returns, `return type of '${decl.name}'`)}` : '';
     const bodyLines = decl.body.length ? block(decl.body, 1) : '';
     let tail = '';
-    if (retT && decl.body[decl.body.length - 1]?.kind !== 'Return') {
+    if (retT && decl.body[decl.body.length - 1]?.k !== 'return') {
       tail = `\n    panic!("fallthrough in ${escIdent(decl.name)}")`;
     }
-    if ((decl.derives || []).includes('Memo')) {
+    if (decl.memoized) {
       // Wrapper + body split: recursive calls resolve to the wrapper (and
       // its cache); the body keeps the original statements verbatim.
       const bodyName = `${rustName}__es_body`;
       const cacheName = `EIG_MEMO_CACHE_${memoIndex++}`;
       const retInner = retT ? retT.slice(4) : '()';
-      const argNames = sig.params.map((p) => escIdent(p.name));
+      const argNames = decl.parameters.map((p) => escIdent(p.name));
       const keyExpr = argNames.length === 0
         ? 'String::new()'
         : `format!("${argNames.map(() => '{:?}').join('|')}", ${argNames.join(', ')})`;
@@ -311,10 +334,10 @@ export function compileRust(ast, options = {}) {
   }
 
   // ---- profiles ----
-  const profileDecls = ast.decls.filter((d) => d.kind === 'Profile');
+  const profileDecls = module.profiles;
   const profileStruct = (name) => `EigProfile_${escIdent(name)}`;
   for (const prof of profileDecls) {
-    const fields = prof.fields.map((f) => `${escIdent(f.name)}: ${rustTypeOf(f._type, `profile '${prof.name}' field '${f.name}'`)}`);
+    const fields = prof.fields.map((f) => `${escIdent(f.name)}: ${rustTypeOf(f.type, `profile '${prof.name}' field '${f.name}'`)}`);
     lines.push('#[derive(Debug, Clone)]');
     if (fields.length === 0) {
       lines.push(`struct ${profileStruct(prof.name)} { _empty: u8 }`);
@@ -322,8 +345,8 @@ export function compileRust(ast, options = {}) {
     } else {
       lines.push(`struct ${profileStruct(prof.name)} { ${fields.join(', ')} }`);
       const inits = prof.fields.map((f) => {
-        const v = f._value;
-        const lit = f._type.base === 'bool' ? String(v) : f._type.base === 'int' ? `${v}i64` : f64lit(v);
+        const v = f.value;
+        const lit = f.type.base === 'bool' ? String(v) : f.type.base === 'int' ? `${v}i64` : f64lit(v);
         return `${escIdent(f.name)}: ${lit}`;
       }).join(', ');
       lines.push(`fn eig_profile_${escIdent(prof.name)}() -> ${profileStruct(prof.name)} { ${profileStruct(prof.name)} { ${inits} } }`);
@@ -342,8 +365,8 @@ export function compileRust(ast, options = {}) {
   // varying fastest, exactly as the interpreter decodes.
   for (const space of spaces.values()) {
     const sname = escIdent(space.name);
-    const dims = space.dims;
-    lines.push(`struct EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: Vec<${rustTypeOf(d._type, `dimension '${d.name}'`)}>`).join(', ')} }`);
+    const dims = space.dimensions;
+    lines.push(`struct EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: Vec<${rustTypeOf(d.type, `dimension '${d.name}'`)}>`).join(', ')} }`);
     lines.push(`fn eig_grid_${sname}() -> EigGrid_${sname} {`);
     lines.push(`    EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: ${dimValues(d, resolution)}`).join(', ')} }`);
     lines.push('}');
@@ -413,21 +436,20 @@ export function compileRust(ast, options = {}) {
   // ---- searches ----
   // The subsampling helpers are emitted once, only when some search asks for
   // them, so a program that never subsamples carries no dead code.
-  if (searches.some((d) => (d.strategy || {}).name === 'subsample')) {
+  if (searches.some((d) => d.strategy === 'subsample')) {
     for (const line of subsampleHelpers()) lines.push(line);
   }
   searches.forEach((decl, idx) => {
     const space = spaces.get(decl.space);
     if (!space) throw new Error(`codegen: unknown space '${decl.space}'`);
     const structName = `EigSpace_${escIdent(space.name)}`;
-    const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
-    const irSearch = ir.module.searches[idx];
-    const objName = (o, j) => irSearch.objectives[j].name;
-    const dimNames = new Set(space.dims.map((d) => d.name));
-    decl.subjectTo.forEach((cname) => {
+    const objectives = decl.objectives;
+    const objName = (o, j) => objectives[j].name;
+    const dimNames = new Set(space.dimensions.map((d) => d.name));
+    decl.constraints.forEach((cname) => {
       const c = constraints.get(cname);
       if (!c) throw new Error(`codegen: unknown constraint '${cname}'`);
-      for (const e of cfgFieldsOf(c)) {
+      for (const e of c.cfgReads) {
         if (!dimNames.has(e)) {
           throw new Error(`codegen: constraint '${cname}' reads cfg.${e}, which is not a dimension of space '${space.name}'`);
         }
@@ -436,17 +458,17 @@ export function compileRust(ast, options = {}) {
 
     const profParam = decl.profile ? `, profile: &${profileStruct(decl.profile)}` : '';
     const profArg = decl.profile ? ', &profile' : '';
-    decl.subjectTo.forEach((cname) => {
+    decl.constraints.forEach((cname) => {
       const c = constraints.get(cname);
       // One function per *check*, not per constraint: the interpreter's evidence
       // record lists each check with its own result, and the native record must
       // be the same record, or the engines agree on the chosen configuration
       // while disagreeing on evidence (found by tests/differential.test.mjs).
-      c.body.forEach((e, k) => {
+      c.predicates.forEach((e, k) => {
         lines.push(`fn eig_check_${idx}_${escIdent(cname)}_${k}(cfg: &${structName}${profParam}) -> bool { ${expr(e)} }`);
       });
-      const conj = c.body.length > 0
-        ? c.body.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${profArg})`).join(' && ')
+      const conj = c.predicates.length > 0
+        ? c.predicates.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${profArg})`).join(' && ')
         : 'true';
       lines.push(`fn eig_constraint_${idx}_${escIdent(cname)}(cfg: &${structName}${profParam}) -> bool { ${conj} }`);
     });
@@ -456,7 +478,7 @@ export function compileRust(ast, options = {}) {
     lines.push(`fn eig_search_${idx}() -> (usize, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
     lines.push(`    let grid = eig_grid_${escIdent(space.name)}();`);
     lines.push(`    let total = eig_grid_len_${escIdent(space.name)}(&grid);`);
-    const strat = { name: irSearch.strategy, k: irSearch.sampleBudget };
+    const strat = { name: decl.strategy, k: decl.sampleBudget };
     if (strat.name === 'subsample') {
       lines.push(`    let idx: Vec<usize> = eig_subsample_indices(total, ${strat.k});`);
     } else {
@@ -467,7 +489,7 @@ export function compileRust(ast, options = {}) {
     lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
     lines.push(`    for &cfgi in idx.iter() {`);
     lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(&grid, cfgi);`);
-    for (const cname of decl.subjectTo) {
+    for (const cname of decl.constraints) {
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
     }
     lines.push(`        let values = [${objectives.map((o, j) => `eig_objective_${idx}_${j}(cfg0${profArg})`).join(', ')}];`);
@@ -487,13 +509,13 @@ export function compileRust(ast, options = {}) {
     lines.push(`    let admissible = scored.len();`);
     if (decl.mode === 'one') {
       if (objectives.length > 0) {
-        const cmp1 = objectives[0].dir === 'maximize' ? 'eig_cmp(a.1[0], b.1[0], true)' : 'eig_cmp(a.1[0], b.1[0], false)';
+        const cmp1 = objectives[0].direction === 'maximize' ? 'eig_cmp(a.1[0], b.1[0], true)' : 'eig_cmp(a.1[0], b.1[0], false)';
         lines.push(`    scored.sort_by(|a, b| ${cmp1});`);
       }
       lines.push(`    scored.truncate(1);`);
     } else if (decl.mode === 'pareto' && objectives.length > 0) {
-      const ve = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.dir === 'maximize'}) != std::cmp::Ordering::Greater`).join(' && ');
-      const strict = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.dir === 'maximize'}) == std::cmp::Ordering::Less`).join(' || ');
+      const ve = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.direction === 'maximize'}) != std::cmp::Ordering::Greater`).join(' && ');
+      const strict = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.direction === 'maximize'}) == std::cmp::Ordering::Less`).join(' || ');
       lines.push(`    let mut front: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
       lines.push(`    for c in &scored {`);
       lines.push(`        let dominated = scored.iter().any(|o| (${ve}) && (${strict}));`);
@@ -502,7 +524,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`    front.sort_by(|a, b| {`);
       lines.push(`        let mut ord = std::cmp::Ordering::Equal;`);
       objectives.forEach((o, j) => {
-        const cmp = `eig_cmp(a.1[${j}], b.1[${j}], ${o.dir === 'maximize'})`;
+        const cmp = `eig_cmp(a.1[${j}], b.1[${j}], ${o.direction === 'maximize'})`;
         lines.push(`        if ord == std::cmp::Ordering::Equal { ord = ${cmp}; }`);
       });
       lines.push(`        ord`);
@@ -510,8 +532,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`    scored = front;`);
     }
     if (decl.limit !== null && decl.limit !== undefined) {
-      const lim = foldConstant(decl.limit);
-      lines.push(`    scored.truncate(${lim}usize);`);
+      lines.push(`    scored.truncate(${decl.limit}usize);`);
     }
     lines.push(`    (total, considered, admissible, scored, None)`);
     lines.push('}');
@@ -520,7 +541,7 @@ export function compileRust(ast, options = {}) {
 
   // ---- main ----
   lines.push('fn main() {');
-  const hasUserMain = ast.decls.some((d) => (d.kind === 'Fn' || d.kind === 'Task') && d.name === 'main');
+  const hasUserMain = transforms.some((t) => t.name === 'main');
   if (hasUserMain) lines.push('    eig_user_main();');
   searches.forEach((decl, idx) => {
     const space = spaces.get(decl.space);
@@ -576,19 +597,19 @@ export function compileRust(ast, options = {}) {
     lines.push(`        for (i, (cfg, values)) in result.iter().enumerate() {`);
     lines.push(`            if i > 0 { js.push(','); }`);
     lines.push(`            js.push_str("{\\"config\\":{");`);
-    space.dims.forEach((dim, di) => {
+    space.dimensions.forEach((dim, di) => {
       if (di > 0) lines.push(`            js.push(',');`);
       const access = `cfg.${escIdent(dim.name)}`;
-      if (dim._type.base === 'enum') {
+      if (dim.type.base === 'enum') {
         lines.push(`            js.push_str("\\"${escString(dim.name)}\\":\\""); js.push_str(${access}); js.push('"');`);
-      } else if (dim._type.base === 'real') {
+      } else if (dim.type.base === 'real') {
         lines.push(`            js.push_str("\\"${escString(dim.name)}\\":"); js.push_str(&eig_json_f64(${access}));`);
       } else {
         lines.push(`            js.push_str("\\"${escString(dim.name)}\\":"); js.push_str(&${access}.to_string());`);
       }
     });
-    const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
-    const objName = (o, j) => irSearch.objectives[j].name;
+    const objectives = decl.objectives;
+    const objName = (o, j) => objectives[j].name;
     lines.push(`            js.push_str("},\\"objective\\":");`);
     lines.push(`            js.push_str(&eig_json_f64(values.first().copied().unwrap_or(0.0)));`);
     lines.push(`            js.push_str(",\\"objectives\\":{");`);
@@ -598,7 +619,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`            js.push_str(&eig_json_f64(values[${j}]));`);
     });
     lines.push(`            js.push_str("},\\"constraint_results\\":[");`);
-    decl.subjectTo.forEach((cname, ci) => {
+    decl.constraints.forEach((cname, ci) => {
       const c = constraints.get(cname);
       const callArg = decl.profile ? ', &profile' : '';
       // Evaluate every check exactly once and derive `allSatisfied` from those
@@ -606,14 +627,14 @@ export function compileRust(ast, options = {}) {
       // predicate twice, which changes memo hit counts and broke engine parity
       // (caught by tests/native_parity.test.mjs).
       const arr = `eig_ck_${idx}_${ci}`;
-      const calls = c.body.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
+      const calls = c.predicates.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
       lines.push(`            let ${arr}: [bool; ${Math.max(1, calls.length)}] = [${calls.length ? calls.join(', ') : 'true'}];`);
       if (ci > 0) lines.push(`            js.push(',');`);
       const head = `{"constraint":${JSON.stringify(cname)},"checks":[`;
       lines.push(`            js.push_str("${escString(head)}");`);
-      c.body.forEach((e, k) => {
+      c.predicates.forEach((e, k) => {
         if (k > 0) lines.push(`            js.push(',');`);
-        const checkHead = `{"check":${JSON.stringify(describeExpr(e))},"satisfied":`;
+        const checkHead = `{"check":${JSON.stringify(e.text)},"satisfied":`;
         lines.push(`            js.push_str("${escString(checkHead)}"); js.push_str(&${arr}[${k}].to_string()); js.push('}');`);
       });
       lines.push(`            js.push_str("],\\"allSatisfied\\":");`);
@@ -623,7 +644,7 @@ export function compileRust(ast, options = {}) {
     // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
     // returned true here is a runtime result for this run, never a proof.
     const classFragment = ',"classification":' + JSON.stringify(
-      Object.fromEntries(decl.subjectTo.map((n) => [n, 'runtime_check'])));
+      Object.fromEntries(decl.constraints.map((n) => [n, 'runtime_check'])));
     lines.push(`            js.push_str("]${escString(classFragment)}}");`);
     lines.push(`        }`);
     lines.push(`        js.push_str("]}");`);
@@ -666,15 +687,20 @@ function subsampleHelpers() {
 
 // Rust expression for one dimension's sample values, mirroring
 // solver.mjs sampleDim at the same resolution.
+//
+// The dimension is an *IR* dimension: its type is a resolved type and its
+// bounds are already folded numbers (the IR carries `bounds: [lo, hi]`), because
+// a backend that has to re-fold a bounds expression is looking at the AST again.
 function dimValues(dim, resolution) {
-  const t = dim._type;
+  const t = dim.type;
   if (t.base === 'enum') {
-    return `vec![${t.variants.map((v) => `"${escString(v)}"`).join(', ')}]`;
+    return `vec![${(dim.variants || []).map((v) => `"${escString(v)}"`).join(', ')}]`;
   }
   if (t.base === 'bool') return 'vec![false, true]';
-  const lo = foldConstant(dim.bounds.lo);
-  const hi = foldConstant(dim.bounds.hi);
-  if (lo === null || hi === null) throw new Error(`codegen: dimension '${dim.name}' bounds must be constants`);
+  const [lo, hi] = dim.bounds || [];
+  if (lo === null || lo === undefined || hi === null || hi === undefined) {
+    throw new Error(`codegen: dimension '${dim.name}' bounds must be constants`);
+  }
   if (t.base === 'real') {
     return `(0..=${resolution}i64).map(|i| ${f64lit(lo)} + (${f64lit(hi)} - ${f64lit(lo)}) * (i as f64) / (${resolution}.0f64)).collect::<Vec<f64>>()`;
   }

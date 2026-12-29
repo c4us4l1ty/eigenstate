@@ -546,11 +546,13 @@ repository may describe it as present.
 
 ## 13. What would make ESIR v0.2
 
-> **Implementation status (2026-12-29).** Gates 2, 3, 4 and 6 are built, gate 1
-> is met for structure and metadata but not for expressions (the backend
-> refuses, names objectives, strategy, sample budget and cost model from the IR,
-> yet still emits expression bodies from the annotated AST), and gate 5 is
-> named-only; the authoritative table, with what is *not* claimed, is
+> **Implementation status (2026-12-29).** Gates 1, 2, 3, 4 and 6 are built and
+> gate 5 is partial: the Rust backend now consumes ESIR alone — structure,
+> metadata, types, dimension bounds, and expression/statement bodies — and a test
+> compiles from the IR while the AST's declarations are emptied, so item 1's
+> exit condition is met rather than approached. Gate 5 still has only two
+> strategies, neither of which gives a guarantee stronger than "best of the
+> points sampled". The authoritative table, with what is *not* claimed, is
 > `docs/ESIR-v0.2.md` §3. This section remains the ambition and is deliberately
 > not edited to match the implementation.
 

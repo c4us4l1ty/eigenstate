@@ -19,7 +19,7 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (148 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (154 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
@@ -47,6 +47,12 @@ cannot be manufactured by a call (`requires []` holds nothing). A gated call fro
 without the capability is refused with the fix in the message, and ESIR records
 the service's `capability_gating` obligation as discharged by the checker — or,
 for an ungated service, says plainly that it is not.
+
+The Rust backend now reads the IR and nothing else: structure, metadata, types,
+folded dimension bounds and expression/statement bodies all live in ESIR, and a
+test compiles from the IR while the AST's declarations are emptied and requires
+identical bytes. `eigenstate compile --support` answers "would this lower?" from
+the same data.
 
 `eigenstate check` prints a **status** for every declaration, and `eigenstate
 esir` prints the semantic graph: transforms with their effects and

@@ -22,6 +22,9 @@
 // item 1 is only partly done — see docs/ESIR-v0.2.md).
 
 import { unitToString } from './units.mjs';
+import { typeToEsir, makeLowering } from './esir-expr.mjs';
+import { describeExpr } from './exprtext.mjs';
+import { foldConstant } from './fold.mjs';
 
 export const ESIR_VERSION = '0.2.0';
 
@@ -45,24 +48,10 @@ export function statusRank(s) {
 // Type rendering
 // ---------------------------------------------------------------------------
 
-export function typeToEsir(t) {
-  if (!t) return { base: 'void', dimension: '1' };
-  if (t.base === 'any') return { base: 'unknown', dimension: 'unknown' };
-  if (t.base === 'record') return { base: 'record', name: t.record || t.name };
-  if (t.base === 'enum' || t.base === 'enumlit') {
-    return { base: 'enum', name: t.enumType };
-  }
-  if (t.base === 'int' || t.base === 'real') {
-    return { base: t.base, dimension: t.dim ? renderDim(t.dim) : '1' };
-  }
-  return { base: t.base };
-}
-
-function renderDim(dim) {
-  if (!dim || dim.size === 0) return '1';
-  const s = unitToString(dim);
-  return s && s.length ? s : '1';
-}
+// `typeToEsir` lives in esir-expr.mjs now (the IR's type shape is what the
+// expression lowering produces); it is re-exported here because it was part of
+// this module's surface.
+export { typeToEsir };
 
 // ---------------------------------------------------------------------------
 // Traversal: what a body calls, requires, and reads
@@ -242,6 +231,7 @@ export function buildEsir(ast, options = {}) {
   const services = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
   const userFns = new Set(fns.map((d) => d.name));
 
+  const lower = makeLowering();
   const transforms = fns.map((d) => {
     const facts = collectFacts(d.body, userFns, services);
     const memoized = (d.derives || []).includes('Memo');
@@ -252,6 +242,10 @@ export function buildEsir(ast, options = {}) {
       parameters: (sig.params || []).map((p) => ({ name: p.name, type: typeToEsir(p.type) })),
       returns: typeToEsir(sig.ret),
       memoized,
+      // The body, as IR statements. Until this existed, a backend had to walk
+      // the annotated AST for everything a transform actually *does*; leaving
+      // it out was the one thing that made "consume ESIR" untrue (ESIR-v0.2 §1.9).
+      body: lower.block(d.body),
       calls: facts.calls,
       effects: facts.effects,
       serviceCalls: facts.serviceCalls,
@@ -275,6 +269,15 @@ export function buildEsir(ast, options = {}) {
     return {
       name: d.name,
       checks: (d.body || []).length,
+      // One predicate per check, as IR expressions (a constraint body is a list
+      // of boolean expressions, not a statement block).
+      predicates: lower.exprs(d.body).map((p, i) => ({
+        ...p,
+        // Evidence names each check by the text the author wrote (the same text
+        // the interpreter prints), so the IR carries it rather than making the
+        // backend re-render an expression it can only see in lowered form.
+        text: describeExpr(d.body[i]),
+      })),
       cfgReads: facts.cfgReads,
       profileReads: facts.profileReads,
       effects: facts.effects,
@@ -296,6 +299,7 @@ export function buildEsir(ast, options = {}) {
       unit: d.cost ? d.cost.unit : 'uncalibrated',
       calibration: d.cost ? d.cost.calibration : 'none',
       costModel: d.cost ? d.cost.name : null,
+      expr: lower.expr(o.expr),
     }));
     return {
       space: d.space,
@@ -335,6 +339,7 @@ export function buildEsir(ast, options = {}) {
         parameters: (sig.params || []).map((p) => ({ name: p.name, type: typeToEsir(p.type) })),
         returns: typeToEsir(sig.ret),
         statements: (m.body || []).length,
+        body: lower.block(m.body),
       };
     }),
     // The interpreter calls service methods; the native backend refuses the
@@ -448,11 +453,12 @@ function strategyName(decl) {
 }
 
 function foldLimit(node) {
-  // Bounds and limits are compile-time constants by the checker's rule; the
-  // checked AST already folded them for simple literals.
-  if (!node) return null;
-  if (node.kind === 'Number') return node.value;
-  return null;
+  // Bounds, limits and sample counts are compile-time constants by the
+  // checker's rule. Folding them *here* is what lets the IR carry numbers
+  // instead of expressions: a backend reading `bounds: [-1.0, 4.0]` never has
+  // to fold `-1.0` itself, and a negative bound is where the first attempt at
+  // this went wrong (it only accepted bare literals).
+  return foldConstant(node);
 }
 
 function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, checked }) {

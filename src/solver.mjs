@@ -9,6 +9,7 @@
 import { evalExpr, RuntimeError, truthy } from './runtime.mjs';
 import { describeExpr } from './exprtext.mjs';
 import { ESIR_VERSION } from './esir.mjs';
+import { foldConstant } from './fold.mjs';
 
 // ---------------------------------------------------------------------------
 // Dimension sampling / enumeration
@@ -201,28 +202,10 @@ function evalBound(node) {
 // Constant-fold a bounds/limit expression. Exported for the checker, which
 // requires space bounds and search limits to be compile-time constants so
 // the interpreter and the native backend sample identical grids.
-export function foldConstant(node) {
-  if (!node) return null;
-  if (node.kind === 'Number') return node.value;
-  if (node.kind === 'Unary' && node.op === '-') {
-    const v = foldConstant(node.operand);
-    return v === null ? null : -v;
-  }
-  if (node.kind === 'Binary') {
-    const l = foldConstant(node.left);
-    const r = foldConstant(node.right);
-    if (l === null || r === null) return null;
-    switch (node.op) {
-      case '+': return l + r;
-      case '-': return l - r;
-      case '*': return l * r;
-      case '/': return r === 0 ? null : l / r;
-      case '%': return r === 0 ? null : l % r;
-      default: return null;
-    }
-  }
-  return null;
-}
+// `foldConstant` moved to src/fold.mjs so the IR can use it without importing
+// the solver (which imports the IR). Re-exported here: it was part of this
+// module's surface and several callers import it from `./solver.mjs`.
+export { foldConstant };
 
 // ---------------------------------------------------------------------------
 // Constraint checking
