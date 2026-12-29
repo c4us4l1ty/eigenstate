@@ -46,6 +46,11 @@ const EXPECTED = {
   // Certified search: interval branch and bound, emitted natively as of §1.13's
   // native slice (the certificate is compared in tests/certified_parity.test.mjs).
   'certified_beam.es': { ok: true, lowers: true },
+  // The second backend's program: no functions, no records, a profile and a
+  // Pareto front — the subset the C backend lowers (a snapshot pins the Rust
+  // output, and tests/backend_conformance.test.mjs runs both backends against
+  // the interpreter).
+  'portable_search.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect is a different grammar, and says so.

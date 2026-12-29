@@ -190,6 +190,17 @@ cannot carry: a discrete dimension, a second objective, and objectives using
 does not (its libm is not the interpreter's, and two one-ulp disagreements would
 be two different "proven" gaps).
 
+There are two backends, and the second one exists to test the first's claim. The
+Rust backend lowers spaces, constraints, profiles, records, functions, tasks,
+arrays, budgets, contracts, stores and all three strategies; `src/codegen/c.mjs`
+emits C99 for the grid path — spaces, constraints, laws, profiles, `grid` with
+`all`/`one`/`pareto` and a limit — from the same IR, and refuses the rest by name
+(`compile <file> --support --backend c`). `tests/backend_conformance.test.mjs` is
+the kit: one table of obligations (the interpreter's record field for field,
+refusal-by-name, two-run byte equality, the non-finite refusal) that every
+backend must pass, so "a backend can be written against ESIR alone" is a
+checked statement rather than a hope. Example: `examples/portable_search.es`.
+
 The Rust backend now reads the IR and nothing else: structure, metadata, types,
 folded dimension bounds and expression/statement bodies all live in ESIR, and a
 test compiles from the IR while the AST's declarations are emptied and requires

@@ -20,6 +20,7 @@
 // `origin: "law"`).
 
 import { assertChecked } from '../check.mjs';
+import { dimSamples } from './sampling.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
@@ -1016,33 +1017,22 @@ function subsampleHelpers() {
 // bounds are already folded numbers (the IR carries `bounds: [lo, hi]`), because
 // a backend that has to re-fold a bounds expression is looking at the AST again.
 function dimValues(dim, resolution) {
-  const t = dim.type;
-  if (t.base === 'enum') {
-    return `vec![${(dim.variants || []).map((v) => `"${escString(v)}"`).join(', ')}]`;
+  // The sampling rule itself lives in src/codegen/sampling.mjs: the values are
+  // computed once and this function only prints them as Rust. A second backend
+  // prints the same values rather than restating the rule.
+  const samples = dimSamples(dim, resolution);
+  if (samples.kind === 'enum') {
+    return `vec![${samples.values.map((v) => `"${escString(v)}"`).join(', ')}]`;
   }
-  if (t.base === 'bool') return 'vec![false, true]';
-  const [lo, hi] = dim.bounds || [];
-  if (lo === null || lo === undefined || hi === null || hi === undefined) {
-    throw new Error(`codegen: dimension '${dim.name}' bounds must be constants`);
-  }
-  if (t.base === 'real') {
+  if (samples.kind === 'bool') return 'vec![false, true]';
+  if (samples.kind === 'real') {
+    const { lo, hi } = samples;
     return `(0..=${resolution}i64).map(|i| ${f64lit(lo)} + (${f64lit(hi)} - ${f64lit(lo)}) * (i as f64) / (${resolution}.0f64)).collect::<Vec<f64>>()`;
   }
-  if (t.base === 'int') {
-    const loI = Math.ceil(lo);
-    const hiI = Math.floor(hi);
-    const out = [];
-    if (hiI - loI + 1 <= resolution) {
-      for (let i = loI; i <= hiI; i++) out.push(i);
-    } else {
-      for (let i = 0; i <= resolution; i++) {
-        const v = Math.floor(loI + ((hiI - loI) * i) / resolution + 0.5);
-        if (out.length === 0 || out[out.length - 1] !== v) out.push(v);
-      }
-    }
-    return `vec![${out.map((v) => `${v}i64`).join(', ')}]`;
+  if (samples.kind === 'int') {
+    return `vec![${samples.values.map((v) => `${v}i64`).join(', ')}]`;
   }
-  throw new Error(`codegen: unsupported dimension type '${t.base}' for '${dim.name}'`);
+  throw new Error(`codegen: unsupported dimension type '${dim.type.base}' for '${dim.name}'`);
 }
 
 // ---------------------------------------------------------------------------

@@ -327,7 +327,15 @@ refuses is an element type the backend cannot copy element-wise (records,
 strings).
 
 Ask before you write: \`compile <file> --support\` (add --json) answers "would
-this lower, and what would be refused" from the IR, with no Rust toolchain.`,
+this lower, and what would be refused" from the IR, with no Rust toolchain. Pass
+\`--backend c\` to ask the second backend instead.
+
+Two backends exist. Rust lowers the most (spaces, constraints, profiles, records,
+functions, tasks, arrays, budgets, contracts, stores and all three strategies).
+C lowers the grid path — spaces, constraints, laws, profiles, \`grid\` with
+\`all\`/\`one\`/\`pareto\` and a limit — and refuses the rest by name; it exists to
+test the claim that ESIR is sufficient, and \`tests/backend_conformance.test.mjs\`
+runs one table of obligations against both.`,
   },
 
   diagnostics: {

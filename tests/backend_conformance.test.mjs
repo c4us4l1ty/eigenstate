@@ -1,0 +1,201 @@
+// The backend conformance kit: one table of obligations, run against every
+// backend that exists.
+//
+// ESIR-v0.2 §1.9 claimed a backend could be written against the IR alone, and
+// the only evidence was a test that emptied the AST while re-running the *same*
+// backend. A second backend is the real test of that claim, and a second backend
+// is only worth having if it can be checked the same way as the first. So the
+// obligations live here once, and a new backend joins by adding one line to
+// BACKENDS: what it lowers must agree with the interpreter (field by field), what
+// it refuses must say so by name, and two runs must produce the same bytes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { parse } from '../src/parser.mjs';
+import { evaluateProgram } from '../src/program.mjs';
+import { compileRust } from '../src/codegen/rust.mjs';
+import { compileC as emitC } from '../src/codegen/c.mjs';
+import { compileNative, detectRustc, compileC, detectCc } from '../src/codegen/native.mjs';
+import { backendRefusals } from '../src/esir.mjs';
+
+const workDir = mkdtempSync(join(tmpdir(), 'es-conformance-'));
+process.on('exit', () => { try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ } });
+
+const BACKENDS = [
+  {
+    name: 'native',
+    toolchain: detectRustc,
+    emit: (ast, opts) => compileRust(ast, opts),
+    build: (src, out) => compileNative(src, { out }),
+    available: () => Boolean(detectRustc()),
+  },
+  {
+    name: 'c',
+    toolchain: detectCc,
+    emit: (ast, opts) => emitC(ast, opts),
+    build: (src, out) => compileC(src, { out }),
+    available: () => Boolean(detectCc()),
+  },
+];
+
+let counter = 0;
+function buildRecord(backend, src, resolution = 8) {
+  const name = `${backend.name}${counter++}`;
+  const ast = parse(src);
+  const cSrc = backend.emit(ast, { source: `${name}.es`, resolution });
+  const { binary } = backend.build(cSrc, join(workDir, name));
+  return execFileSync(binary, { encoding: 'utf8' });
+}
+
+function records(stdout) {
+  return stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+}
+
+/** What any backend must reproduce, independent of its own record shape. */
+function shared(rec) {
+  const first = rec.eigenstates && rec.eigenstates[0];
+  return {
+    total: rec.total,
+    considered: rec.considered,
+    admissible: rec.admissible,
+    returned: rec.returned,
+    strategy: rec.strategy,
+    guarantee: rec.guarantee,
+    sample: rec.sample,
+    configs: (rec.eigenstates || []).map((e) => e.config),
+    objectives: (rec.eigenstates || []).map((e) => e.objectives),
+    constraint_results: first
+      ? (first.constraint_results ?? first.evidence?.constraint_results)
+      : null,
+    lineageKey: rec.lineage?.key,
+  };
+}
+
+const PROGRAMS = {
+  'an integer space, mode one': `
+    space s { n: int in [0, 10] m: int in [0, 4] }
+    constraint small { cfg.m <= 3 }
+    eigenstate { space s subject to [small] minimize (cfg.n - 3) * (cfg.n - 3) + cfg.m as err strategy grid mode one }`,
+  'a real space, mode all with a limit': `
+    space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }
+    constraint inside { cfg.x * cfg.x + cfg.y <= 0.6 }
+    eigenstate { space s subject to [inside] minimize cfg.x * cfg.x + cfg.y as err strategy grid mode all limit 3 }`,
+  'an enum dimension': `
+    space s { kind: enum { fast, exact } x: real in [0.0, 2.0] }
+    constraint want_exact { cfg.kind == exact }
+    eigenstate { space s subject to [want_exact] minimize (cfg.x - 1.5) * (cfg.x - 1.5) as err strategy grid mode one }`,
+  'a profile and a pareto front': `
+    profile bench { margin: real = 0.005 }
+    space plate { thickness: real in [0.05, 0.30] width: real in [0.02, 0.15] }
+    constraint stiff { cfg.thickness * cfg.thickness * cfg.thickness * cfg.width >= 0.001 }
+    constraint wide_enough { cfg.width - profile.margin >= 0.02 }
+    eigenstate {
+      space plate
+      profile bench
+      subject to [stiff, wide_enough]
+      minimize cfg.thickness * cfg.thickness * cfg.width as price
+      maximize cfg.thickness * cfg.thickness * cfg.thickness * cfg.width as stiffness
+      strategy grid
+      mode pareto
+      limit 4
+    }`,
+  'a law, which enters the IR as a constraint': `
+    space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }
+    law margin { invariant { cfg.y >= cfg.x } }
+    eigenstate { space s subject to [margin] minimize (cfg.x - 0.5) * (cfg.x - 0.5) as err strategy grid mode one }`,
+};
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): a grid search reproduces the interpreter's record`, async () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    for (const [what, src] of Object.entries(PROGRAMS)) {
+      const report = await evaluateProgram(parse(src), { resolution: 8 });
+      assert.deepEqual(report.errors, [], `${what}: the interpreter must accept it`);
+      const interp = JSON.parse(JSON.stringify(report.eigenstates[0]));
+      const native = records(buildRecord(backend, src))[0];
+      assert.deepEqual(shared(native), shared(interp), `${what} (${backend.name})`);
+    }
+  });
+
+  test(`conformance (${backend.name}): two runs produce the same bytes`, () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain`);
+    const src = PROGRAMS['a real space, mode all with a limit'];
+    const name = `${backend.name}-det${counter++}`;
+    const ast = parse(src);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8 });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    const a = execFileSync(binary, { encoding: 'utf8' });
+    const b = execFileSync(binary, { encoding: 'utf8' });
+    assert.equal(a, b);
+    // `provenance.backend` is the one field that must differ between backends,
+    // and it must name the backend that produced the record.
+    assert.equal(records(a)[0].provenance.backend, backend.name === 'native' ? 'native' : 'c');
+  });
+
+  test(`conformance (${backend.name}): a non-finite objective refuses the search`, async () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain`);
+    const src = `
+      space s { x: real in [-1.0, 1.0] }
+      eigenstate { space s minimize 1.0 / cfg.x as err strategy grid mode one }`;
+    const report = await evaluateProgram(parse(src), { resolution: 8 });
+    assert.match(report.errors[0], /non-finite objective value/);
+    let out;
+    try {
+      out = { code: 0, stdout: buildRecord(backend, src) };
+    } catch (e) {
+      out = { code: e.status, stdout: String(e.stdout || '') };
+    }
+    assert.equal(out.code, 1, `${backend.name}: the binary must exit nonzero rather than report a winner`);
+    assert.match(records(out.stdout)[0].error, /non-finite objective value .* search refused/);
+  });
+
+  test(`conformance (${backend.name}): what it cannot lower, it refuses by name`, () => {
+    // Every backend's refusal list is the same shape of answer as the Rust
+    // backend's: a list of constructs, in first-use order, from the IR.
+    const certify = `
+      space s { kind: enum { a, b } x: real in [0.0, 1.0] }
+      eigenstate { space s minimize cfg.x as err strategy certify 0.01 mode one }`;
+    const fns = `
+      fn f(a: real) -> real { return a * a }
+      space s { x: real in [0.0, 1.0] }
+      eigenstate { space s minimize cfg.x as err strategy grid mode one }`;
+    const refusals = backendRefusals(parse(certify), backend.name);
+    assert.ok(refusals.length > 0, `${backend.name} must state why it cannot lower this certified search`);
+    assert.match(refusals[0], /certify/);
+    if (backend.name === 'c') {
+      assert.match(refusals[0], /search strategy 'certify'/);
+      assert.match(backendRefusals(parse(fns), 'c')[0], /fn declarations/);
+      // And a grid search with no functions is not refused: the subset is a
+      // statement about what the backend can do, not a blanket warning.
+      assert.deepEqual(backendRefusals(parse(PROGRAMS['a real space, mode all with a limit']), 'c'), []);
+    } else {
+      // Rust lowers functions and certify now; what it still refuses inside a
+      // certified search is a discrete dimension, and it says which one.
+      const enumCertify = `
+        space s { kind: enum { a, b } x: real in [0.0, 1.0] }
+        eigenstate { space s minimize cfg.x as err strategy certify 0.01 mode one }`;
+      assert.match(backendRefusals(parse(enumCertify), 'native')[0], /dimension 'kind'.*is enum/);
+      assert.deepEqual(backendRefusals(parse(fns), 'native'), []);
+    }
+  });
+}
+
+test('conformance: the second backend is not the first one renamed', () => {
+  const src = readFileSync(new URL('../examples/portable_search.es', import.meta.url), 'utf8');
+  const ast = parse(src);
+  const rust = compileRust(ast, { resolution: 8, source: 'p.es' });
+  const c = emitC(ast, { resolution: 8, source: 'p.es' });
+  assert.notEqual(rust, c);
+  assert.match(c, /^\/\* Generated by Eigenstate \(C backend\)/);
+  // Both are generated from the same IR, so the lineage digest they bake in is
+  // the same digest: the two binaries answer "what is this result a function of"
+  // with one answer, not two.
+  const keyOf = (text) => (text.match(/[0-9a-f]{64}/) || [null])[0];
+  assert.ok(keyOf(rust), 'the Rust source carries a lineage digest');
+  assert.equal(keyOf(c), keyOf(rust));
+  assert.match(c, /int main\(void\)/);
+  void ast;
+});
