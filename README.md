@@ -19,7 +19,7 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (133 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (138 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
@@ -35,6 +35,9 @@ subsample 64`) and the guarantee it reports follows from the name:
 `optimal_over_sampled_points` for a full grid, `best_of_k_sampled_points` for a
 sample of k, with `total`, `considered` and `admissible` reported separately so
 "how big is the space" and "how much did we look at" stop being the same number.
+A sampled search does not build the space it samples: positions are decoded, so
+eight real dimensions at resolution 16 (17^8 ≈ 7.0e9 configurations) can be
+sampled in milliseconds by both engines.
 
 `eigenstate check` prints a **status** for every declaration, and `eigenstate
 esir` prints the semantic graph: transforms with their effects and

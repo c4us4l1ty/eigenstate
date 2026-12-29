@@ -197,6 +197,54 @@ record.
     guarantee: best_of_k_sampled_points via subsample (64 points)
 ```
 
+### 1.7b A sampled search that does not build the space
+
+§1.7 said `subsample k` evaluates k points while the evidence reports `total` in
+the billions. The gate table also said, in the same breath, that the space was
+materialised first — so memory was O(total) and a `total` in the billions was a
+number the search could print but not survive. That is now fixed in both
+engines, and the fix is what makes the large-`total` case real rather than
+rhetorical.
+
+- **The space is indexable, not materialised.** `indexSpace(space, resolution)`
+  (src/solver.mjs) computes `total` as the product of the per-dimension sample
+  sizes and decodes `configAt(i)` from the position, last dimension varying
+  fastest and object keys inserted in dimension order — the order and the
+  serialisation `enumerateSpace` has always produced, which is why the evidence
+  bytes do not move. `enumerateSpace` is now a thin wrapper over it, so the two
+  cannot disagree.
+- **The Rust backend decodes too.** It used to emit `fn eig_sample_<space>() ->
+  Vec<EigSpace_<space>>` of every configuration; it now emits the per-dimension
+  value lists (`Vec` of at most `resolution + 1` values) plus
+  `eig_grid_len`/`eig_grid_at`, so the search allocates one configuration per
+  iteration. `total` is accumulated with `checked_mul` and the interpreter
+  refuses a space above 2^53: beyond that a position is not exactly
+  representable, and neither engine will guess what was drawn.
+- **Measured:** a space of 8 real dimensions at resolution 16 enumerates to
+  **17^8 = 6,975,757,441** configurations. `strategy subsample 3` evaluates it
+  in **56 ms in the interpreter and 3 ms in the compiled binary**, both
+  reporting `total: 6975757441`, `considered: 3`, the same three drawn points,
+  and the same winner. A test asserts exactly that parity
+  (`tests/native_parity.test.mjs`), and another asserts the interpreter result
+  without compiling at all.
+
+**A bug this exposed, and why it mattered.** The first version of that test ran
+the interpreter without `checkProgram` first — and ran out of memory. The cause
+was not the new code: the solver read `decl.strategy`, which only exists after
+the checker annotates it, and fell back to `grid` when it was absent. So any
+caller that skipped the checker silently got an *exhaustive* search instead of
+the sampled one the program asked for. Harmless while spaces were small, fatal
+here. `strategyOf(decl)` now reads the strategy the program actually wrote,
+refuses an unknown name or a non-integer count, and says so; whether a caller
+checked the program may change *whether* a search runs, never *which strategy*
+it uses.
+
+What this is **not**: the search is still defined over the enumerated positions
+of a grid. Decoding makes the space addressable rather than free of
+enumeration; a strategy whose guarantee does not come from sampling the grid
+(interval arithmetic, branch-and-bound, continuous optimisation) still does not
+exist in either engine.
+
 ### 1.8 Services, and the one construct that is refused instead of registered
 
 `service` declarations were previously invisible to ESIR: they are not
@@ -289,7 +337,7 @@ Rust: 17 945 / 7 561 / 8 578 / 7 099 characters respectively, equal before and
 after. `tests/codegen_snapshot.test.mjs` pins the result as four golden files
 under `tests/snapshots/`, scrubbing only the source path, the resolution line
 and the toolchain semver; `--update` regenerates them, so drift is a deliberate
-edit and not an accident. The suite is part of `npm test` (133 assertions).
+edit and not an accident. The suite is part of `npm test`.
 
 ## 2. A divergence this gate found and fixed
 
@@ -314,13 +362,14 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 2. Status lattice | **Done** for printing and refusal-by-name. The backend's refusals now come from the IR rather than a private list, but the refusal is still a *kind* table (`BACKEND_SUPPORT.refusedKinds`), not a read of each node's status lattice entry. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
-| 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods), and any strategy that does not materialise the enumerated space first — `subsample` draws from the full list, so its memory is still O(total). |
+| 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). `subsample` no longer materialises the space: positions are decoded, so memory is O(k + dimensions) and 17^8 configurations are sampled in milliseconds by both engines (§1.7b). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods). |
 | 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks and `contract`-annotated functions. |
 
 Also still absent, unchanged from v0.1 and listed so it is not forgotten:
 unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution
 engine with lineage and incremental invalidation, proof discharging (obligations
-are recorded, never consumed by a checker), and any non-enumerative search.
+are recorded, never consumed by a checker), and any search that is not a
+selection over enumerated grid positions.
 
 The generator's remaining surface is named in the table above. It now emits
 records, strings, recursion, dimensional signatures and memoized chains — the
@@ -346,7 +395,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **133/133 tests**, 250 fuzz
+Measured on this machine at the time of writing: **138/138 tests**, 250 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

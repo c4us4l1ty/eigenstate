@@ -9,23 +9,24 @@ fn eig_user_main() {
     println!("{}", "eigenstate thermal design-space search".to_string());
 }
 
-fn eig_sample_thermal() -> Vec<EigSpace_thermal> {
-    let mut configs: Vec<EigSpace_thermal> = Vec::new();
-    // seed with a placeholder row, overwritten field-by-field below
-    configs.push(EigSpace_thermal { conductivity: 0.0f64, thickness: 0.0f64, area: 0.0f64 });
-    { let vals: Vec<f64> = (0..=16i64).map(|i| 0.1f64 + (2.0f64 - 0.1f64) * (i as f64) / (16.0f64)).collect::<Vec<f64>>();
-      let mut next: Vec<EigSpace_thermal> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.conductivity = v.clone(); next.push(c); } }
-      configs = next; }
-    { let vals: Vec<f64> = (0..=16i64).map(|i| 0.01f64 + (0.5f64 - 0.01f64) * (i as f64) / (16.0f64)).collect::<Vec<f64>>();
-      let mut next: Vec<EigSpace_thermal> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.thickness = v.clone(); next.push(c); } }
-      configs = next; }
-    { let vals: Vec<f64> = (0..=16i64).map(|i| 0.5f64 + (4.0f64 - 0.5f64) * (i as f64) / (16.0f64)).collect::<Vec<f64>>();
-      let mut next: Vec<EigSpace_thermal> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.area = v.clone(); next.push(c); } }
-      configs = next; }
-    configs
+struct EigGrid_thermal { conductivity: Vec<f64>, thickness: Vec<f64>, area: Vec<f64> }
+fn eig_grid_thermal() -> EigGrid_thermal {
+    EigGrid_thermal { conductivity: (0..=16i64).map(|i| 0.1f64 + (2.0f64 - 0.1f64) * (i as f64) / (16.0f64)).collect::<Vec<f64>>(), thickness: (0..=16i64).map(|i| 0.01f64 + (0.5f64 - 0.01f64) * (i as f64) / (16.0f64)).collect::<Vec<f64>>(), area: (0..=16i64).map(|i| 0.5f64 + (4.0f64 - 0.5f64) * (i as f64) / (16.0f64)).collect::<Vec<f64>>() }
+}
+fn eig_grid_len_thermal(g: &EigGrid_thermal) -> usize {
+    let mut total: usize = 1;
+    for n in [g.conductivity.len(), g.thickness.len(), g.area.len()] {
+        total = total.checked_mul(n).expect("eigenstate: enumerated space exceeds usize");
+    }
+    total
+}
+fn eig_grid_at_thermal(g: &EigGrid_thermal, mut i: usize) -> EigSpace_thermal {
+    let i_area = i % g.area.len();
+    i /= g.area.len();
+    let i_thickness = i % g.thickness.len();
+    i /= g.thickness.len();
+    let i_conductivity = i % g.conductivity.len();
+    EigSpace_thermal { conductivity: g.conductivity[i_conductivity].clone(), thickness: g.thickness[i_thickness].clone(), area: g.area[i_area].clone() }
 }
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
@@ -49,13 +50,13 @@ fn eig_check_0_positive_0(cfg: &EigSpace_thermal) -> bool { (((cfg.conductivity 
 fn eig_constraint_0_positive(cfg: &EigSpace_thermal) -> bool { eig_check_0_positive_0(cfg) }
 fn eig_objective_0_0(cfg: &EigSpace_thermal) -> f64 { ((cfg.thickness / (cfg.conductivity * cfg.area))) as f64 }
 fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_thermal, [f64; 1])>, Option<String>) {
-    let all = eig_sample_thermal();
-    let total = all.len();
+    let grid = eig_grid_thermal();
+    let total = eig_grid_len_thermal(&grid);
     let idx: Vec<usize> = (0..total).collect();
     let considered = idx.len();
     let mut scored: Vec<(EigSpace_thermal, [f64; 1])> = Vec::new();
     for &cfgi in idx.iter() {
-        let cfg0 = &all[cfgi];
+        let cfg0 = &eig_grid_at_thermal(&grid, cfgi);
         if !eig_constraint_0_reasonable(cfg0) { continue; }
         if !eig_constraint_0_positive(cfg0) { continue; }
         let values = [eig_objective_0_0(cfg0)];

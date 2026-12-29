@@ -250,19 +250,22 @@ fn eig_profile_workstation() -> EigProfile_workstation { EigProfile_workstation 
 struct EigProfile_phone { energy_bound: f64, agreement_bound_km: f64 }
 fn eig_profile_phone() -> EigProfile_phone { EigProfile_phone { energy_bound: 1e-7f64, agreement_bound_km: 0.01f64 } }
 
-fn eig_sample_orbital() -> Vec<EigSpace_orbital> {
-    let mut configs: Vec<EigSpace_orbital> = Vec::new();
-    // seed with a placeholder row, overwritten field-by-field below
-    configs.push(EigSpace_orbital { solver: "", steps: 0i64 });
-    { let vals: Vec<&'static str> = vec!["analytic", "rk4"];
-      let mut next: Vec<EigSpace_orbital> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.solver = v.clone(); next.push(c); } }
-      configs = next; }
-    { let vals: Vec<i64> = vec![100i64, 344i64, 588i64, 831i64, 1075i64, 1319i64, 1563i64, 1806i64, 2050i64, 2294i64, 2538i64, 2781i64, 3025i64, 3269i64, 3513i64, 3756i64, 4000i64];
-      let mut next: Vec<EigSpace_orbital> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.steps = v.clone(); next.push(c); } }
-      configs = next; }
-    configs
+struct EigGrid_orbital { solver: Vec<&'static str>, steps: Vec<i64> }
+fn eig_grid_orbital() -> EigGrid_orbital {
+    EigGrid_orbital { solver: vec!["analytic", "rk4"], steps: vec![100i64, 344i64, 588i64, 831i64, 1075i64, 1319i64, 1563i64, 1806i64, 2050i64, 2294i64, 2538i64, 2781i64, 3025i64, 3269i64, 3513i64, 3756i64, 4000i64] }
+}
+fn eig_grid_len_orbital(g: &EigGrid_orbital) -> usize {
+    let mut total: usize = 1;
+    for n in [g.solver.len(), g.steps.len()] {
+        total = total.checked_mul(n).expect("eigenstate: enumerated space exceeds usize");
+    }
+    total
+}
+fn eig_grid_at_orbital(g: &EigGrid_orbital, mut i: usize) -> EigSpace_orbital {
+    let i_steps = i % g.steps.len();
+    i /= g.steps.len();
+    let i_solver = i % g.solver.len();
+    EigSpace_orbital { solver: g.solver[i_solver].clone(), steps: g.steps[i_steps].clone() }
 }
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
@@ -286,14 +289,14 @@ fn eig_check_0_trajectory_fidelity_0(cfg: &EigSpace_orbital, profile: &EigProfil
 fn eig_constraint_0_trajectory_fidelity(cfg: &EigSpace_orbital, profile: &EigProfile_workstation) -> bool { eig_check_0_trajectory_fidelity_0(cfg, &profile) }
 fn eig_objective_0_0(cfg: &EigSpace_orbital, profile: &EigProfile_workstation) -> f64 { (work(cfg.solver, cfg.steps)) as f64 }
 fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_orbital, [f64; 1])>, Option<String>) {
-    let all = eig_sample_orbital();
-    let total = all.len();
+    let grid = eig_grid_orbital();
+    let total = eig_grid_len_orbital(&grid);
     let idx: Vec<usize> = (0..total).collect();
     let considered = idx.len();
     let profile = eig_profile_workstation();
     let mut scored: Vec<(EigSpace_orbital, [f64; 1])> = Vec::new();
     for &cfgi in idx.iter() {
-        let cfg0 = &all[cfgi];
+        let cfg0 = &eig_grid_at_orbital(&grid, cfgi);
         if !eig_constraint_0_energy_fidelity(cfg0, &profile) { continue; }
         if !eig_constraint_0_trajectory_fidelity(cfg0, &profile) { continue; }
         let values = [eig_objective_0_0(cfg0, &profile)];

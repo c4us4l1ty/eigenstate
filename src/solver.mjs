@@ -14,18 +14,62 @@ import { ESIR_VERSION } from './esir.mjs';
 // Dimension sampling / enumeration
 // ---------------------------------------------------------------------------
 
-export function enumerateSpace(space, resolution = 16) {
-  const configs = [{}];
-  for (const dim of space.dims) {
-    const next = [];
-    const values = sampleDim(dim, resolution);
-    for (const base of configs) {
-      for (const v of values) next.push({ ...base, [dim.name]: v });
-    }
-    configs.length = 0;
-    configs.push(...next);
+/**
+ * The enumerated space as something you can *index*, not something you hold.
+ *
+ * `total` is the product of the per-dimension sample sizes, computed from those
+ * sizes alone, and `configAt(i)` decodes the position without building any of
+ * the other positions. The order is the one `enumerateSpace` has always
+ * produced (the last dimension varies fastest), and the decoded object's keys
+ * are inserted in dimension order, so `JSON.stringify` of a decoded
+ * configuration is byte-identical to the enumerated one — the evidence record
+ * and both engines depend on that.
+ *
+ * Why it matters: `subsample k` used to enumerate first and draw second, so its
+ * memory was O(total) even though it evaluates k points. With 8 real dimensions
+ * at resolution 16 the space holds ~7e9 configurations; no array of that size
+ * exists, and none is needed.
+ */
+export function indexSpace(space, resolution = 16) {
+  const values = space.dims.map((dim) => sampleDim(dim, resolution));
+  const sizes = values.map((v) => v.length);
+  const names = space.dims.map((d) => d.name);
+  const total = sizes.reduce((a, b) => a * b, 1);
+  if (!Number.isSafeInteger(total)) {
+    // Beyond 2^53 a position is no longer an exact integer, so a "sampled
+    // position" would silently mean a different configuration than the one
+    // reported. Refusing is the only honest option; the native backend refuses
+    // the same case (`checked_mul`).
+    throw new RuntimeError(
+      `design space '${space.name}' enumerates to ${total} configurations, more than 2^53 — ` +
+      'positions would not be exactly representable; reduce the resolution or the dimension count',
+    );
   }
-  return configs;
+  const configAt = (index) => {
+    if (!Number.isInteger(index) || index < 0 || index >= total) {
+      throw new RuntimeError(`indexSpace: index ${index} is outside [0, ${total})`);
+    }
+    // Decode from the last dimension backwards (it varies fastest), then
+    // assign forward so the object's key order matches the enumerated one.
+    const picked = new Array(names.length);
+    let rem = index;
+    for (let d = names.length - 1; d >= 0; d--) {
+      const n = sizes[d];
+      picked[d] = values[d][rem % n];
+      rem = Math.floor(rem / n);
+    }
+    const cfg = {};
+    for (let d = 0; d < names.length; d++) cfg[names[d]] = picked[d];
+    return cfg;
+  };
+  return { total, sizes, names, configAt };
+}
+
+/** Every configuration, materialised. A wrapper over `indexSpace`, so the two
+ * can never disagree about order or contents. */
+export function enumerateSpace(space, resolution = 16) {
+  const grid = indexSpace(space, resolution);
+  return Array.from({ length: grid.total }, (_, i) => grid.configAt(i));
 }
 
 function sampleDim(dim, resolution) {
@@ -84,6 +128,35 @@ function splitmix64(state) {
   z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & U64;
   z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & U64;
   return { state, value: z ^ (z >> 31n) };
+}
+
+/**
+ * The strategy a search declared, resolved from the AST when the caller did not
+ * run the checker.
+ *
+ * `checkProgram` annotates `decl.strategy` after validating the name and the
+ * sample count. Without that annotation the solver used to fall back to `grid`,
+ * i.e. silently exhaustive — which on a seven-billion-point space is not a
+ * fallback but an out-of-memory abort. An unchecked run now reads the name the
+ * program actually wrote and refuses an unknown one, so "did you check first?"
+ * can change *whether* a search runs, never *which* strategy it uses.
+ */
+export function strategyOf(decl) {
+  if (decl.strategy && decl.strategy.name) return decl.strategy;
+  const name = decl.strategyName || 'grid';
+  if (name !== 'grid' && name !== 'subsample') {
+    throw new RuntimeError(`unknown search strategy '${name}'; available: grid, subsample`);
+  }
+  if (name === 'grid') {
+    if (decl.strategyCount) throw new RuntimeError("search strategy 'grid' takes no sample count: it evaluates every enumerated point");
+    return { name, k: null };
+  }
+  if (!decl.strategyCount) throw new RuntimeError(`search strategy '${name}' needs a sample count, e.g. 'strategy ${name} 64'`);
+  const k = foldConstant(decl.strategyCount);
+  if (k === null || !Number.isInteger(k) || k < 1) {
+    throw new RuntimeError(`search strategy '${name}' needs a positive integer sample count, got '${describeExpr(decl.strategyCount)}'`);
+  }
+  return { name, k };
 }
 
 /**
@@ -277,14 +350,18 @@ export async function solveEigenstate(decl, rt, options = {}) {
     profileValues = prof.values;
   }
 
-  // 1. enumerate the design space, then decide which points this strategy
-  //    actually evaluates. `total` is always the size of the enumerated space;
-  //    `considered` is what the strategy looked at, and the two differ exactly
-  //    when the strategy is not exhaustive.
-  const all = enumerateSpace(space, resolution);
-  const strategy = decl.strategy || { name: 'grid', k: null };
-  const sampleIndices = strategy.name === 'subsample' ? subsampleIndices(all.length, strategy.k) : null;
-  const consideredCount = sampleIndices ? sampleIndices.length : all.length;
+  // 1. Build an *indexable* view of the design space, then decide which points
+  //    this strategy actually evaluates. `total` is always the size of the
+  //    enumerated space; `considered` is what the strategy looked at, and the
+  //    two differ exactly when the strategy is not exhaustive.
+  //
+  //    The view decodes a configuration from its position, so nothing of size
+  //    `total` is allocated: `subsample k` is O(k) in memory, and a space too
+  //    large to enumerate can still be sampled.
+  const grid = indexSpace(space, resolution);
+  const strategy = strategyOf(decl);
+  const sampleIndices = strategy.name === 'subsample' ? subsampleIndices(grid.total, strategy.k) : null;
+  const consideredCount = sampleIndices ? sampleIndices.length : grid.total;
 
   // Collect enum variant names so constraints can reference them as literals
   // (e.g. `cfg.kind == fast`).
@@ -303,8 +380,9 @@ export async function solveEigenstate(decl, rt, options = {}) {
     // `index` is always the position in the *enumerated space*, not in the
     // sample, so diagnostics name the configuration rather than the draw.
     const i = sampleIndices ? sampleIndices[pos] : pos;
-    if (await isAdmissible(all[i], decl.subjectTo, env, rt)) {
-      admissible.push({ cfg: all[i], index: i });
+    const cfg = grid.configAt(i);
+    if (await isAdmissible(cfg, decl.subjectTo, env, rt)) {
+      admissible.push({ cfg, index: i });
     }
   }
 
@@ -372,7 +450,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
     objectives: Object.fromEntries(
       objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
     evidence: await buildEvidence(e, decl, objectives, rt, env, i,
-      { total: all.length, considered: consideredCount, admissible: admissible.length, strategy }),
+      { total: grid.total, considered: consideredCount, admissible: admissible.length, strategy }),
     // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
     // returned true here is a runtime result for this run. Never "proven".
     classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
@@ -382,7 +460,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
     space: decl.space,
     profile: decl.profile || null,
     mode: decl.mode,
-    total: all.length,
+    total: grid.total,
     considered: consideredCount,
     admissible: admissible.length,
     returned: eigenstates.length,
