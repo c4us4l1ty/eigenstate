@@ -135,6 +135,23 @@ Statements: `let` (optionally annotated) · assignment · element assignment
 Builtins: `abs min max floor ceil round sqrt pow sin cos exp log print`
 (interpreter-only: `len push`). `PI` is built in.
 
+**Contracts** name the function they constrain, and both engines check them —
+`requires` at every call, `ensures` on every value returned:
+
+```
+contract non_negative for step {
+  requires x >= 0.0
+  ensures result >= x
+}
+```
+
+The clauses are typed against the function (`result` is bound in `ensures`),
+one contract per function (`ES0205`), and a contract with no target, an unknown
+target, a mismatched parameter list, no clause, or `ensures` on a void function
+is `ES0405`. A false clause stops the run with one shared sentence in both
+engines. Nothing is proved: the IR carries `precondition`/`postcondition` and an
+open `proof`.
+
 **Laws** are named predicates both engines evaluate for every configuration a
 search visits. A search that names one only returns configurations where it
 holds:
@@ -199,9 +216,9 @@ print dv[1]
 **Not in the language:** printing an array (print elements in a loop),
 `for x in array` (use `for i in 0..N-1`), `len`, `push`, dynamic or jagged
 arrays, generics, modules, a standard library, native concurrency
-(`race`/`par` are interpreter-only), and enforcement of `contract`, `store`,
-`scope` (`quantity`, `budget` and `law` are enforced; a law is checked, never
-proved). Do not try to work around this with
+(`race`/`par` are interpreter-only), and enforcement of `store` and `scope`
+(`quantity`, `budget`, `law` and `contract` are enforced; a law and a contract
+are checked, never proved). Do not try to work around this with
 syntax; the checker will refuse it and the native backend refuses more (see
 below).
 
@@ -240,12 +257,13 @@ floor ceil` are not enclosable yet.
 `service`, `store`, `len`, `push`, non-range `for` iterables, and
 `strategy certify`. Arrays and indexing are *not* on this list: they lower.
 The declarations below are not refused — they are accepted and inert.
-`contract`, `capability`, `budget`, `law`, `quantity`,
-`cost` are accepted and **inert** in both engines. `quantity` is checked as a
+`capability` and `cost` are accepted and **inert** in both engines. `quantity` is checked as a
 declaration and inert for codegen (a fact is a literal before lowering);
 `budget` is neither inert nor refused — it lowers to a counter in the search
-loop — and `law` lowers as a constraint of the searches that name it; both are
-`runtime_checked`. `scope` is refused at check time.
+loop — `law` lowers as a constraint of the searches that name it, and
+`contract` lowers as a check around the function it names. `quantity`,
+`budget`, `law` and `contract` are all `runtime_checked` (a quantity
+`statically_checked`) and `scope` is refused at check time.
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

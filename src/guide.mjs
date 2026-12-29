@@ -58,12 +58,13 @@ Rules that save you a wasted turn:
 
   * A construct the checker accepts may still be refused by the native backend.
     \`check --json\` reports \`native.lowers\` and the refused names.
-  * \`registered\` is not \`checked\`. \`contract\`, \`capability\`, \`store\` are
-    parsed and recorded, not enforced. \`quantity\`, \`budget\` and \`law\` are the
+  * \`registered\` is not \`checked\`. \`capability\` and \`store\` are parsed and
+    recorded, not enforced. \`quantity\`, \`budget\`, \`law\` and \`contract\` are the
     exceptions: a quantity is checked as a type alias, a budget is counted by
-    both engines with one sentence when crossed, and a law's invariant is
-    evaluated per configuration by both engines — never proved, and the IR
-    keeps a \`proof\` obligation open to say so.
+    both engines with one sentence when crossed, a law's invariant is evaluated
+    per configuration by both engines, and a contract's requires/ensures are
+    checked at every call and return. Neither a law nor a contract is *proved*,
+    and the IR keeps a \`proof\` obligation open to say so.
   * Do not add syntax to satisfy an example. Add a test that fails without the
     change, then make it pass, then update the normative document that owns the
     behaviour.
@@ -78,9 +79,10 @@ Rules that save you a wasted turn:
 
 Declarations: space · constraint · eigenstate · record · profile · cost ·
 fn / task · service · capability · quantity (a checked dimension alias) · and
-the registered-but-unenforced contract · store · scope · budget (a
-program-wide bound on configurations both engines count) · and law (a named
-predicate both engines evaluate for every configuration a search visits).
+the registered-but-unenforced store · scope · budget (a program-wide bound on
+configurations both engines count) · law (a named predicate both engines
+evaluate for every configuration a search visits) · and contract (requires/
+ensures on one named function, checked at every call and return).
 \`@derive Memo\` prefixes a function.
 
 Statements: let (optionally annotated) · assignment · element assignment
@@ -201,6 +203,14 @@ Objectives must be finite: a NaN or infinite objective is refused.`,
   budget work = 64      a program-wide cap on configurations evaluated (both
                         engines count; crossing it stops the run with one
                         sentence). Refused beside certify, which counts boxes.
+
+  contract positive for step {
+    requires x >= 0.0
+    ensures result >= x
+  }
+                        requires/ensures on the function named by 'for';
+                        both engines check the clause at every call and on
+                        every returned value. Never proved.
 
   law margin { invariant { cfg.x <= 2.0 * cfg.y } }
                         a named predicate: a search that lists it in
@@ -339,10 +349,13 @@ write, in a README, comment, commit message or report:
   * a \`budget\` described as a timeout, a deadline or a partial answer — it is a
     bound the author states on configurations evaluated, and crossing it is an
     error in both engines, never a truncated result;
-  * a \`law\` called proved. Its invariant is evaluated per configuration by
-    both engines; the IR records the proof it does not have, and a true result
-    says nothing about configurations the search never visited. \`fit\` (search
-    over law forms) does not exist;
+  * a \`contract\` or a \`law\` called proved. A contract's clauses are checked
+    at run time on the arguments and results that occur — an assertion layer,
+    not a prover — and a law's invariant is evaluated per configuration, so a
+    true result says nothing about configurations the search never visited.
+    Both keep a \`proof\` obligation open in the IR. Do not describe
+    \`contract\` as static verification, and note that \`fit\` (a search over law
+    forms) does not exist;
   * a discovery that was inside the candidate generator the author wrote;
   * open-endedness from a finite run;
   * binary-size superiority across unequal functionality or linkage;

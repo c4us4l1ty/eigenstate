@@ -38,7 +38,7 @@ into your coding agent:
   `workflow`, `syntax`, `types`, `units`, `space`, `strategies`, `capabilities`,
   `memo`, `native`, `diagnostics`, `claims`.
 - **Fast loop:** `npm run test:fast` (~5 s: checker, units, lineage, IR,
-  certified search, agent CLI, example contract, arrays, quantities, budgets) before `npm test` (~50 s,
+  certified search, agent CLI, example contract, arrays, quantities, budgets, laws, contracts) before `npm test` (~50 s,
   includes native parity). A single `check --json` takes about 95 ms on the
   reference workload (median of 7 on this checkout, process startup included),
   so the edit-check cycle is interactive.
@@ -83,12 +83,18 @@ order, and stop with one byte-identical sentence when the bound is crossed
 names it in `subject to [...]` only returns configurations where it holds, in
 both engines, and the IR records a `proof` obligation that stays open rather
 than pretending the invariant was proved
-([`examples/law_invariant.es`](examples/law_invariant.es)). `contract`, `store`
-and `scope` are still registered-only, and the status table says so.
+([`examples/law_invariant.es`](examples/law_invariant.es)).
+
+`contract non_negative for step { requires x >= 0.0, ensures result >= x }`
+names the function it constrains, so both engines check the clause at every call
+and on every value returned — the failing clause is quoted in one sentence, and
+the IR keeps the `proof` obligation open rather than implying one
+([`examples/contract_checked.es`](examples/contract_checked.es)). `store` and
+`scope` are still registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws (303 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts (317 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -165,7 +171,7 @@ the same data.
 esir` prints the semantic graph: transforms with their effects and
 dependencies, constraints with the `cfg`/`profile` fields they read, and each
 search's strategy, guarantee and cost model. Declarations the engine parses but
-does not enforce (`contract`, `capability`, `store`, `scope`) print
+does not enforce (`capability`, `store`, `scope`) print
 `registered`, not `checked` — see
 [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 

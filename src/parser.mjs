@@ -349,11 +349,29 @@ class Parser {
   }
 
   // ---- contract / service ----
+  // `contract adder for add { requires x >= 0.0, ensures result >= x }`
+  //
+  // A contract is only enforceable if it knows *which function* it constrains:
+  // without a target it was a paragraph nothing could check. `for <fn>` names
+  // the function, and the clauses are typed against that function's parameters
+  // (and `result` for `ensures`), so a clause is a checked boolean rather than
+  // an opaque expression. A contract with no `for` still parses, so the refusal
+  // can name the fix instead of failing in the grammar.
   parseContract() {
     this.expectKw('contract');
     const name = this.expect(TT.IDENT).value;
-    const params = this.at(TT.PUNCT, '(') ? this.parseParams() : [];
-    this.optPunct(')');
+    let params = [];
+    if (this.at(TT.PUNCT, '(')) {
+      this.eat(); // consume '(' — parseParams stops at ')'
+      params = this.parseParams();
+      this.expectPunct(')');
+    }
+    let forFn = null;
+    const nx = this.cur();
+    if ((nx.type === TT.KEYWORD || nx.type === TT.IDENT) && nx.value === 'for') {
+      this.eat();
+      forFn = this.expect(TT.IDENT).value;
+    }
     this.expectPunct('{');
     let requires = null;
     let ensures = null;
@@ -362,15 +380,17 @@ class Parser {
       if (t.type === TT.KEYWORD && t.value === 'requires') {
         this.eat();
         requires = this.parseExpr();
+        this.optPunct(',');
       } else if (t.type === TT.KEYWORD && t.value === 'ensures') {
         this.eat();
         ensures = this.parseExpr();
+        this.optPunct(',');
       } else {
-        throw new ParseError(`Parser: expected requires/ensures at ${t.pos}`);
+        throw new ParseError(`Parser: expected requires/ensures in contract '${name}' at ${t.pos}`);
       }
     }
     this.expectPunct('}');
-    return { kind: 'Contract', name, params, requires, ensures };
+    return { kind: 'Contract', name, params, forFn, requires, ensures };
   }
 
   parseService() {

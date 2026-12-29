@@ -34,6 +34,7 @@ capability, rename an identifier — without parsing English.
 | `ES0402` | search | strategy or mode is not usable for this program | e.g. `mode pareto` needs two objectives; `grid` takes no count |
 | `ES0403` | resource | a `budget` is not a positive integer literal, has no search to bound, or is declared beside `certify` | write `budget name = N` with N ≥ 1, add the search it bounds, or drop either the budget or the certified strategy |
 | `ES0404` | laws | a `law` has no invariant both engines can check (an equation form, a two-state `over (s, s2)` form, a `tolerance`), or no search names it | write `law L { invariant { <predicate over cfg> } }` and name it in a search's `subject to [L]` |
+| `ES0405` | contracts | a `contract` names no function, an unknown function, a function already constrained, a parameter list that does not match, or no clause | write `contract C for <fn> { requires <bool>, ensures <bool> }`, one contract per function |
 | `ES0501` | purity | `@derive Memo` on a function that is not pure | remove the derive, or make the function pure |
 | `ES0502` | authority | capability required but not held, or named but never declared | add `requires [...]`, or declare the capability |
 | `ES0601` | backend | construct has no engine that executes it (refused, not ignored) | remove it, or run it where it is supported |

@@ -30,8 +30,9 @@ A v0.2 program is a sequence of declarations:
   engines with one sentence when crossed (§4.7);
 - `law` — a named predicate both engines evaluate for every configuration of a
   search that names it (§4.8);
-- `contract`, `store` —
-  registration-level declarations with no executable effect yet (§6);
+- `contract` — `requires`/`ensures` on one named function, checked at every
+  call and return by both engines (§4.9);
+- `store` — a registration-level declaration with no executable effect yet (§6);
 - `capability` — registered, with one load-bearing part: its name is the
   authority a `requires` clause names (§4.6b), checked at every gated call
   site. Its grants are recorded and never enforced. A `scope` block is
@@ -433,11 +434,11 @@ claims that the count is a time.
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
 | `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint`, `law` (§4.8) and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
-| `registered` | parsed and recorded, **not enforced** by either engine: `contract`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity` left this row (a checked type alias with checked constants) and so did `law` (§4.8) — both are in the `runtime_checked` row above. |
+| `registered` | parsed and recorded, **not enforced** by either engine: `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity`, `budget`, `law` and `contract` have all left this row — see the `runtime_checked` row above and §4.7–§4.9. |
 
-`registered` is a statement about the implementation, not a promise. A
-`contract` or a `store` in a program today documents intent; it does not
-constrain anything, and the CLI says so.
+`registered` is a statement about the implementation, not a promise. A `store`
+in a program today documents intent; it does not constrain anything, and the
+CLI says so.
 
 ### Non-finite objective values are refused (H0)
 
@@ -733,6 +734,48 @@ Refused rather than reinterpreted (`ES0404`): the older equation form
 (`invariant over (s, s2) { … }`) — a statement about a stepper, which no engine
 here evaluates or proves.
 
+### 4.9 Contracts: requires and ensures, checked at the function
+
+```
+contract non_negative for step {
+  requires x >= 0.0
+  ensures result >= x
+}
+
+fn step(x: real) -> real { return x + 0.5 }
+```
+
+A contract names the function it constrains — that is the whole difference
+between an annotation and an enforced clause. Both engines evaluate `requires`
+at every call to that function and `ensures` on every value it returns, so a
+caller written later is checked without knowing the contract exists.
+
+- **The clauses are typed against the function**, not opaque: the parameters
+  are the only names a `requires` may use, `ensures` also sees `result` (typed
+  as the return type), a free identifier is `ES0201`, and a dimension mismatch
+  in a clause is `ES0302`.
+- **One contract per function.** A second one is `ES0205`; a contract that names
+  no function, an unknown function, a mismatched parameter list, no clause at
+  all, or `ensures` on a function that returns nothing is `ES0405`.
+- **The sentence is shared.** `src/contract.mjs` owns both messages
+  (`contract 'C': requires '<clause>' is false at a call to '<fn>'` and
+  `… ensures '<clause>' is false for the value '<fn>' returned`), so the
+  interpreter and the binary quote the same text; both stop the run with status
+  1. Values are deliberately not printed: formatting a float identically in
+  JavaScript and Rust is a parity hazard, and the failing clause is the useful
+  part.
+- **Native emission wraps, it does not rewrite.** The body is emitted as
+  `<fn>__es_inner` and the public function checks the clauses around it, over
+  the memo wrapper when there is one — so a call from inside the body, or from a
+  search objective, is checked too.
+- **A memoized contract checks the call that computed the value.** A cache hit
+  re-checks neither clause: the value passed them for the same arguments.
+- **Checked is not proved.** The IR carries `precondition` and `postcondition`
+  obligations (`runtime_checked`, discharged by `both_engines`) and a `proof`
+  obligation that stays `registered` with no discharger. This is a runtime
+  assertion layer with an honest status, not the prover of `docs/ARCHITECTURE-v1.md`
+  §8 I3 — which is why `contract` still has no static discharge.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -770,12 +813,13 @@ Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
   inside a branch is visible afterwards; use-before-`let` is an error.
-- `contract` clauses are checked in an opaque mode where free identifiers are
-  tolerated — they are declarations of intent, not yet enforced obligations.
-  `quantity`, `budget` and `law` are no longer in that list: a quantity's
-  dimension is validated against the unit table and its facts are checked
-  constants (§3), a budget is a counted bound (§4.7), and a law's invariant is
-  a typed boolean predicate (§4.8).
+- `contract` clauses are no longer checked in an opaque mode: a clause is typed
+  against the parameters of the function it names (and `result`), so a free
+  identifier is an error and a dimension mismatch is `ES0302` (§4.9). The same
+  is true of `quantity`, `budget` and `law` — a quantity's dimension is
+  validated against the unit table and its facts are checked constants (§3), a
+  budget is a counted bound (§4.7), and a law's invariant is a typed boolean
+  predicate (§4.8).
 - Fixed arrays are checked and lowered (§3); what is outside the typed core
   is everything *around* them: no printing, no `for x in array`, no `len`, no
   slicing, no dynamic length, no jagged arrays. Service method values remain
@@ -813,9 +857,10 @@ Refused by name at compile time (never silently dropped): `admit`,
 with no meaning (`named` types other than records/enums). Indexing is no longer
 refused; what the checker refuses instead is an array the backend cannot copy
 element-wise (§3).
-Inert declarations (`contract`, `capability`) are accepted and ignored — they
-register intent in the interpreter and have no executable effect in either
-engine's main path. A `budget` is not inert: it lowers to a counter in the
+Inert declarations (`capability`) are accepted and ignored — it registers
+intent in the interpreter and has no executable effect in either engine's main
+path. A `contract` is not inert: it lowers to a check around the function it
+names (§4.9). A `budget` is not inert: it lowers to a counter in the
 search loop (§4.7). A `law` is not inert either: its predicate lowers as a
 constraint of every search that names it (§4.8). `quantity` is inert **for
 codegen only**: the checker resolves it, and a fact is a literal by the time a

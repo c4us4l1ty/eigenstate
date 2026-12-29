@@ -37,8 +37,8 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout: `npm ci && npm test` → **303/303 pass** (274 before the
-budget and law suites and their examples);
+Measured on this checkout: `npm ci && npm test` → **317/317 pass** (274 before the
+budget, law and contract suites and their examples);
 `node bench/crucible_orbital.mjs` → **PASS** with memo parity; native compile +
 run of `examples/orbital_design.es` produces evidence identical to the
 interpreter's.
@@ -50,6 +50,7 @@ interpreter's.
 | Fixed arrays `[T; N]` in the IR and both engines | `src/check.mjs`, `src/esir-expr.mjs`, `src/codegen/rust.mjs`, `tests/arrays.test.mjs` | literal length and element type checked; constant out-of-range index refused; dynamic out-of-range panic and interpreter error share one sentence; value semantics identical (copy on bind, call, return) |
 | `quantity` as a checked dimension alias + checked constants | `src/check.mjs`, `src/esir.mjs`, `tests/quantities.test.mjs` | unknown/dimensionless unit, a fact of the wrong dimension or without a unit refused (`ES0304`/`ES0307`/`ES0302`); `real<q>` converts like `real<unit>`; `check --json` reports `statically_checked`; the constant is a literal in the generated Rust |
 | `budget` as a bound both engines count | `src/budget.mjs`, `src/solver.mjs`, `src/codegen/rust.mjs`, `tests/budgets.test.mjs` | limit == work passes; one past it stops the run with the same sentence in the interpreter and the binary; the count is program-wide across searches; `certify` beside a budget is refused |
+| `contract` as requires/ensures checked at the function | `src/contract.mjs`, `src/runtime.mjs`, `src/codegen/rust.mjs`, `tests/contracts.test.mjs` | a false `requires` stops the run before the body runs and a false `ensures` stops it after, with the same sentence in the interpreter and the binary; the check follows the callee, not the call site; clauses are typed against the function's parameters (`ES0201`/`ES0302`); `check --json` reports `runtime_checked` with `precondition`/`postcondition` obligations discharged by `both_engines` and a `proof` obligation that stays `registered` |
 | `law` as a named predicate both engines evaluate | `src/parser.mjs`, `src/check.mjs`, `src/esir.mjs`, `tests/laws.test.mjs` | the invariant decides which configurations can be returned (17→9 admissible); both engines agree on the configuration and the `constraint_results` record; `check --json` reports `runtime_checked` with a `law_invariant` obligation discharged by `both_engines` and a `proof` obligation that stays `registered`; an unnamed law, an equation form and a two-state invariant are refused (`ES0404`) |
 | Status lattice per declaration | `src/check.mjs`, ESIR status map | `statically_checked` / `runtime_checked` / `registered` printed by `check` |
 | Design-space search: `grid`, `subsample k`, `certify tol` | `src/solver.mjs`, `src/certify.mjs`, `src/interval.mjs` | guarantee derived from strategy; `certify` reports a proven or honest gap |
@@ -63,9 +64,10 @@ interpreter's.
 What does **not** exist, and must not be described as existing: an independent
 machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
 dynamic or jagged arrays, generics, modules, or a standard library;
-concurrency (`race`/`par` are interpreter-only); enforcement of `law`,
-`contract`, `store`, `scope` (`quantity` and `budget` are enforced — a checked
-type alias and a counted configuration bound); candidate promotion or rollback; branch-and-bound outside the interpreter; calibrated
+concurrency (`race`/`par` are interpreter-only); enforcement of `store` and
+`scope` (`quantity`, `budget`, `law` and `contract` are enforced — a checked type
+alias, a counted configuration bound, an invariant both engines evaluate, and
+requires/ensures checked at the function); candidate promotion or rollback; branch-and-bound outside the interpreter; calibrated
 energy or time cost models; proof discharge.
 
 ---
@@ -286,6 +288,12 @@ comes after I3; `store`/`scope` need the persistence and isolation layers.
   answer. (Shipped as a configuration bound rather than an allocation bound: it
   is the quantity a search actually controls, and it is checkable in
   `check --json` before the program runs.)
+- `contract C for f { requires <bool>, ensures <bool> }` is enforced at the
+  function: both engines check `requires` at every call and `ensures` on every
+  returned value, quoting one shared sentence, with a `proof` obligation
+  recorded and not discharged. Static discharge — the prover this kind
+  eventually needs — remains I3; what ships here is an honest runtime check
+  rather than an annotation nothing reads.
 - `law` gets a minimal enforceable form: `law L { quantity q; invariant over
   (s: T, s2: T) { <predicate> } }` which (a) is dimension-checked, (b)
   generates a `constraint` for any search that names it, and (c) generates a
@@ -297,14 +305,20 @@ comes after I3; `store`/`scope` need the persistence and isolation layers.
 checker, and whose acceptance is provable from ESIR status. No kind remains
 `registered` for more than one minor version.
 
-**State:** `quantity`, `budget` and `law` are done — `tests/quantities.test.mjs`
+**State:** `quantity`, `budget`, `law` and `contract` are done — `tests/quantities.test.mjs`
 (`ES0307`, `statically_checked`, `module.quantities[]`), `tests/budgets.test.mjs`
 (`ES0403`, `runtime_checked`, `module.budgets[]`, one sentence in both engines,
 `src/budget.mjs` owns the rule), and `tests/laws.test.mjs`
 (`ES0404`, `runtime_checked`, predicate in `module.constraints[]` with
 `origin: "law"`, `law_invariant` discharged by both engines and `proof`
-recorded as undischarged). Next: `contract` (needs a prover, so it lands after
-I3).
+recorded as undischarged), and `tests/contracts.test.mjs`
+(`ES0405`, `runtime_checked`, `module.contracts[]`, clauses on
+`module.transforms[].contract`, `precondition`/`postcondition` discharged by
+both engines and `proof` recorded as undischarged). The contract slice enforces
+what a *runtime* check can enforce; the static discharge that needs a prover is
+still I3, and §8's ordering note is what that costs: `contract` is enforced at
+run time today, not proved. Next: `store` (needs the persistence layer) and
+`scope` (needs the isolation layer).
 
 **Risk:** law semantics can silently overfit one example. Mitigation: a law
 is only admitted for a search if its invariant is *evaluated* by the search

@@ -21,6 +21,7 @@
 
 import { assertChecked } from '../check.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
+import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
 
 const RUST_KEYWORDS = new Set([
@@ -347,6 +348,42 @@ export function compileRust(ast, options = {}) {
     if (retT && decl.body[decl.body.length - 1]?.k !== 'return') {
       tail = `\n    panic!("fallthrough in ${escIdent(decl.name)}")`;
     }
+    // `contract C for f` (I1): the clauses wrap the function that does the
+    // work, so every call — including from inside the body — is checked, and no
+    // call site needs to know a contract exists. The wrapper is emitted
+    // outermost, over the memo wrapper when there is one, so a cached value
+    // still passed its clauses on the call that computed it.
+    const contract = decl.contract || null;
+    const innerName = contract ? `${rustName}__es_inner` : null;
+    const emitContractWrapper = (callee) => {
+      lines.push(`fn ${rustName}(${params})${retT} {`);
+      if (contract.requires) {
+        const msg = contractMessage('requires', contract.name, decl.name, contract.requiresText);
+        lines.push(`    if !(${expr(contract.requires)}) {`);
+        lines.push(`        eprintln!("${escString(msg)}");`);
+        lines.push('        std::process::exit(1);');
+        lines.push('    }');
+      }
+      const args = decl.parameters.map((p) => escIdent(p.name)).join(', ');
+      if (retT) {
+        lines.push(`    let __es_result = ${callee}(${args});`);
+        if (contract.ensures) {
+          const msg = contractMessage('ensures', contract.name, decl.name, contract.ensuresText);
+          // The clause names the value `result`, as the checker typed it; the
+          // binding here is what makes the same expression mean the same thing
+          // in both engines.
+          lines.push('    let result = __es_result;');
+          lines.push(`    if !(${expr(contract.ensures)}) {`);
+          lines.push(`        eprintln!("${escString(msg)}");`);
+          lines.push('        std::process::exit(1);');
+          lines.push('    }');
+        }
+        lines.push('    __es_result');
+      } else {
+        lines.push(`    ${callee}(${args});`);
+      }
+      lines.push('}');
+    };
     if (decl.memoized) {
       // Wrapper + body split: recursive calls resolve to the wrapper (and
       // its cache); the body keeps the original statements verbatim.
@@ -358,7 +395,8 @@ export function compileRust(ast, options = {}) {
         ? 'String::new()'
         : `format!("${argNames.map(() => '{:?}').join('|')}", ${argNames.join(', ')})`;
       lines.push(`fn ${bodyName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
-      lines.push(`fn ${rustName}(${params})${retT} {`);
+      const memoName = contract ? innerName : rustName;
+      lines.push(`fn ${memoName}(${params})${retT} {`);
       lines.push(`    thread_local! { static ${cacheName}: RefCell<HashMap<String, ${retInner}>> = RefCell::new(HashMap::new()); }`);
       lines.push(`    let __es_key = ${keyExpr};`);
       lines.push(`    if let Some(v) = ${cacheName}.with(|c| c.borrow().get(&__es_key).cloned()) { eig_memo_record("${escString(decl.name)}", true); return v; }`);
@@ -367,6 +405,10 @@ export function compileRust(ast, options = {}) {
       lines.push(`    ${cacheName}.with(|c| { c.borrow_mut().insert(__es_key, __es_result.clone()); });`);
       lines.push('    __es_result');
       lines.push('}');
+      if (contract) emitContractWrapper(memoName);
+    } else if (contract) {
+      lines.push(`fn ${innerName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
+      emitContractWrapper(innerName);
     } else {
       lines.push(`fn ${rustName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
     }

@@ -76,11 +76,12 @@ native compile works without a Rust toolchain.
 
 Printing arrays, `for x in array`, `len`, `push`, dynamic/jagged arrays,
 generics, modules, a standard library; native concurrency
-(`race`/`par` are interpreter-only); enforcement of `contract` and `store`
-(`quantity`, `budget` and `law` are enforced: a checked dimension alias with
-checked constants, a configuration bound both engines count, and an invariant
-both engines evaluate per configuration); proof discharge (a law's invariant is
-checked, never proved — the IR records that as an open obligation); branch and bound outside the interpreter; calibrated energy/time
+(`race`/`par` are interpreter-only); enforcement of `store` and `scope`
+(`quantity`, `budget`, `law` and `contract` are enforced: a checked dimension
+alias with checked constants, a configuration bound both engines count, an
+invariant both engines evaluate per configuration, and requires/ensures checked
+at every call and return); proof discharge (a law's invariant and a contract's
+clauses are checked, never proved — the IR records each as an open obligation); branch and bound outside the interpreter; calibrated energy/time
 cost models; candidate promotion.
 `compile --support` is the authoritative answer per program.
 

@@ -3,6 +3,8 @@
 // concurrency, and the state model. The canonical reference for Eigenstate
 // execution semantics.
 
+import { contractMessage } from './contract.mjs';
+
 // ---------------------------------------------------------------------------
 // Printed form of a value
 //
@@ -458,21 +460,45 @@ export async function callFn(fn, args, callerEnv, services, rt) {
 async function executeEigenstateFn(fn, args, services, rt) {
   const env = {};
   fn.params.forEach((p, i) => { env[p.name] = args[i]; });
+  // `contract C for f { requires .., ensures .. }`: checked here because this is
+  // the one place an Eigenstate function body runs, including the memo path, so
+  // a clause cannot be bypassed by calling `f` from somewhere new. A memoized
+  // repeat call is served from the cache and re-checks neither clause: the
+  // cached value passed them for the same arguments (docs/SYNTAX-v0.2.md §4.9).
+  const contract = fn.__contract || null;
+  if (contract && contract.requires) {
+    const ok = await evalExpr(contract.decl.requires, env, services, rt);
+    if (!truthy(ok)) {
+      throw new RuntimeError(contractMessage('requires', contract.name, fn.__esName, contract.requires));
+    }
+  }
   // A declared `requires [..]` list narrows the authority the body holds; a
   // body without one inherits the root set (runtime.mjs heldCapabilities).
   const narrow = fn.__capabilities && rt;
   if (narrow) rt.heldStack.push(new Set(fn.__capabilities));
+  let value;
   try {
     for (const s of fn.body) {
       await evalStmt(s, env, services, rt);
     }
-    return undefined;
+    value = undefined;
   } catch (e) {
-    if (e instanceof ReturnSignal) return e.value;
-    throw e;
+    if (!(e instanceof ReturnSignal)) throw e;
+    value = e.value;
   } finally {
     if (narrow) rt.heldStack.pop();
   }
+  if (contract && contract.ensures) {
+    // `result` is bound to the value the body produced, exactly as the checker
+    // typed it. The postcondition is evaluated *after* the capability frame
+    // has been popped, so a clause cannot read capabilities the body held.
+    const renv = { ...env, result: value };
+    const ok = await evalExpr(contract.decl.ensures, renv, services, rt);
+    if (!truthy(ok)) {
+      throw new RuntimeError(contractMessage('ensures', contract.name, fn.__esName, contract.ensures));
+    }
+  }
+  return value;
 }
 
 // Canonical serialization of a memo argument. Records serialize by sorted

@@ -25,10 +25,11 @@ deterministic IR:
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
-| `module.inert` | declarations with **no executable semantics** (`contract`, `capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — `budget` in §1.18 — lowered to a counter — and `law` in §1.19 — lowered as a constraint) |
+| `module.inert` | declarations with **no executable semantics** (`capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — `budget` in §1.18 — lowered to a counter — `law` in §1.19 — lowered as a constraint — and `contract` in §1.20 — lowered as a check around the function) |
 | `module.quantities` | each `quantity`: name, dimension, unit, resolved type, checked constants with their values, status (§1.17) |
 | `module.budgets` | each `budget`: name, limit, status; the binding one bounds every search in the program (§1.18) |
 | `module.laws` | each `law`: invariant text, the searches that name it, status; its predicate is also in `module.constraints[]` with `origin: "law"` (§1.19) |
+| `module.contracts` | each `contract`: name, the function it constrains, both clause texts, status; the clauses are also on `module.transforms[].contract` (§1.20) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -424,6 +425,33 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   language, and a backend's refusal is a backend decision — which is why
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
+
+### 1.20 Contracts: two clauses, two obligations, one open proof
+
+`contract C for f { requires <bool>, ensures <bool> }` was the fourth
+register-only declaration in I1, and its clauses were checked in an *opaque*
+mode where a free identifier was tolerated — so `requires a` was accepted.
+
+- **The clauses travel with the transform.** `module.transforms[].contract`
+  carries the lowered `requires`/`ensures` expressions plus the text errors
+  quote, so a backend cannot enforce one clause and silently drop the other.
+  `module.contracts[]` lists `{name, function, requires, ensures, status}`.
+- **Two obligations, one proof.** `precondition` guards the body at every call;
+  `postcondition` describes every returned value; both are `runtime_checked`
+  with `both_engines` as the discharger. `proof` is `registered` with
+  discharger `none`: the clauses are checked on the arguments and results that
+  occur, and nothing proves them for all inputs.
+- **`status['contract:<name>']` is `runtime_checked`**, and `contract` leaves
+  `module.inert`.
+- **Refused rather than recorded** (`ES0405`): no target function, an unknown
+  target, a second contract for the same function, a parameter list that does
+  not match the function, no clause, or `ensures` on a function that returns
+  nothing.
+
+A contract is a runtime assertion layer with an honest status. It is **not**
+the prover that `docs/ARCHITECTURE-v1.md` §8 I3 describes, and the IR says so by
+keeping `proof` undischarged rather than by claiming a discharge it does not
+have.
 
 ### 1.19 Laws: a named predicate, and the obligation nobody discharges
 

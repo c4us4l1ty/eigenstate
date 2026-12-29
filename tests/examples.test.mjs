@@ -37,6 +37,9 @@ const EXPECTED = {
   // A declared law: a named predicate both engines evaluate per configuration
   // (I1). The proof obligation it carries stays registered, and the IR says so.
   'law_invariant.es': { ok: true, lowers: true },
+  // A contract: requires/ensures checked at every call and return by both
+  // engines, with a proof obligation that stays open (I1).
+  'contract_checked.es': { ok: true, lowers: true },
   'certified_beam.es': { ok: true, lowers: false, refuses: /certify/ },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },

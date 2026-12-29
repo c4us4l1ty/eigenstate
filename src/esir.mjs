@@ -284,6 +284,17 @@ export function buildEsir(ast, options = {}) {
       // the annotated AST for everything a transform actually *does*; leaving
       // it out was the one thing that made "consume ESIR" untrue (ESIR-v0.2 §1.9).
       body: lower.block(d.body),
+      // `contract C for f { requires .., ensures .. }` (I1): the clauses are
+      // typed by the checker, attached to this transform, and carried here as
+      // IR expressions so the native backend enforces the same predicate the
+      // interpreter does. `*Text` is what error messages quote, fixed once.
+      contract: d.contract ? {
+        name: d.contract.name,
+        requires: d.contract.decl.requires ? lower.expr(d.contract.decl.requires) : null,
+        ensures: d.contract.decl.ensures ? lower.expr(d.contract.decl.ensures) : null,
+        requiresText: d.contract.requires,
+        ensuresText: d.contract.ensures,
+      } : null,
       calls: facts.calls,
       effects: facts.effects,
       serviceCalls: facts.serviceCalls,
@@ -333,6 +344,16 @@ export function buildEsir(ast, options = {}) {
       namedBy.get(n).push(d.space);
     }
   }
+  const contractNodes = transforms
+    .filter((t) => t.contract)
+    .map((t) => ({
+      name: t.contract.name,
+      function: t.name,
+      requires: t.contract.requiresText,
+      ensures: t.contract.ensuresText,
+      status: STATUS.RUNTIME_CHECKED,
+    }));
+
   const lawNodes = laws.map((d) => ({
     name: d.name,
     origin: 'law',
@@ -420,7 +441,7 @@ export function buildEsir(ast, options = {}) {
   // `scope` is deliberately absent: the checker refuses a scope block, so it
   // cannot appear in a program that reaches this point.
   const inert = ast.decls
-    .filter((d) => ['Contract', 'Capability', 'Store'].includes(d.kind))
+    .filter((d) => ['Capability', 'Store'].includes(d.kind))
     .map((d) => ({
       kind: d.kind.toLowerCase(),
       name: d.name || null,
@@ -494,7 +515,7 @@ export function buildEsir(ast, options = {}) {
   }));
 
   const obligations = buildObligations({
-    transforms, constraintNodes, searchNodes, inert, laws: lawNodes,
+    transforms, constraintNodes, searchNodes, inert, laws: lawNodes, contracts: contractNodes,
     services: serviceNodes, quantities: quantityNodes, budgets: budgetNodes, checked,
   });
 
@@ -513,6 +534,7 @@ export function buildEsir(ast, options = {}) {
     status[`quantity:${q.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   }
   for (const b of budgetNodes) status[`budget:${b.name}`] = b.status;
+  for (const c of contractNodes) status[`contract:${c.name}`] = c.status;
 
   const ir = {
     esir: ESIR_VERSION,
@@ -528,6 +550,7 @@ export function buildEsir(ast, options = {}) {
       services: serviceNodes,
       constraints: constraintNodes,
       laws: lawNodes,
+      contracts: contractNodes,
       searches: searchNodes,
       costModels,
       inert,
@@ -537,11 +560,11 @@ export function buildEsir(ast, options = {}) {
     support: {
       native: {
         refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'law', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
+        lowered: ['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
         // `quantity` is inert for *codegen* (a fact is a literal by the time a
         // body is emitted) but statically checked as a declaration; the status
         // record says which.
-        inert: ['contract', 'capability', 'quantity', 'cost'],
+        inert: ['capability', 'quantity', 'cost'],
       },
     },
     dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
@@ -575,7 +598,7 @@ function foldLimit(node) {
   return foldConstant(node);
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], contracts = [], checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -611,6 +634,20 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
     if (c.origin === 'law') continue;
     add('constraint_predicate', c.name, STATUS.RUNTIME_CHECKED, 'search',
       'evaluated per sampled configuration; a true result is evidence for that run, not a proof');
+  }
+  for (const c of contracts) {
+    // Two records, because the two clauses are two different claims: a
+    // precondition guards the body, a postcondition describes what it produced.
+    if (c.requires) {
+      add('precondition', c.name, c.status, 'both_engines',
+        `'${c.requires}' is checked at every call to '${c.function}' by the interpreter and by the emitted binary; a false clause stops the run`);
+    }
+    if (c.ensures) {
+      add('postcondition', c.name, c.status, 'both_engines',
+        `'${c.ensures}' is checked on every value '${c.function}' returns, by the interpreter and by the emitted binary`);
+    }
+    add('proof', c.name, STATUS.REGISTERED, 'none',
+      'the clauses are checked at run time on the arguments and results that occur; nothing proves them for all inputs');
   }
   for (const l of laws) {
     add('law_invariant', l.name, l.status, 'both_engines',
@@ -669,7 +706,8 @@ export function describeEsir(ir) {
     `${m.services.length} service(s), ${m.constraints.length} constraint(s), ` +
     `${m.searches.length} search(es)` +
     (m.quantities.length ? `, ${m.quantities.length} quantit${m.quantities.length === 1 ? 'y' : 'ies'}` : '') +
-    (m.laws.length ? `, ${m.laws.length} law(s)` : ''));
+    (m.laws.length ? `, ${m.laws.length} law(s)` : '') +
+    (m.contracts.length ? `, ${m.contracts.length} contract(s)` : ''));
   const withEffects = m.transforms.filter((t) => t.effects.length > 0);
   if (withEffects.length) {
     lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));

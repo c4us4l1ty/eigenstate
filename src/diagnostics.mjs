@@ -43,6 +43,7 @@ export const CODES = Object.freeze({
   ES0402: { category: 'search', summary: 'search strategy or mode is not usable for this program' },
   ES0403: { category: 'resource', summary: 'a budget declaration is invalid, or has nothing it can bound' },
   ES0404: { category: 'laws', summary: 'a law has no invariant both engines can check, or no search names it' },
+  ES0405: { category: 'contracts', summary: 'a contract names no function, an unknown one, or a second contract for the same function' },
   // purity and authority
   ES0501: { category: 'purity', summary: '@derive Memo on an impure function' },
   ES0502: { category: 'authority', summary: 'capability required but not held, or capability not declared' },
@@ -84,6 +85,9 @@ const RULES = [
   [/budget .*counts sampled configurations, and a certified search evaluates boxes/, 'ES0403'],
   [/^law '[^']*' invariant: expected bool/, 'ES0301'],
   [/^law '[^']*': /, 'ES0404'],
+  [/^contract '[^']*' (requires|ensures): expected bool/, 'ES0301'],
+  [/^contract '[^']*': /, 'ES0405'],
+  [/^duplicate contract for function /, 'ES0205'],
   [/search strategy/, 'ES0402'],
   [/objective .* must be numeric|bounds of dimension|empty range|must be finite|must be compile-time constant|must be a compile-time/, 'ES0401'],
   [/space '|profile '/, 'ES0401'],

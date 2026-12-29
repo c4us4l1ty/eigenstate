@@ -150,6 +150,10 @@ export function checkProgram(ast) {
     // the difference from a `constraint` is the obligation it carries — a
     // proof obligation neither engine discharges (§8 I1).
     laws: new Map(),       // name -> Law decl (body filled by the law pass)
+    // `contract C for f { requires .., ensures .. }`: checked pre/postconditions
+    // on one function. Attached to the Fn decl in the contract pass so both
+    // engines enforce the same clauses (§8 I1).
+    contracts: new Map(),  // name -> Contract decl (typed in the contract pass)
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
     costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
@@ -332,6 +336,10 @@ export function checkProgram(ast) {
       case 'Constraint':
         dupTop('constraint', decl.name);
         ctx.constraints.set(decl.name, decl);
+        break;
+      case 'Contract':
+        dupTop('contract', decl.name);
+        ctx.contracts.set(decl.name, decl);
         break;
       case 'Law':
         // Only the name is registered here: the invariant is typed against
@@ -1850,6 +1858,83 @@ export function checkProgram(ast) {
     return out;
   }
 
+  // ---------- contract pass: requires/ensures on one named function --------
+  //
+  // After the registry pass (the target function's signature must exist even if
+  // it is declared later) and before the main pass. A clause is typed against
+  // the *function's* parameters — not in the old opaque mode — so `requires
+  // x >= 0.0` is dimension-checked like any other expression, and a typo in a
+  // parameter name is an error instead of a silently free identifier.
+  //
+  // The map below is per-run, not read from `fnDecl.contract`: `checkProgram` is
+  // called more than once on the same AST in this repository (the codegen
+  // snapshot suite does), and a second run must produce the same answer rather
+  // than reporting the first run's attachment as a duplicate.
+  const contracted = new Map();
+  for (const decl of ast.decls) {
+    if (decl.kind !== 'Contract') continue;
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
+    const what = `contract '${decl.name}'`;
+    if (!decl.forFn) {
+      err(`${what}: no function is named, so no engine checks it — write 'contract ${decl.name} for <fn> { requires <bool>, ensures <bool> }'`);
+      continue;
+    }
+    const sig = ctx.fns.get(decl.forFn);
+    if (!sig) {
+      err(`${what}: names unknown function '${decl.forFn}'`);
+      continue;
+    }
+    const fnDecl = sig.decl;
+    if (contracted.has(decl.forFn)) {
+      err(`duplicate contract for function '${decl.forFn}' (already constrained by '${contracted.get(decl.forFn)}')`);
+      continue;
+    }
+    contracted.set(decl.forFn, decl.name);
+    if ((decl.params || []).length > 0) {
+      // A contract's parameter list is documentation when it matches; a
+      // mismatch would describe a function that does not exist.
+      const want = sig.params.map((p) => `${p.name}: ${typeToString(p.type)}`).join(', ');
+      const got = decl.params.map((p) => {
+        const t = resolveTypeRef(p.type, ctx, err, `${what} parameter '${p.name}'`);
+        return `${p.name}: ${t ? typeToString(t) : '?'}`;
+      }).join(', ');
+      if (want !== got) {
+        err(`${what}: its parameters (${got}) do not match '${decl.forFn}' (${want}) — a contract states the clauses of one function`);
+        continue;
+      }
+    }
+    const env = new Map(sig.params.map((p) => [p.name, p.type]));
+    let ok = true;
+    if (decl.requires) {
+      decl.requires = expect(decl.requires, T_BOOL(), `${what} requires`, env);
+      ok = ok && decl.requires._type && decl.requires._type.base !== 'any';
+    }
+    if (decl.ensures) {
+      if (!sig.ret || sig.ret.base === 'void') {
+        err(`${what}: 'ensures' needs a return value to describe, but '${decl.forFn}' returns nothing`);
+        continue;
+      }
+      const renv = new Map(env);
+      renv.set('result', sig.ret);
+      decl.ensures = expect(decl.ensures, T_BOOL(), `${what} ensures`, renv);
+      ok = ok && decl.ensures._type && decl.ensures._type.base !== 'any';
+    }
+    if (!decl.requires && !decl.ensures) {
+      err(`${what}: declares neither 'requires' nor 'ensures', so it constrains nothing`);
+      continue;
+    }
+    if (!ok) continue;
+    // The attachment the engines read. `desc` is what evidence and error
+    // messages quote, and it is fixed here so both engines quote the same text.
+    fnDecl.contract = {
+      name: decl.name,
+      requires: decl.requires ? describeExpr(decl.requires) : null,
+      ensures: decl.ensures ? describeExpr(decl.ensures) : null,
+      decl,
+    };
+  }
+
   // ---------- law pass: a law is a named predicate over a configuration ----
   //
   // Run after the registry pass and before the main pass, for two reasons: the
@@ -1977,13 +2062,9 @@ export function checkProgram(ast) {
       case 'Eigenstate':
         checkEigenstateDecl(decl, null);
         break;
-      case 'Contract': {
-        const env = new Map();
-        for (const p of decl.params || []) env.set(p.name, resolveTypeRef(p.type, ctx, err, `contract parameter '${p.name}'`));
-        if (decl.requires) decl.requires = checkExpr(decl.requires, env, true);
-        if (decl.ensures) decl.ensures = checkExpr(decl.ensures, env, true);
+      case 'Contract':
+        // Typed against its target function in the contract pass; nothing left.
         break;
-      }
       case 'Quantity':
         // Dimension and facts were resolved in the pre-pass, where the names
         // are needed before any signature is checked. Nothing is left to do:

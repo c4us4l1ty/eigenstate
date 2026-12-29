@@ -93,6 +93,10 @@ export async function evaluateProgram(ast, options = {}) {
         fn.kind = decl.kind;
         // `fn f requires [net]` narrows what the body may reach (runtime.mjs).
         fn.__capabilities = decl.capabilities || null;
+        // `contract C for f { requires .., ensures .. }` attaches itself to the
+        // function it names in the checker; both engines read it from here, so
+        // neither can enforce a clause the other does not have.
+        fn.__contract = decl.contract || null;
         rt.fns.set(decl.name, fn);
         break;
       }

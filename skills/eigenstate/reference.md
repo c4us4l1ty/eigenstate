@@ -19,7 +19,8 @@ Companion to `SKILL.md`. Normative sources: `docs/SYNTAX-v0.2.md`,
 | `quantity` | checked dimension alias with checked constants; no code | `statically_checked` |
 | `budget` | a configuration bound both engines count, one sentence when crossed | `runtime_checked` |
 | `law` | a named predicate both engines evaluate per configuration; proof never discharged | `runtime_checked` + open `proof` |
-| `contract`, `store` | parsed and recorded; nothing executes them | `registered` |
+| `contract` | requires/ensures on one named function, checked at every call and return | `runtime_checked` + open `proof` |
+| `store` | parsed and recorded; nothing executes it | `registered` |
 | `scope` | **refused at check time** | — |
 | `@derive Memo` | purity-checked; memoizes in both engines | — |
 
