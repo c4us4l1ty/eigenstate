@@ -317,8 +317,19 @@ recorded as undischarged), and `tests/contracts.test.mjs`
 both engines and `proof` recorded as undischarged). The contract slice enforces
 what a *runtime* check can enforce; the static discharge that needs a prover is
 still I3, and §8's ordering note is what that costs: `contract` is enforced at
-run time today, not proved. Next: `store` (needs the persistence layer) and
-`scope` (needs the isolation layer).
+run time today, not proved.
+
+`store` and `scope` are the two remaining kinds, and both are blocked by layers
+rather than by effort — which is exactly what this section's ordering rationale
+predicted. `store` already has real interpreter semantics (`src/program.mjs`
+appends declaration records to a chained log and `replay` re-derives the chain,
+throwing on an edit or a deletion), but the native backend refuses it by name,
+so its status cannot honestly become `runtime_checked` until the persistence
+layer (I2) gives the binary the same log. `scope` is refused by the checker
+because no engine executes one; it needs the isolation layer (I5). Until then
+both stay `registered`/refused in ESIR, which is the truthful record — and the
+next slice is `store`: lower the chained log in the native backend, then flip
+the status with a parity test, which is the same shape every slice above had.
 
 **Risk:** law semantics can silently overfit one example. Mitigation: a law
 is only admitted for a search if its invariant is *evaluated* by the search
