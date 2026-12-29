@@ -365,3 +365,37 @@ test('checker: the eig_ prefix is reserved for the native backend', () => {
   bad(`space s { eig_x: int in [1, 2] } eigenstate { space s minimize cfg.eig_x as o mode all } fn main { print "m" }`,
     /reserved 'eig_' prefix/);
 });
+
+// ---- services: sibling resolution and shadowing ----
+test('services: a method named like a top-level function is refused', () => {
+  const ast = parse(`
+    fn get(k: int) -> int { return k }
+    service db {
+        get(k: int) -> int { return k * 2 }
+    }
+    fn main { print db.get(1) }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /service 'db': method 'get' shadows a function/.test(e)),
+    errors.join(' | '));
+});
+
+test('services: two services may reuse a method name', () => {
+  const ast = parse(`
+    service a { get(k: int) -> int { return k } }
+    service b { get(k: int) -> int { return k + 1 } }
+    fn main { print a.get(1) + b.get(1) }
+  `);
+  assert.deepEqual(checkProgram(ast).errors, []);
+});
+
+test('scope: refused at check time rather than failing at runtime', () => {
+  const ast = parse(`
+    capability net { io }
+    scope sandbox { capability io print "inside" }
+    fn main { print "outside" }
+  `);
+  const { errors } = checkProgram(ast);
+  assert.ok(errors.some((e) => /scope 'sandbox': no engine executes a scope block/.test(e)),
+    errors.join(' | '));
+});

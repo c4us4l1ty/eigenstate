@@ -22,16 +22,20 @@ A v0.2 program is a sequence of declarations:
 - `record` — a named product type with typed fields;
 - `fn` / `task` — functions (in the native backend both lower to plain
   sequential Rust functions; `task` carries no concurrency semantics);
-- `contract`, `service`, `quantity`, `law`, `store`, `capability`,
-  `scope`, `budget` — registration-level declarations (some are only
-  interpreted, see §6);
+- `service` — a named table of methods, callable in the interpreter as
+  `svc.method(args)` (see §4.6); the native backend refuses it by name;
+- `contract`, `quantity`, `law`, `store`, `capability`, `budget` —
+  registration-level declarations with no executable effect (§6). A
+  `scope` block is *refused* at check time: no engine executes one, and
+  running a body while ignoring its capabilities would imply enforcement
+  that does not exist;
 - `@derive Name` prefix on a declaration (parsed and recorded; no code
   generation is attached to it yet).
 
 Statements: `let` (optionally annotated), assignment, `if`/`else`,
 `while`, `for x in lo..hi` (inclusive range), `return`, `print`,
 expression statements, plus `admit`/`refuse`/`observe`/`fit`/`replay`/
-`provide`/`race`/`par`/`scope` (interpreter-only, §6).
+`provide`/`race`/`par` (interpreter-only, §6).
 
 Expressions: numeric/string/bool literals, identifiers, field access,
 record literals (§2), calls, unary `-`/`!`, and binary
@@ -280,7 +284,7 @@ claims that the count is a time.
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
 | `runtime_checked` | a predicate evaluated per sampled point; `constraint`, `eigenstate` |
-| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `capability`, `quantity`, `store`, `scope`, `cost` |
+| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `budget`, `capability`, `quantity`, `store`, `cost` |
 
 `registered` is a statement about the implementation, not a promise. A `law`
 in a program today documents intent; it does not constrain the search, and the
@@ -314,6 +318,31 @@ non-finite value, because the refusal happens before ranking.
 
 Worked example: `examples/pareto_thermal.es` (resistance vs material
 tradeoff; nine-point front at resolution 8).
+
+### 4.6 Services
+
+A service is a named table of methods with bodies:
+
+```
+service db {
+    get(k: int) -> int { return k * 2 }
+    twice(k: int) -> int { return get(k) + get(k) }   // siblings are in scope
+}
+fn main { print db.get(3) }     // 6
+```
+
+- Methods are type-checked exactly like functions (parameters, return type,
+  `return` completeness), and a method may call its siblings by name.
+- A method whose name shadows a top-level function or a builtin is refused:
+  inside the body a bare `get(...)` would otherwise mean something different
+  from `get(...)` elsewhere in the program.
+- Services are **interpreter-only**. The Rust backend refuses `service` by
+  name, so a program that calls one must be run with `eigenstate run`.
+- **Capability gating is not implemented.** `capability` and `scope` are
+  recorded, never enforced, so a service call is ungated. ESIR records this as
+  a `capability_gating` obligation with status `registered` and
+  `discharger: none` (`docs/ESIR-v0.2.md` §1.8) — the compiler says so rather
+  than leaving it to be inferred from silence.
 
 ### 4.5 Search strategies
 
@@ -413,7 +442,7 @@ Limits, stated plainly:
   per search (see §7).
 
 Refused by name at compile time (never silently dropped): `admit`,
-`refuse`, `observe`, `fit`, `replay`, `provide`, `scope`, `race`, `par`,
+`refuse`, `observe`, `fit`, `replay`, `provide`, `race`, `par`,
 `service`, `store`, indexing, `len`, `push`, non-range `for` iterables,
 and named types with no meaning (`named` types other than records/enums).
 Inert declarations (`contract`, `capability`, `budget`, `law`,

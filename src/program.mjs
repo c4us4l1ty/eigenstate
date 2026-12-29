@@ -223,6 +223,12 @@ function makeDefaultService(rt, decl) {
     impl[m.name] = async function (...args) {
       const env = {};
       m.params.forEach((p, i) => { env[p.name] = args[i]; });
+      // Sibling methods are in scope inside a method body: `twice(k)` may call
+      // `get(k)`. Without this, a method that calls its own service's other
+      // method failed at check time AND at runtime ("Unbound identifier
+      // 'get'"), which made multi-method services unusable rather than merely
+      // unimplemented.
+      for (const sibling of decl.methods) env[sibling.name] = impl[sibling.name];
       let ret;
       for (const s of m.body) {
         try {
@@ -235,6 +241,9 @@ function makeDefaultService(rt, decl) {
       return ret;
     };
     impl[m.name].__eigenstate = true;
+    // Marks a plain JS method (not an Fn wrapper) so call resolution applies it
+    // directly instead of treating it as an Eigenstate function.
+    impl[m.name].__serviceMethod = true;
   }
   return impl;
 }

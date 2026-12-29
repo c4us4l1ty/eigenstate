@@ -98,6 +98,14 @@ export async function evalExpr(node, env, services, rt) {
       // on the runtime (program.mjs collects them from every space) makes
       // them usable inside ordinary function bodies, not just constraints.
       if (rt && rt.enumLiterals && rt.enumLiterals.has(node.name)) return node.name;
+      // A registered service is a value: `db.get(3)` resolves `db` to the
+      // service's method table. This is the only way a service call reaches its
+      // implementation, so without it `service` declarations were checked and
+      // registered but unreachable ("Unbound identifier 'db'"). Capability
+      // gating around the call is *not* implemented — `scope`/`capability` are
+      // recorded, not enforced (docs/ESIR-v0.2.md §3) — so a service call here
+      // is ungated, and the docs say so.
+      if (services && services.has(node.name)) return services.get(node.name);
       throw new RuntimeError(`Unbound identifier '${node.name}'`);
     }
     case 'Cast':
@@ -185,6 +193,15 @@ async function evalBinary(node, env, services, rt) {
 async function evalCall(node, env, services, rt) {
   let fn;
   if (node.callee.kind === 'Ident') {
+    // A service method calling a sibling resolves through the environment
+    // (makeDefaultService binds siblings there). Siblings are plain JS
+    // functions, not Eigenstate Fn wrappers, so they are applied directly
+    // rather than through callFn.
+    const local = env && env[node.callee.name];
+    if (typeof local === 'function' && local.__serviceMethod) {
+      const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+      return await local.apply(null, args);
+    }
     fn = rt.lookupFn(node.callee.name);
     if (!fn) throw new RuntimeError(`Unknown function '${node.callee.name}'`);
   } else if (node.callee.kind === 'Field') {

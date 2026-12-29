@@ -131,7 +131,7 @@ shapes:
 | `memo` | `@derive Memo` chains: values **and** the per-function hit/miss record must match |
 | `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
 | `enum_search` | enum dimensions with a variant named as a literal in a constraint |
-| `effects` | `admit`/`observe`/`fit`/`replay`/`store`: the interpreter executes them and the native backend must refuse by name |
+| `effects` | `admit`/`observe`/`fit`/`replay`/`service`/`store`: the interpreter executes them (including service-method and sibling calls) and the native backend must refuse by name |
 | `search` | design spaces with int/real/bool dimensions, profiles, constraints, one or two objectives, `one`/`all`/`pareto`, limits, cost models |
 | `refused` | programs the checker **must** refuse: dimension mismatch, void print, literal `% 0`, `main` with parameters, undeclared cost model, two objectives with `mode one` |
 
@@ -151,7 +151,9 @@ shapes:
   about a value;
 - **`effects` shape:** the contract is an *asymmetry* — the interpreter must run
   the program, and the native backend must refuse to compile it, naming every
-  construct it cannot lower (`admit`, `observe`, `fit`, `replay`, `store`). A
+  construct it cannot lower (`admit`, `observe`, `fit`, `replay`, `service`,
+  `store`). Each of the six variants is generated at least once, asserted by a
+  coverage test. A
   compiler that starts accepting one of these silently, or a refusal that stops
   naming the construct, is the defect this guards against.
 
@@ -195,6 +197,49 @@ record.
     guarantee: best_of_k_sampled_points via subsample (64 points)
 ```
 
+### 1.8 Services, and the one construct that is refused instead of registered
+
+`service` declarations were previously invisible to ESIR: they are not
+transforms, not constraints, and not in the inert list, so a program with a
+service violated the totality rule by omission. They are now a module entry:
+
+```
+services: [{ name, methods: [{ name, parameters, returns, statements }],
+             status: runtime_checked }]
+```
+
+Three things about services are worth stating plainly, because the previous
+state was worse than "unimplemented":
+
+- **They were unreachable.** The checker registered the signatures and the
+  interpreter registered a method table, but name resolution never consulted
+  it: `db.get(3)` failed with `Unbound identifier 'db'` at runtime. Method
+  calls now resolve, and the methods execute.
+- **Siblings were unresolvable.** A method calling another method of the same
+  service (`twice` calling `get`) failed both at check time (`unknown function
+  'get'`) and at runtime. Siblings are now in scope for the body and for the
+  checker's call graph — installed only while that service is checked, so two
+  services may reuse a method name, and refused if a method shadows a top-level
+  function.
+- **Calls are ungated.** `capability` and `scope` remain recorded-but-not-
+  enforced, so ESIR attaches a `capability_gating` obligation to every service
+  with status `registered` and `discharger: none`. That is the honest status:
+  the compiler does not check that a caller holds the capability.
+
+`scope` is the exception to the "registered" pattern. It used to fail at
+*runtime* with `Unhandled declaration kind: Scope`, which meant a program that
+merely declared one could not run, and nothing said why. It is now a checker
+error:
+
+```
+scope 'sandbox': no engine executes a scope block; capabilities are recorded,
+not enforced — remove the scope or run its body directly
+```
+
+Refusing is the right shape here: executing the body while ignoring its
+capabilities would imply enforcement that does not exist, and skipping it
+silently would drop code the author wrote.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -219,7 +264,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods), and any strategy that does not materialise the enumerated space first — `subsample` draws from the full list, so its memory is still O(total). |
-| 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `service` declarations and `scope` blocks. |
+| 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks and `contract`-annotated functions. |
 
 Also still absent, unchanged from v0.1 and listed so it is not forgotten:
 unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution
@@ -236,14 +281,14 @@ region where H0b found three bugs — but not enums, services, effects (`admit`,
 ```bash
 node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
             tests/native_parity.test.mjs tests/esir.test.mjs \
-            tests/differential.test.mjs        # 122 tests
-node tests/differential.test.mjs --fuzz 300    # ~95 s, 0 divergences
+            tests/differential.test.mjs        # 131 tests
+node tests/differential.test.mjs --fuzz 250    # ~84 s, 0 divergences
 node bench/crucible_orbital.mjs                # PASS, memo parity
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
 ```
 
-Measured on this machine at the time of writing: **122/122 tests**, 300 fuzz
+Measured on this machine at the time of writing: **131/131 tests**, 250 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

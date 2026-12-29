@@ -16,6 +16,8 @@ function mulberry32(a) {
   };
 }
 
+export const EFFECT_VARIANTS = ['admit', 'observe', 'fit', 'replay', 'service', 'all'];
+
 export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused'];
 
 /** Generate one program from a seed. */
@@ -301,7 +303,9 @@ fn main {
  * accepts one — is the defect (the H0b `admit`-as-a-comment bug).
  */
 function generateEffects(rnd, pick, int, seed) {
-  const use = pick(['admit', 'observe', 'fit', 'replay', 'all']);
+  // Variant chosen by seed block (not by rnd) so that consecutive effect seeds
+  // cover the variants instead of repeating one at random.
+  const use = EFFECT_VARIANTS[Math.floor(seed / SHAPES.length) % EFFECT_VARIANTS.length];
   const stmts = [];
   const constructs = new Set();
   let store = '';
@@ -325,7 +329,22 @@ function generateEffects(rnd, pick, int, seed) {
     constructs.add('replay');
     constructs.add('store');
   }
+  if (use === 'service') {
+    // A service method is callable in the interpreter (its body runs) and the
+    // native backend refuses `service` by name. The call is ungated: capability
+    // enforcement does not exist yet.
+    stmts.length = 0;
+    stmts.push(`print db.get(${value})`, 'print db.twice(2)');
+    constructs.add('service');
+  }
   if (stmts.length === 0) stmts.push('print "nothing"');
+  if (use === 'service') {
+    store = `service db {
+    get(k: int) -> int { return k * 2 }
+    twice(k: int) -> int { return get(k) + get(k) }
+}
+`;
+  }
   return {
     shape: 'effects',
     constructs: [...constructs],
@@ -341,7 +360,9 @@ function generateRefused(rnd, pick, int, seed) {
   const cases = [
     {
       why: 'dimension mismatch in +',
-      src: `quantity length { km: real<km> }\nquantity time { s: real<s> }\nfn main { print 1.0 * km + 1.0 * s }\n`,
+      // Units live in types, not as value multipliers (`1.0 * km` is not in the
+      // grammar), so the mismatch is expressed through a signature.
+      src: `fn add(a: real<km>, b: real<s>) -> real<km> { return a + b }\nfn main { print add(1.0, 2.0) }\n`,
       expect: /dimension mismatch/,
     },
     {
@@ -358,6 +379,11 @@ function generateRefused(rnd, pick, int, seed) {
       why: 'main with parameters',
       src: `fn main(x: int) { print x }\n`,
       expect: /main/i,
+    },
+    {
+      why: 'scope block (no engine executes one)',
+      src: `capability net { io }\nscope sandbox { capability io print "inside" }\nfn main { print "outside" }\n`,
+      expect: /no engine executes a scope block/,
     },
     {
       why: 'unknown cost model',
