@@ -3,19 +3,32 @@
 // evaluator, the solver, and the code generators.
 
 import { tokenize, TT } from './lexer.mjs';
+import { UNIT_SCALE } from './units.mjs';
+
+// Unit names a literal may be suffixed with. `UNIT_SCALE` is the table of units
+// with a known conversion factor; the parser accepts exactly those, so an
+// unknown name stays an identifier and is reported by the checker (which knows
+// the declared units) rather than being silently read as a unit here.
+const KNOWN_UNITS = new Set(Object.keys(UNIT_SCALE));
 
 export class ParseError extends Error {}
 
 export function parse(src) {
   const tokens = tokenize(src);
-  const p = new Parser(tokens);
+  const p = new Parser(tokens, src);
   const program = p.parseProgram();
   p.expectEOF();
   return program;
 }
 
 class Parser {
-  constructor(tokens) {
+  constructor(tokens, src = '') {
+    // The source text is kept only for one question: does a unit suffix sit on
+    // the same line as its number? (`0 s` on one line is "zero seconds";
+    // `0` then a variable `s` on the next line is an assignment.) Without that
+    // test, a single-letter unit name like `s` swallows a statement's target —
+    // which is exactly what happened the first time this was written.
+    this.src = src;
     this.toks = tokens;
     this.pos = 0;
     // Record type names declared so far in this file. Record literals
@@ -122,7 +135,8 @@ class Parser {
     // (without `in [...]` it did not parse; with it, the checker demanded
     // numeric constants).
     if (!(typ && typ.enum)) {
-      if (typ === 'bool') {
+      const base = typeof typ === 'string' ? typ : (typ && typ.base);
+      if (base === 'bool') {
         if (this.at(TT.KEYWORD, 'in')) { this.eat(); bounds = this.parseBounds(); }
       } else {
         this.expectKw('in');
@@ -136,6 +150,17 @@ class Parser {
     const t = this.cur();
     if (t.type === TT.KEYWORD && (t.value === 'real' || t.value === 'int' || t.value === 'bool')) {
       this.eat();
+      // A dimension of a design space can name its unit exactly as a parameter
+      // can: `thickness: real<mm> in [0.5, 5.0]`. The bounds are then in that
+      // unit, which is what makes units usable where they matter most — the
+      // space being searched.
+      if (t.value !== 'bool' && this.at(TT.PUNCT, '<')) {
+        this.eat();
+        let unit = '';
+        while (!this.at(TT.PUNCT, '>') && !this.at(TT.EOF)) unit += this.eat().value;
+        this.expectPunct('>');
+        return { base: t.value, unit };
+      }
       return t.value;
     }
     if (t.type === TT.KEYWORD && t.value === 'enum') {
@@ -937,7 +962,39 @@ class Parser {
       // written, even though their numeric value is an integer. The checker
       // otherwise typed them `int`, so `1.0 * 1e21` emitted `1i64 * 1e+21f64`
       // (a rustc error) and `-0.0` lost its sign on the way to `i64`.
-      return { kind: 'Number', value: Number(t.value), isReal: /[.eE]/.test(t.value) };
+      // A literal may name its own unit: `5 min`, `9800 km`, `0.5 km/s`.
+      // Only a *known* unit name is consumed, so this cannot swallow an
+      // identifier by accident (`x` is not a unit), and the unit is a plain
+      // name with an optional exponent chain that the checker resolves.
+      let unit = null;
+      const sameLine = (tokPos) => this.src.slice(t.pos, tokPos).indexOf(String.fromCharCode(10)) === -1;
+      if (this.at(TT.IDENT) && KNOWN_UNITS.has(this.cur().value) && sameLine(this.cur().pos)) {
+        unit = this.eat().value;
+        // `km^3`, `km^3/s^2`: exponents and further factors are part of the
+        // unit, and they are read the same way a declared `real<km^3/s^2>` is.
+        while (this.at(TT.PUNCT, '^')) {
+          this.eat();
+          const exp = this.expect(TT.NUMBER).value;
+          unit += `^${exp}`;
+        }
+        while (this.at(TT.PUNCT, '/') || this.at(TT.PUNCT, '*')) {
+          const op = this.cur().value;
+          const save = this.pos;
+          this.eat();
+          if (this.at(TT.IDENT) && KNOWN_UNITS.has(this.cur().value) && sameLine(this.cur().pos)) {
+            unit += op + this.eat().value;
+            while (this.at(TT.PUNCT, '^')) { this.eat(); unit += `^${this.expect(TT.NUMBER).value}`; }
+          } else {
+            // Not a unit continuation (`5 km / 2`): rewind so the operator is
+            // parsed as arithmetic. Without the rewind the `/` is swallowed and
+            // the `2` becomes a statement of its own — a silent loss of an
+            // operation, which is worse than any error message.
+            this.pos = save;
+            break;
+          }
+        }
+      }
+      return { kind: 'Number', value: Number(t.value), isReal: /[.eE]/.test(t.value), unit };
     }
     if (t.type === TT.STRING) {
       this.eat();

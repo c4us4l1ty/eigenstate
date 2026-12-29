@@ -19,15 +19,17 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, differential (169 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, differential (189 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
+node bin/eigenstate.mjs check examples/units_mixed_refused.es    # refused: km + m (same dimension)
+node bin/eigenstate.mjs solve examples/units_and_conversion.es   # conversions + a unit-typed space
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
 node bin/eigenstate.mjs compile --support examples/orbital_design.es   # what would be lowered, inert, refused (no Rust needed)
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
-npm run fuzz          # 300 seeded random programs (12 shapes), interpreter vs native
+npm run fuzz          # 200 seeded random programs (13 shapes), interpreter vs native
 ```
 
 A search names its algorithm (`strategy grid`, the default, or `strategy
@@ -47,6 +49,18 @@ cannot be manufactured by a call (`requires []` holds nothing). A gated call fro
 without the capability is refused with the fix in the message, and ESIR records
 the service's `capability_gating` obligation as discharged by the checker — or,
 for an ungated service, says plainly that it is not.
+
+Units are part of the type and are never silently rescaled. `real<km>` and
+`real<m>` are both dimension `L`; where a type declares a unit — `let`, argument,
+return, record field, space bounds, either side of a comparison — the checker
+inserts **one multiplication by a compile-time constant** (an explicit `Convert`
+node), so the interpreter, the compiled binary and the certified search's
+intervals execute the same constant and cannot disagree about the value. Where
+no type declares it, the sum is refused with the fix in the message:
+`cannot combine real<km> and real<m> — same dimension, different units; convert
+one of them first`. A unit with no known factor is refused rather than treated as
+1. See `examples/units_and_conversion.es`, `examples/units_mixed_refused.es`,
+`docs/SYNTAX-v0.2.md` §3 and `docs/ESIR-v0.2.md` §1.14.
 
 Three search strategies exist and none of them lies about what it did: `grid`
 evaluates the enumerated space, `subsample k` evaluates `k` seeded points, and
@@ -93,7 +107,9 @@ What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
 local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,
-`race`, services, stores), which the native backend refuses by name. See
+`race`, services, stores), which the native backend refuses by name. Units have
+no offset form (`degC`) and no conversion function to call explicitly: a
+conversion exists only where a type declares one. See
 `docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
 
 ## Orbit-lab v0.1 (Rust) — the original design-space pilot

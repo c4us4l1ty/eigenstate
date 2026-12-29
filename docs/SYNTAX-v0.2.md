@@ -91,14 +91,17 @@ multi-letter unit names are checker errors.
 
 Rules enforced by `src/check.mjs`:
 
-- `+`, `-`, and comparisons require equal dimensions on both sides;
+- `+` and `-` require equal dimensions **and equal units** on both sides (see
+  *Units and conversion* below; `real<km> + real<m>` is refused, not rescaled);
 - `*` adds dimension vectors, `/` subtracts them, and always yields
   `real`;
 - `%` requires `int` operands of equal dimension;
 - `sqrt` requires every exponent to be even (fractional dimensions are
   refused rather than rounded);
 - argument, assignment, `let`-annotation, record-field, and return
-  positions must match the declared dimension exactly;
+  positions must match the declared dimension exactly, and a differing *unit*
+  in those positions is converted by a checker-inserted constant
+  (the explicit `Convert` node, §3.1 below);
 - a bare numeric literal is dimensionless but *adopts* the dimension (and,
   when integer-valued, the base) of the context expecting it — so
   `return 9800.0` satisfies `-> real<km>`, while a variable of type
@@ -115,6 +118,45 @@ Rules enforced by `src/check.mjs`:
 `Cast` node, visible to both engines); `real` never demotes to `int`
 except for integer-valued literals in an `int` position. Division of two
 ints is real division in both engines (`1/2 = 0.5`), not truncation.
+
+### Units and conversion
+
+A dimension says what a number *is*; a unit says what it is measured in.
+`real<km>` and `real<m>` are both dimension `L`, and the language will not
+quietly pretend they are the same number.
+
+- **Declaring a unit.** `real<km>`, `real<km/s>`, `real<min>`, `real<km^3/s^2>`
+  in types; `10 km`, `2 km/s`, `3 min` as literals. A unit suffix is read only
+  when the token after the number is on the same line and names a known unit, so
+  `let s = 0` followed by `s = s + 1` keeps parsing as two statements; and after
+  a unit-suffixed literal a `/` or `*` followed by a known unit name continues
+  the unit (`5.0 km / s` is `5 km/s`, `5 km / 2` is a division — the reader
+  rewinds when what follows is not a unit). The one ambiguity this leaves is a
+  variable named exactly like a unit (`s`, `m`, `g`, `N`) used immediately after
+  a unit-suffixed literal: it is read as part of the unit. Give such a variable a
+  different name. A literal's unit makes it `real`; `int<km>` is declarable but
+  refuses any scaling conversion, since converting would truncate.
+- **Conversion is explicit in the tree.** Where a value meets a declared unit
+  with the same dimension and a different scale — `let`/assignment annotation,
+  argument, return, record field, space bounds, and both sides of a comparison —
+  the checker inserts one multiplication by a compile-time constant:
+  `let b: real<m> = a` with `a: real<km>` becomes `b = a * 1000`. The interpreter,
+  the compiled binary and the certified search all execute that same constant,
+  so they cannot disagree about the result. `real<J>` and `real<N*m>` share a
+  scale and insert nothing.
+- **`+` and `-` do not convert.** Two values of the same dimension in different
+  units are refused, with the fix in the message:
+  `cannot combine real<km> and real<m> — same dimension, different units;
+  convert one of them first, e.g. 'let b_in_km: real<km> = b'`. Exactly one
+  unit normally survives a sum, so choosing one silently is a guess about what
+  the author meant; write the conversion.
+- **Unknown factors are refused.** A unit with no entry in the scale table
+  (`L`, invented names) cannot be converted, and the message says so rather
+  than assuming a factor of 1.
+- **What is not built.** Offset units (`degC`), a conversion *function* to call
+  explicitly, and any implicit rescaling anywhere. A derived unit whose spelling
+  the flat grammar cannot express (`1/(kg*m/s^2)`) keeps its exact scale and
+  loses only its printed spelling.
 
 ### Which constraint sees which `cfg`
 
@@ -142,6 +184,11 @@ defined to agree exactly:
   `resolution`; otherwise `resolution + 1` evenly spaced integers
   (endpoints included, deduplicated, rounding half up via
   `floor(x + 0.5)`).
+
+A `real`/`int` dimension may carry a unit: `x: real<km> in [0.5, 2.0]` means
+0.5 km to 2.0 km, and both engines sample that interval. The unit is part of the
+declared type, so expressions comparing `cfg.x` with a length in metres convert
+explicitly (§3, *Units and conversion*) instead of being silently rescaled.
 
 Bounds and search limits must be compile-time constants (folded by the
 checker). The default resolution is 16; it is baked into compiled
@@ -527,6 +574,14 @@ otherwise produced a different failure than the checker should have:
   native backend uses for generated helpers (`eig_mod`, `eig_cmp`,
   `eig_sample_*`, `eig_search_*`, `eig_user_main`).
 
+The units gate added three more, each with the fix in the message: adding or
+subtracting two values whose dimensions agree but whose units differ
+(`real<km> + real<m>` — convert one first); converting between a unit with no
+known factor and anything else; and a scaling conversion into an `int` target,
+which would truncate. A unit suffix on a literal is only read when it names a
+known unit on the same line, so an expression that continues on the next line is
+never reinterpreted as a unit.
+
 Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
@@ -552,6 +607,9 @@ Limits, stated plainly:
   `for` ranges in both directions (the bounds are evaluated once);
 - arithmetic with checker-inserted promotions, comparisons, boolean
   logic, `print` statements and the `print` built-in;
+- unit conversion: a checker-inserted `Convert` lowers to one multiplication by
+  a compile-time constant (`((a) * 1000.0f64)`), identical to the interpreter's,
+  so converted values agree bit for bit;
 - records, field access, record parameters (cloned at call sites);
 - `@derive Memo` pure-function memoization (per-function caches, printed
   hit/miss evidence, §4.1);

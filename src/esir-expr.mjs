@@ -84,6 +84,19 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         if (node.name === 'PI') return { k: 'const', name: 'PI', t: typeToEsir(node._type) };
         return { k: 'ident', name: node.name, t: typeToEsir(node._type) };
       }
+      case 'Convert':
+        // Unit conversion (ESIR-v0.2 §1.14). The factor is data, not a
+        // decision: the AST already carries it, so a backend multiplies by the
+        // same constant the interpreter does and the two cannot disagree about
+        // the converted value.
+        return {
+          k: 'convert',
+          e: expr(node.expr),
+          factor: node.factor,
+          from: node.from || null,
+          to: node.to || null,
+          t: typeToEsir(node._type),
+        };
       case 'Cast':
         // The checker inserts casts to insert numeric promotion; a backend must
         // render them, so they are a node rather than an implicit widening.
