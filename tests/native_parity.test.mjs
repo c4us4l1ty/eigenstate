@@ -354,3 +354,38 @@ test('native: printing a record is refused by the checker, not by rustc', () => 
   assert.throws(() => compileRust(parse(src), { source: 'record_print' }),
     /cannot print a value of type R/);
 });
+
+test('native: a space too large to hold is sampled by both engines, identically', async () => {
+  // 8 real dimensions at resolution 16 enumerate to 17^8 = 6,975,757,441
+  // configurations. The native backend used to build `Vec<EigSpace>` of all of
+  // them before evaluating any, so `subsample 3` on this program could not run;
+  // now it decodes the three positions it drew. Both engines must agree on the
+  // count, on which three points were drawn, and on the winner.
+  const dims = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const src = `
+    space big {
+      ${dims.map((d) => `${d}: real in [0, 1]`).join('\n      ')}
+    }
+    eigenstate {
+      space big
+      strategy subsample 3
+      minimize cfg.a * 1.0 as spend
+      mode one
+      limit 1
+      evidence full
+    }
+    fn main { print "big" }
+  `;
+  const interp = (await evaluateProgram(parse(src), { resolution: 16 })).eigenstates[0];
+  assert.equal(interp.total, 17 ** 8);
+  assert.equal(interp.considered, 3);
+
+  const built = compileEs(src, { resolution: 16, name: 'big_sample' });
+  const native = jsonLine(runBinary(built.binary));
+  assert.equal(native.total, interp.total);
+  assert.equal(native.considered, interp.considered);
+  assert.equal(native.admissible, interp.admissible);
+  assert.equal(native.returned, interp.returned);
+  assert.deepEqual(native.eigenstates[0].config, interp.eigenstates[0].config);
+  assert.equal(native.eigenstates[0].objective, interp.eigenstates[0].objective);
+});

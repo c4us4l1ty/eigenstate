@@ -9,19 +9,22 @@ fn eig_user_main() {
     println!("{}", "fixture".to_string());
 }
 
-fn eig_sample_s() -> Vec<EigSpace_s> {
-    let mut configs: Vec<EigSpace_s> = Vec::new();
-    // seed with a placeholder row, overwritten field-by-field below
-    configs.push(EigSpace_s { kind: "", n: 0i64 });
-    { let vals: Vec<&'static str> = vec!["fast", "exact"];
-      let mut next: Vec<EigSpace_s> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.kind = v.clone(); next.push(c); } }
-      configs = next; }
-    { let vals: Vec<i64> = vec![1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 9i64, 10i64, 11i64, 12i64];
-      let mut next: Vec<EigSpace_s> = Vec::new();
-      for base in &configs { for v in &vals { let mut c = base.clone(); c.n = v.clone(); next.push(c); } }
-      configs = next; }
-    configs
+struct EigGrid_s { kind: Vec<&'static str>, n: Vec<i64> }
+fn eig_grid_s() -> EigGrid_s {
+    EigGrid_s { kind: vec!["fast", "exact"], n: vec![1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 9i64, 10i64, 11i64, 12i64] }
+}
+fn eig_grid_len_s(g: &EigGrid_s) -> usize {
+    let mut total: usize = 1;
+    for n in [g.kind.len(), g.n.len()] {
+        total = total.checked_mul(n).expect("eigenstate: enumerated space exceeds usize");
+    }
+    total
+}
+fn eig_grid_at_s(g: &EigGrid_s, mut i: usize) -> EigSpace_s {
+    let i_n = i % g.n.len();
+    i /= g.n.len();
+    let i_kind = i % g.kind.len();
+    EigSpace_s { kind: g.kind[i_kind].clone(), n: g.n[i_n].clone() }
 }
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
@@ -63,13 +66,13 @@ fn eig_constraint_0_sane(cfg: &EigSpace_s) -> bool { eig_check_0_sane_0(cfg) }
 fn eig_objective_0_0(cfg: &EigSpace_s) -> f64 { (((cfg.n as f64) * 1.0f64)) as f64 }
 fn eig_objective_0_1(cfg: &EigSpace_s) -> f64 { (((cfg.n as f64) * 2.0f64)) as f64 }
 fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_s, [f64; 2])>, Option<String>) {
-    let all = eig_sample_s();
-    let total = all.len();
+    let grid = eig_grid_s();
+    let total = eig_grid_len_s(&grid);
     let idx: Vec<usize> = eig_subsample_indices(total, 5);
     let considered = idx.len();
     let mut scored: Vec<(EigSpace_s, [f64; 2])> = Vec::new();
     for &cfgi in idx.iter() {
-        let cfg0 = &all[cfgi];
+        let cfg0 = &eig_grid_at_s(&grid, cfgi);
         if !eig_constraint_0_sane(cfg0) { continue; }
         let values = [eig_objective_0_0(cfg0), eig_objective_0_1(cfg0)];
         for (j, v) in values.iter().enumerate() {

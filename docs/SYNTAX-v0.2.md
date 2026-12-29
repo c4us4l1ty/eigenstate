@@ -368,6 +368,12 @@ engines examine **the same** k configurations. The draw is over the enumerated
 space, so `subsample` changes *which* points are looked at, not how a point is
 sampled: a real dimension still has `resolution + 1` values.
 
+The space is addressed, not built: a point is decoded from its position in the
+enumeration, so a sampled search costs O(k) memory rather than O(total) and a
+space too large to enumerate can still be sampled. (A `grid` search still
+evaluates every position, by definition.) Spaces above 2^53 configurations are
+refused, because positions stop being exactly representable.
+
 The evidence record distinguishes the two counts explicitly:
 
 - `total` — size of the enumerated space;
@@ -381,7 +387,10 @@ sample*, and any comparison with a `grid` run has to account for that.
 
 `strategy` is a checker-validated identifier: an unknown name is refused
 (rather than silently treated as `grid`), `subsample` requires a positive
-integer literal count, and `grid` refuses a count. The sample size is folded at
+integer literal count, and `grid` refuses a count. Running a program without
+first checking it does not change this: the solver reads the strategy the
+program declared and refuses the same cases, so `subsample` can never quietly
+become an exhaustive `grid`. The sample size is folded at
 check time because it determines what the evidence means.
 
 ## 5. Checker guarantees and limits

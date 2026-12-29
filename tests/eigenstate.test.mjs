@@ -5,7 +5,7 @@ import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { tokenize, TT } from '../src/lexer.mjs';
 import { evaluateProgram } from '../src/program.mjs';
-import { solveEigenstate, enumerateSpace } from '../src/solver.mjs';
+import { solveEigenstate, enumerateSpace, indexSpace, strategyOf } from '../src/solver.mjs';
 import { Runtime, evalExpr, truthy } from '../src/runtime.mjs';
 import { parseUnit, sameUnit, addUnit } from '../src/units.mjs';
 import { landauerPerBit, thermoReport, KB } from '../src/thermo.mjs';
@@ -123,6 +123,96 @@ test('solver: enumerateSpace over a bool and int', () => {
   };
   const configs = enumerateSpace(space, 4);
   assert.equal(configs.length, 4); // 2 * 2
+});
+
+test('solver: indexSpace decodes exactly what enumerateSpace materialises', () => {
+  // The whole point of decoding instead of enumerating is that the two agree on
+  // order and content — including the object's key order, because the evidence
+  // record serialises configurations with JSON.stringify and both engines must
+  // produce the same bytes.
+  const space = {
+    dims: [
+      { name: 'b', type: 'bool', bounds: {} },
+      { name: 'kind', type: { enum: ['fast', 'exact', 'auto'] }, bounds: {} },
+      { name: 'i', type: 'int', bounds: { lo: { kind: 'Number', value: 0 }, hi: { kind: 'Number', value: 99 } } },
+      { name: 'x', type: 'real', bounds: { lo: { kind: 'Number', value: 0 }, hi: { kind: 'Number', value: 1 } } },
+    ],
+  };
+  const grid = indexSpace(space, 4);
+  const all = enumerateSpace(space, 4);
+  assert.equal(grid.total, all.length);
+  assert.equal(new Set(all.map((c) => JSON.stringify(c))).size, all.length, 'no duplicate configurations');
+  all.forEach((config, i) => {
+    const decoded = grid.configAt(i);
+    assert.deepEqual(decoded, config);
+    assert.equal(JSON.stringify(decoded), JSON.stringify(config), 'identical serialisation, key order included');
+  });
+  assert.throws(() => grid.configAt(grid.total), /outside \[0, /);
+  assert.throws(() => grid.configAt(-1), /outside \[0, /);
+});
+
+test('solver: an unchecked AST still runs the strategy it declared', async () => {
+  // `checkProgram` annotates `decl.strategy`; without it the solver used to fall
+  // back to `grid`, i.e. silently exhaustive. On this space that is not a slow
+  // path but a several-gigabyte abort, so the fallback was invisible until the
+  // space got big. Found by writing the test above without checking first.
+  const src = `
+    space s {
+      ${['a', 'b', 'c', 'd', 'e', 'f'].map((d) => `${d}: real in [0, 1]`).join('\n      ')}
+    }
+    eigenstate { space s strategy subsample 4 minimize cfg.a as o mode one limit 1 }
+  `;
+  const report = await evaluateProgram(parse(src), { resolution: 16 });
+  assert.deepEqual(report.errors, []);
+  assert.equal(report.eigenstates[0].strategy, 'subsample');
+  assert.equal(report.eigenstates[0].considered, 4);
+  assert.equal(report.eigenstates[0].total, 17 ** 6);
+});
+
+test('solver: an unchecked AST refuses what the checker would refuse', () => {
+  // The same three refusals the checker produces, from the solver's own reading
+  // of the declaration — so a caller that skips `checkProgram` gets an error,
+  // not a different search.
+  const decl = (strategyName, strategyCount = null) => ({ strategyName, strategyCount });
+  assert.throws(() => strategyOf(decl('anneal')), /unknown search strategy 'anneal'/);
+  assert.throws(() => strategyOf(decl('grid', { kind: 'Number', value: 8 })), /takes no sample count/);
+  assert.throws(() => strategyOf(decl('subsample')), /needs a sample count/);
+  assert.throws(() => strategyOf(decl('subsample', { kind: 'Number', value: 1.5 })), /positive integer/);
+  assert.deepEqual(strategyOf(decl('subsample', { kind: 'Number', value: 8 })), { name: 'subsample', k: 8 });
+  assert.deepEqual(strategyOf({}), { name: 'grid', k: null });
+});
+
+test('solver: subsample does not materialise the space (7e9 configurations)', async () => {
+  // 8 real dimensions at resolution 16 enumerate to 17^8 = 6,975,757,441
+  // configurations. No array of that size can exist, so this program can only
+  // pass if the strategy decodes the positions it drew instead of building the
+  // space first — it used to hang here, and it never was O(k).
+  const dims = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const src = `
+    space big {
+      ${dims.map((d) => `${d}: real in [0, 1]`).join('\n      ')}
+    }
+    eigenstate {
+      space big
+      strategy subsample 3
+      minimize cfg.a * 1.0 as spend
+      mode one
+      limit 1
+      evidence full
+    }
+  `;
+  const report = await evaluateProgram(parse(src), { resolution: 16 });
+  assert.deepEqual(report.errors, []);
+  const search = report.eigenstates[0];
+  assert.equal(search.total, 17 ** 8);
+  assert.equal(search.considered, 3);
+  assert.equal(search.admissible, 3);
+  assert.equal(search.returned, 1);
+  assert.equal(search.strategy, 'subsample');
+  assert.deepEqual(search.sample, { k: 3 });
+  assert.equal(search.guarantee, 'best_of_k_sampled_points');
+  // `index` names a position in the enumerated space, not in the draw.
+  assert.ok(search.eigenstates[0].index >= 0 && search.eigenstates[0].index < 17 ** 8);
 });
 
 test('solver: eigenstate search finds admissible configs', async () => {

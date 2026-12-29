@@ -624,6 +624,45 @@ signal the gate asked for.
 Suite: 133/133 (was 131). Fuzz seeds 1-250: 0 divergences. Crucible PASS with
 `RESULT PARITY` and `MEMO PARITY`.
 
+### 2026-12-29 — `subsample` stops materialising the space (and a silent fallback dies with it)
+
+The gate table had been saying two things at once: `subsample k` evaluates k
+points, and it builds the whole space first. Both were true, which meant
+`considered: 3` over `total: 6975757441` was a number the search could report but
+never survive. Fixed in both engines:
+
+- **The space is indexable.** `indexSpace(space, resolution)` computes `total` as
+  the product of per-dimension sample sizes and decodes `configAt(i)` from the
+  position — last dimension fastest, keys in dimension order, so order and
+  serialisation are unchanged and the evidence bytes do not move.
+  `enumerateSpace` is now a wrapper over it, which is why the two cannot drift.
+- **Rust decodes instead of building.** `fn eig_sample_<space>() -> Vec<EigSpace>`
+  is gone; each space emits its per-dimension value lists plus
+  `eig_grid_len`/`eig_grid_at`. `total` uses `checked_mul`, and the interpreter
+  refuses a space above 2^53 rather than pretend a position is exact.
+- **Measured:** 8 real dimensions at resolution 16 (17^8 = 6,975,757,441
+  configurations), `strategy subsample 3` — 56 ms interpreted, 3 ms compiled,
+  identical `total`/`considered` and identical winner. Pinned by a parity test
+  that compiles the binary and one that does not.
+
+**Two bugs the work exposed.** The first was in the new Rust decoder: it divided
+the index before the struct expression read it, so every field of every
+configuration got the same (already-divided) position. `design_space` went from
+705 admissible configurations to 729 — every one admissible — and the parity
+suite caught it within a minute of the emission compiling. Each dimension's
+position is now captured before its division.
+
+The second is older and more serious. The first version of the 17^8 test ran the
+interpreter *without* `checkProgram` and ran out of memory: the solver read
+`decl.strategy`, which only the checker creates, and silently fell back to
+`grid`. Any caller that skipped the checker got an exhaustive search while the
+program said `subsample` — harmless while spaces were small, unbounded here.
+`strategyOf(decl)` now reads the declared strategy, refuses an unknown name or a
+non-integer count, and keeps the checker's job as validation rather than as the
+only route to the right semantics.
+
+Suite: 138/138 (was 133). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -634,8 +673,9 @@ evidence consolidation, and ESIR v0.2 construction all landed the same day.
 Next, in dependency order: (a) an expression tree in ESIR, so the backend stops
 reading AST nodes at all — the remaining half of gate 1, now scoped precisely:
 the IR already carries structure, metadata and the support contract, and only
-expression bodies are missing; (b) a strategy that does not materialise the
-enumerated space, so `subsample` stops being O(total) in memory; (c) capability
-enforcement for service calls, which is currently recorded as an undischarged
-`capability_gating` obligation. MLIR/LLVM investigation comes after that, not
+expression bodies are missing; (b) capability enforcement for service calls,
+which is currently recorded as an undischarged `capability_gating` obligation;
+(c) a strategy whose guarantee does not come from sampling grid positions at
+all (interval arithmetic or branch-and-bound), which is the only way a search
+can claim more than "best of the points I looked at". MLIR/LLVM investigation comes after that, not
 before — a downstream backend cannot compensate for a missing semantic layer.

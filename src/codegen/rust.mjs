@@ -331,21 +331,46 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
-  // ---- space samplers (mirror solver.mjs enumerateSpace/sampleDim) ----
+  // ---- space grids: indexable, not materialised (mirror solver.mjs indexSpace) ----
+  //
+  // The previous emission built `Vec<EigSpace_X>` of every configuration before
+  // the search looked at any of them, so `subsample k` allocated O(total) even
+  // though it evaluates k points — the same defect the interpreter had, and the
+  // reason a 17^8 space could not be sampled by either engine. Now each space
+  // emits its per-dimension sample lists (small: at most `resolution + 1`
+  // values) plus a decoder from position to configuration, last dimension
+  // varying fastest, exactly as the interpreter decodes.
   for (const space of spaces.values()) {
     const sname = escIdent(space.name);
-    lines.push(`fn eig_sample_${sname}() -> Vec<EigSpace_${sname}> {`);
-    lines.push(`    let mut configs: Vec<EigSpace_${sname}> = Vec::new();`);
-    lines.push(`    // seed with a placeholder row, overwritten field-by-field below`);
-    lines.push(`    configs.push(EigSpace_${sname} { ${space.dims.map((d) => `${escIdent(d.name)}: ${defaultLiteral(d._type)}`).join(', ')} });`);
-    for (const dim of space.dims) {
-      const values = dimValues(dim, resolution);
-      lines.push(`    { let vals: Vec<${rustTypeOf(dim._type, `dimension '${dim.name}'`)}> = ${values};`);
-      lines.push(`      let mut next: Vec<EigSpace_${sname}> = Vec::new();`);
-      lines.push(`      for base in &configs { for v in &vals { let mut c = base.clone(); c.${escIdent(dim.name)} = v.clone(); next.push(c); } }`);
-      lines.push(`      configs = next; }`);
+    const dims = space.dims;
+    lines.push(`struct EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: Vec<${rustTypeOf(d._type, `dimension '${d.name}'`)}>`).join(', ')} }`);
+    lines.push(`fn eig_grid_${sname}() -> EigGrid_${sname} {`);
+    lines.push(`    EigGrid_${sname} { ${dims.map((d) => `${escIdent(d.name)}: ${dimValues(d, resolution)}`).join(', ')} }`);
+    lines.push('}');
+    lines.push(`fn eig_grid_len_${sname}(g: &EigGrid_${sname}) -> usize {`);
+    // Checked multiplication: the interpreter refuses a space larger than 2^53
+    // because positions stop being exactly representable, and a release build
+    // would wrap silently here instead. Both engines refuse; neither guesses.
+    lines.push(`    let mut total: usize = 1;`);
+    lines.push(`    for n in [${dims.map((d) => `g.${escIdent(d.name)}.len()`).join(', ')}] {`);
+    lines.push(`        total = total.checked_mul(n).expect("eigenstate: enumerated space exceeds usize");`);
+    lines.push(`    }`);
+    lines.push(`    total`);
+    lines.push('}');
+    lines.push(`fn eig_grid_at_${sname}(g: &EigGrid_${sname}, mut i: usize) -> EigSpace_${sname} {`);
+    // Decode from the last dimension backwards (it varies fastest). Each
+    // dimension's position is captured immediately: dividing first and reading
+    // `i` in the struct expression afterwards would give every field the same
+    // (already-divided) index — which is exactly the bug the parity suite
+    // caught the first time this was written.
+    const fields = new Array(dims.length);
+    for (let d = dims.length - 1; d >= 0; d--) {
+      const name = escIdent(dims[d].name);
+      lines.push(`    let i_${name} = i % g.${name}.len();`);
+      if (d > 0) lines.push(`    i /= g.${name}.len();`);
+      fields[d] = `${name}: g.${name}[i_${name}].clone()`;
     }
-    lines.push('    configs');
+    lines.push(`    EigSpace_${sname} { ${fields.join(', ')} }`);
     lines.push('}');
     lines.push('');
   }
@@ -429,8 +454,8 @@ export function compileRust(ast, options = {}) {
       lines.push(`fn eig_objective_${idx}_${j}(cfg: &${structName}${profParam}) -> f64 { (${expr(o.expr)}) as f64 }`);
     });
     lines.push(`fn eig_search_${idx}() -> (usize, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
-    lines.push(`    let all = eig_sample_${escIdent(space.name)}();`);
-    lines.push(`    let total = all.len();`);
+    lines.push(`    let grid = eig_grid_${escIdent(space.name)}();`);
+    lines.push(`    let total = eig_grid_len_${escIdent(space.name)}(&grid);`);
     const strat = { name: irSearch.strategy, k: irSearch.sampleBudget };
     if (strat.name === 'subsample') {
       lines.push(`    let idx: Vec<usize> = eig_subsample_indices(total, ${strat.k});`);
@@ -441,7 +466,7 @@ export function compileRust(ast, options = {}) {
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
     lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
     lines.push(`    for &cfgi in idx.iter() {`);
-    lines.push(`        let cfg0 = &all[cfgi];`);
+    lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(&grid, cfgi);`);
     for (const cname of decl.subjectTo) {
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
     }
@@ -637,16 +662,6 @@ function subsampleHelpers() {
     '}',
     '',
   ];
-}
-
-function defaultLiteral(t) {
-  switch (t.base) {
-    case 'real': return '0.0f64';
-    case 'int': return '0i64';
-    case 'bool': return 'false';
-    case 'enum': return '""';
-    default: return '0.0f64';
-  }
 }
 
 // Rust expression for one dimension's sample values, mirroring
