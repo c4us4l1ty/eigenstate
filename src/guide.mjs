@@ -78,12 +78,16 @@ Rules that save you a wasted turn:
     body: `# Surface syntax (v0.2 summary)
 
 Declarations: space · constraint · eigenstate · record · profile · cost ·
-fn / task · service · capability · quantity (a checked dimension alias) · and
-the registered-but-unenforced store · scope · budget (a program-wide bound on
+fn / task · service · capability · quantity (a checked dimension alias) ·
+store (registered, not enforced) · budget (a program-wide bound on
 configurations both engines count) · law (a named predicate both engines
 evaluate for every configuration a search visits) · and contract (requires/
 ensures on one named function, checked at every call and return).
 \`@derive Memo\` prefixes a function.
+
+A search is a declaration, not a statement: \`fn go() { eigenstate { ... } }\` is
+refused (no engine runs a search statement, and it has no value an expression
+could read), so the search goes at top level.
 
 Statements: let (optionally annotated) · assignment · element assignment
 (\`a[i] = e\`) · if/else · while · for x in lo..hi (inclusive) · return ·
@@ -247,9 +251,11 @@ by a call.
 
 A gated call from a body that does not hold the capability is refused, with
 the fix in the message. Declared grants inside a \`capability\` block are
-recorded, never enforced. A \`scope\` block is refused at check time: no engine
-executes one, and running a body while ignoring its capabilities would imply
-enforcement that does not exist.`,
+recorded, never enforced. A \`store\` is a declaration no engine enforces yet,
+and the status table says \`registered\` rather than implying otherwise. A
+\`scope\` block is refused at check time: no engine executes one, and running a
+body while ignoring its capabilities would imply enforcement that does not
+exist.`,
   },
 
   memo: {

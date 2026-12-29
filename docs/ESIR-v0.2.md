@@ -453,6 +453,37 @@ the prover that `docs/ARCHITECTURE-v1.md` §8 I3 describes, and the IR says so b
 keeping `proof` undischarged rather than by claiming a discharge it does not
 have.
 
+Hunting for a divergence here found one, and it was in the interpreter. A body
+that reassigns a parameter (`x = x + 10.0`) changes the bindings the body sees;
+the interpreter evaluated `ensures` in that mutated environment, so
+`ensures result <= x` compared the result against the *new* `x` and passed,
+while the binary — which keeps its own copy of the argument in the wrapper —
+failed on the same program. A postcondition is a statement about the arguments
+as passed and the value returned, so the interpreter now snapshots the arguments
+(`copyValue`, which is a copy for arrays too) before running the body and
+evaluates `ensures` against `{...args, result}`. Both engines give the same
+answer, and `tests/hunt.test.mjs` pins it.
+
+### 1.21 A search inside a function body: refused, not skipped
+
+`fn go() { eigenstate { ... } }` parsed, checked — and then did nothing. The
+interpreter's `evalStmt` had `case 'Eigenstate': return null` with the comment
+"handled by the solver at program level"; it was not, and `run` exited 0 having
+searched nothing and spent no budget. The ESIR builder had the matching hole
+(`case 'EigenstateStmt'`, a kind the parser never produces), so `check` died on
+`TypeError: Cannot read properties of null (reading 'obligations')` after
+printing `OK`.
+
+The construct is now **refused** (`ES0601`), for the reason it cannot be
+supported: a search statement returns no value any expression can read, so a
+nested search can only print a report entry — and no engine runs one. The
+refusal names the function and the fix (`declare the search at top level`). If
+an unchecked run reaches the statement anyway, the runtime throws instead of
+returning `null`. The IR still describes it (`module.searches[].in` names the
+enclosing function, and the status key is `search:<space>:<mode>@<fn>`), because
+`check --json` has to be useful *while* reporting the refusal, and
+`support.native.refused` lists it by name.
+
 ### 1.19 Laws: a named predicate, and the obligation nobody discharges
 
 `law` was the third register-only declaration in I1. Its enforceable form is one
@@ -515,6 +546,15 @@ Two refinements fell out of writing it down. An exhausted budget ends the run
 in both engines (the interpreter reports the crossing once and stops, matching
 the binary's exit), and `run --quiet` now prints the run's errors to stderr
 instead of exiting 1 silently.
+
+A later hunt found the same silence in a second place: `solve` printed the
+searches and then exited 1 on `report.errors` without ever printing them, so a
+crossed budget arrived as a bare exit code — and `solve` ignored `--quiet`
+altogether. Both are fixed: `--quiet` prints only what the program prints, and
+the errors go to stderr in every mode, including `--json`. The same hunt
+verified the sentence above about reuse: two identical searches over 17
+configurations cross a bound of 17 without `--cache` and fit inside it with the
+cache, because a reused result evaluates nothing (`tests/budgets.test.mjs`).
 
 ### 1.17 Quantities: a type alias the IR can certify
 

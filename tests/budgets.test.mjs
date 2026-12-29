@@ -98,6 +98,26 @@ test('budget: the binding declaration is the smallest limit, ties by name', () =
   assert.equal(effectiveBudget(new Map([['b', 7]])).limit, 7);
 });
 
+test('budget: a reused search spends nothing, so --cache can fit two searches in one bound', () => {
+  // docs/SYNTAX-v0.2.md §4.7 states this: a search whose result is reused from
+  // the result cache evaluates no configurations, so it spends no budget. Two
+  // identical searches over 17 configurations exceed a bound of 17 without the
+  // cache and fit inside it with it — which is only true if reuse is free.
+  const src = `budget b = 17\n${SPACE}${SEARCH}eigenstate { space s minimize cfg.x mode one }\n`;
+  const file = write('cache', src);
+  const plain = spawnSync(process.execPath, [CLI, 'solve', file, '--quiet'], { encoding: 'utf8' });
+  assert.equal(plain.status, 1, '34 configurations against a bound of 17 must cross');
+  assert.match(plain.stderr, /budget 'b': configuration limit 17 reached/);
+
+  const dir = join(work, 'cdir');
+  const first = spawnSync(process.execPath, [CLI, 'solve', file, '--cache', dir], { encoding: 'utf8' });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /cache: 1 reused, 1 computed/);
+  const second = spawnSync(process.execPath, [CLI, 'solve', file, '--cache', dir], { encoding: 'utf8' });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /cache: 2 reused, 0 computed/);
+});
+
 // ---------------------------------------------------------------------------
 // Enforcement: the boundary and the crossing
 // ---------------------------------------------------------------------------

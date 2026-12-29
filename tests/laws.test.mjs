@@ -122,7 +122,7 @@ test('law: the invariant must be a boolean predicate over cfg', () => {
   refused('law half { invariant { cfg.x } }\n' + SPACE + SEARCH + 'fn main { print "m" }',
     'ES0301', /expected bool/);
   refused('law half { invariant { cfg.nope <= 0.5 } }\n' + SPACE + SEARCH + 'fn main { print "m" }',
-    'ES0900', /cfg has no dimension 'nope'/);
+    'ES0205', /cfg has no dimension 'nope'/);
 });
 
 test('law: names are one namespace with constraints, and duplicates are refused', () => {

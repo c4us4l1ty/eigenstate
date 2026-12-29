@@ -201,6 +201,23 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         return { k: 'while', test: expr(node.test), body: block(node.body) };
       case 'For':
         return { k: 'for', name: node.name, iter: expr(node.iter), body: block(node.body) };
+      // A search written inside a function body: a statement that runs a
+      // solver when the function runs. It lowers so the IR describes it (and so
+      // `check` does not crash on a documented construct); the native backend
+      // refuses it by name, because the generated program has no solver.
+      case 'Eigenstate':
+        return {
+          k: 'eigenstate',
+          space: node.space,
+          mode: node.mode,
+          constraints: [...(node.subjectTo || [])],
+          strategy: node.strategy ? node.strategy.name : (node.strategyName || 'grid'),
+          objectives: ((node.objectives || (node.objective ? [node.objective] : []))).map((o, i) => ({
+            dir: o.dir,
+            name: o.name || (i === 0 ? 'objective' : `objective_${i + 1}`),
+            e: expr(o.expr),
+          })),
+        };
       // Constructs the native backend refuses by name still have to *lower*, so
       // that ESIR describes the whole language rather than one backend's subset.
       case 'Admit': case 'Refuse': case 'Observe': case 'Fit': case 'Replay': case 'Provide':

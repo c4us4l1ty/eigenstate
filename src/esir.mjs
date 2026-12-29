@@ -25,6 +25,7 @@
 import { unitToString } from './units.mjs';
 import { typeToEsir, makeLowering } from './esir-expr.mjs';
 import { describeExpr } from './exprtext.mjs';
+import { allSearches } from './search-index.mjs';
 import { foldConstant } from './fold.mjs';
 
 export const ESIR_VERSION = '0.2.0';
@@ -105,8 +106,14 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'Space': case 'Constraint': case 'Contract': case 'Service':
         // declarations may appear inside a scope; their bodies are summarised
         break;
-      case 'EigenstateStmt':
-        // a search declared inside a function body: summarised at module level
+      case 'Eigenstate':
+        // A search written inside a function body. Its objectives and
+        // constraints can call user functions, so their expressions are
+        // visited (the search itself is recorded at module level). The old case
+        // here was spelled 'EigenstateStmt', a kind the parser never produces:
+        // dead code, which is why `check` crashed on this construct instead of
+        // reporting it.
+        ((s.objectives || (s.objective ? [s.objective] : [])) || []).forEach((o) => visitExpr(o.expr));
         break;
       case 'Dim': break;
       default:
@@ -191,6 +198,12 @@ export const BACKEND_SUPPORT = Object.freeze({
     // sampler, and pretending otherwise would emit a program that ranks a grid
     // while the source asked for a proof.
     refusedStrategies: Object.freeze({ certify: "search strategy 'certify' (branch and bound)" }),
+    // A search written inside a function body runs a solver when that function
+    // runs; the generated program has no solver, and emitting a program that
+    // quietly skipped it would be the failure this table exists to prevent.
+    refusedStatements: Object.freeze({
+      Eigenstate: "'eigenstate' inside a function body (no engine runs a search statement; declare it at top level)",
+    }),
   }),
 });
 
@@ -238,6 +251,21 @@ export function backendRefusals(ast, backend = 'native') {
       else if (v && typeof v === 'object') walkSearches(v);
     }
   })(ast);
+  // A statement search has the same node kind as a declaration, so it is found
+  // by walking function bodies rather than by a `kind` test on the whole AST.
+  (function walkBodies(stmts) {
+    for (const s of stmts || []) {
+      if (!s || typeof s !== 'object' || !s.kind) continue;
+      if (Object.hasOwn(spec.refusedStatements || {}, s.kind)) {
+        found.push(spec.refusedStatements[s.kind]);
+      }
+      for (const key of ['body', 'then', 'else', 'branches']) {
+        const v = s[key];
+        if (Array.isArray(v)) walkBodies(v);
+        else if (v && typeof v === 'object' && v.kind) walkBodies([v]);
+      }
+    }
+  })(ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task').flatMap((d) => d.body || []));
   // First use order, deduplicated: the message reads like the program does.
   return [...new Set(found)];
 }
@@ -265,7 +293,11 @@ export function buildEsir(ast, options = {}) {
     ...constraintDecls.map((d) => [d.name, 'constraint']),
     ...laws.map((d) => [d.name, 'law']),
   ]);
-  const searches = ast.decls.filter((d) => d.kind === 'Eigenstate');
+  // Declarations *and* statements (src/search-index.mjs): a search inside a
+  // function body is still a search, and the IR records it as one, tagged with
+  // the function that runs it.
+  const searchEntries = allSearches(ast);
+  const searches = searchEntries.map((e) => e.node);
   const services = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
   const userFns = new Set(fns.map((d) => d.name));
 
@@ -364,7 +396,7 @@ export function buildEsir(ast, options = {}) {
     status: STATUS.RUNTIME_CHECKED,
   }));
 
-  const searchNodes = searches.map((d) => {
+  const searchNodes = searches.map((d, si) => {
     const objectives = (d.objectives || (d.objective ? [d.objective] : [])).map((o, i) => ({
       name: o.name || (i === 0 ? 'objective' : `objective_${i + 1}`),
       direction: o.dir,
@@ -408,6 +440,9 @@ export function buildEsir(ast, options = {}) {
         ? (d.strategy ? d.strategy.budget : (d.strategyBudget ? foldLimit(d.strategyBudget) : null))
         : null,
       status: STATUS.RUNTIME_CHECKED,
+      // Null for a declaration; the enclosing function for a statement search,
+      // which is where it runs and why its status key is namespaced below.
+      in: searchEntries[si].in,
     };
   });
 
@@ -526,7 +561,9 @@ export function buildEsir(ast, options = {}) {
   for (const p of profileNodes) status[`profile:${p.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   for (const t of transforms) status[`transform:${t.name}`] = t.status;
   for (const c of constraintNodes) status[`${c.origin === 'law' ? 'law' : 'constraint'}:${c.name}`] = c.status;
-  for (const s of searchNodes) status[`search:${s.space}:${s.mode}`] = s.status;
+  for (const s of searchNodes) {
+    status[`search:${s.space}:${s.mode}${s.in ? `@${s.in}` : ''}`] = s.status;
+  }
   for (const s of serviceNodes) status[`service:${s.name}`] = s.status;
   for (const i of inert) status[`${i.kind}:${i.name ?? '?'}`] = i.status;
   for (const c of costModels) status[`cost:${c.name}`] = STATUS.REGISTERED;

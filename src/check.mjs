@@ -25,6 +25,7 @@ import {
 import { foldConstant } from './solver.mjs';
 import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './certify.mjs';
 import { describeExpr } from './exprtext.mjs';
+import { allSearches } from './search-index.mjs';
 import { diagnosticFrom } from './diagnostics.mjs';
 
 const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
@@ -1619,7 +1620,16 @@ export function checkProgram(ast) {
         return node;
       }
       case 'Eigenstate': {
+        // A search written inside a function body. It is checked (so the
+        // report points at the real mistakes in it), then refused: a search
+        // statement produces no value an expression can read, and neither
+        // engine runs one — the interpreter used to return `null` here and
+        // silently skip the search, which is the failure mode this project
+        // refuses (docs/ESIR-v0.1.md §2 S2). Declaring it at top level is the
+        // form both engines execute.
         checkEigenstateDecl(node, env, opaque);
+        const where = fnCtx && fnCtx.name ? `function '${fnCtx.name}'` : 'a body';
+        err(`eigenstate search inside ${where}: no engine runs a search statement, and it has no result an expression can read — declare the search at top level`);
         return node;
       }
       case 'Space': case 'Constraint': case 'Contract': case 'Service':
@@ -2102,7 +2112,11 @@ export function checkProgram(ast) {
   // A declaration with nothing to bound is refused rather than accepted and
   // forgotten — that is exactly the "registered, never enforced" shape this
   // slice removes.
-  if (ctx.budgets.size > 0 && !ast.decls.some((d) => d.kind === 'Eigenstate')) {
+  // A search can be a declaration *or* a statement inside a function body, so
+  // both rules below ask the shared index rather than the decl list
+  // (src/search-index.mjs).
+  const searches = allSearches(ast).map((e) => e.node);
+  if (ctx.budgets.size > 0 && searches.length === 0) {
     for (const name of [...ctx.budgets.keys()].sort()) {
       err(`budget '${name}': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search`);
     }
@@ -2114,9 +2128,7 @@ export function checkProgram(ast) {
   // search names would therefore be enforced nowhere, which is the state this
   // slice exists to end — so it is refused rather than accepted and ignored.
   const namedBySearch = new Set();
-  for (const d of ast.decls) {
-    if (d.kind === 'Eigenstate') for (const n of d.subjectTo || []) namedBySearch.add(n);
-  }
+  for (const d of searches) for (const n of d.subjectTo || []) namedBySearch.add(n);
   for (const name of [...ctx.laws.keys()].sort()) {
     if (!namedBySearch.has(name)) {
       err(`law '${name}': no search names it, so both engines would check nothing — add it to a search's 'subject to [...]', or delete it`);

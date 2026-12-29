@@ -384,7 +384,11 @@ export async function evalStmt(node, env, services, rt) {
       return await rt.runScope(node, env, services);
 
     case 'Eigenstate':
-      return null; // handled by the solver at program level
+      // A search statement is refused by the checker (no engine runs one, and
+      // it has no value). Returning `null` here — which this did — silently
+      // skipped a search the author wrote. The throw is what an unchecked run
+      // gets instead of silence.
+      throw new RuntimeError('a search statement is not executed by any engine; declare the eigenstate search at top level');
 
     default:
       throw new RuntimeError(`Cannot execute statement kind '${node.kind}'`);
@@ -460,6 +464,16 @@ export async function callFn(fn, args, callerEnv, services, rt) {
 async function executeEigenstateFn(fn, args, services, rt) {
   const env = {};
   fn.params.forEach((p, i) => { env[p.name] = args[i]; });
+  // The postcondition describes the *call*, so it reads the arguments as they
+  // were passed — not the body's leftover bindings. A body may reassign a
+  // parameter (`x = x + 1.0`), and the emitted binary necessarily keeps its own
+  // copy of the argument in the wrapper; before this snapshot, `ensures result
+  // <= x` passed in the interpreter (x had been reassigned) and failed in the
+  // binary (x was still the argument) — a divergence found by probing a body
+  // that mutates its parameter. `copyValue` keeps an array argument from being
+  // mutated under the snapshot by `a[i] = e` in the body.
+  const postEnv = {};
+  fn.params.forEach((p, i) => { postEnv[p.name] = copyValue(args[i]); });
   // `contract C for f { requires .., ensures .. }`: checked here because this is
   // the one place an Eigenstate function body runs, including the memo path, so
   // a clause cannot be bypassed by calling `f` from somewhere new. A memoized
@@ -492,7 +506,7 @@ async function executeEigenstateFn(fn, args, services, rt) {
     // `result` is bound to the value the body produced, exactly as the checker
     // typed it. The postcondition is evaluated *after* the capability frame
     // has been popped, so a clause cannot read capabilities the body held.
-    const renv = { ...env, result: value };
+    const renv = { ...postEnv, result: value };
     const ok = await evalExpr(contract.decl.ensures, renv, services, rt);
     if (!truthy(ok)) {
       throw new RuntimeError(contractMessage('ensures', contract.name, fn.__esName, contract.ensures));

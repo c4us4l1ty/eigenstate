@@ -278,9 +278,17 @@ async function checkCmd(args) {
   // Declaration status comes from ESIR (docs/ESIR-v0.2.md): a reader can see
   // which declarations are checked and which are merely registered
   // (`contract`, `store`, `capability`).
-  for (const d of statusRows(ir, ast)) {
+  if (!ir) {
+    // IR construction is supposed to be total for a parsed program; if it is
+    // not, saying so is better than the TypeError this used to throw (which
+    // buried the real construct). The program is still checked: the errors
+    // above are the answer, and this is a note about the report.
+    console.error('  ESIR: construction failed for this program — declaration status is unavailable (this is a bug; rerun with --json for details)');
+  }
+  for (const d of ir ? statusRows(ir, ast) : []) {
     console.log(`  ${d.kind.padEnd(14)} ${(d.name || '').padEnd(28)} ${d.status}`);
   }
+  if (!ir) return;
   const byStatus = countBy(ir.obligations.map((o) => o.status));
   console.log(`  ESIR v${ir.esir}: ${ir.summary.transforms} transform(s), ` +
     `${ir.dependencies.length} dependency edge(s), obligations: ` +
@@ -351,7 +359,11 @@ function statusForDecl(ir, d) {
     Fn: `transform:${d.name}`, Task: `transform:${d.name}`,
     Constraint: `constraint:${d.name}`, Cost: `cost:${d.name}`,
   }[d.kind] || (d.kind === 'Eigenstate' ? `search:${d.space}:${d.mode}` : `${d.kind.toLowerCase()}:${d.name}`);
-  return ir.status[key] || 'registered';
+  // No silent default. `|| 'registered'` was here, which meant a declaration
+  // whose status the IR did not carry was printed as *registered* — the one
+  // status that reads as "parsed and ignored". A missing record is reported as
+  // missing; 'unknown' is not a status the lattice has, which is the point.
+  return ir.status[key] || 'unknown';
 }
 
 async function esirCmd(args) {
@@ -408,7 +420,9 @@ async function solveCmd(args) {
   }
   if (flags.json) {
     console.log(JSON.stringify(report.eigenstates, null, 2));
-  } else {
+  } else if (!flags.quiet) {
+    // `--quiet` prints only what the program itself printed. It used to be
+    // ignored entirely here, so `solve --quiet` printed the whole report.
     for (const es of report.eigenstates) {
       console.log(`\neigenstate search: ${es.space} (${es.mode})`);
       console.log(es.total === null
@@ -440,7 +454,15 @@ async function solveCmd(args) {
     }
     if (report.eigenstates.length === 0) console.log('(no eigenstate directives found)');
   }
-  if (report.errors.length > 0) process.exit(1);
+  if (report.errors.length > 0) {
+    // A runtime error under `solve` was invisible: the loop above prints
+    // searches, not errors, and this then exited 1 with nothing on stderr. A
+    // crossed budget, a false contract clause and an infeasible search all
+    // arrived as a bare exit code. The reason goes to stderr in every mode,
+    // including --quiet and --json.
+    for (const e of report.errors) console.error(e);
+    process.exit(1);
+  }
 }
 
 async function compileCmd(args) {

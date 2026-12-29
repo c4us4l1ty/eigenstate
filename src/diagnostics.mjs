@@ -91,6 +91,12 @@ const RULES = [
   [/search strategy/, 'ES0402'],
   [/objective .* must be numeric|bounds of dimension|empty range|must be finite|must be compile-time constant|must be a compile-time/, 'ES0401'],
   [/space '|profile '/, 'ES0401'],
+  // A search that reads a profile field it never declared, and a cfg field no
+  // space has: both used to fall through to ES0900, which tells an agent
+  // nothing it can act on.
+  [/^eigenstate search reads profile\./, 'ES0401'],
+  [/^cfg has no dimension/, 'ES0205'],
+  [/^eigenstate search inside /, 'ES0601'],
   [/reserved 'eig_'|reserved for the native backend/, 'ES0701'],
   [/no engine executes|no execution mode/, 'ES0601'],
   [/^operator |^unary |requires numbers|may complete without returning|non-boolean|cannot compare|used where|void/, 'ES0301'],
