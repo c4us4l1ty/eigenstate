@@ -4,6 +4,7 @@
 
 /eigenstate-report.json
 /rust-only-baseline-report.json
+/bench/orbital-calibration.json
 /node_modules/
 /.build/
 /eigenstate-bin

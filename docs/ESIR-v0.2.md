@@ -19,7 +19,7 @@ deterministic IR:
 | Field | Contents |
 |---|---|
 | `module.records` | name + fields with resolved types |
-| `module.spaces` | dimensions with kind (`int`/`real`/`bool`/`enum`), bounds or enumerated values, dimension vector |
+| `module.spaces` | dimensions with kind (`int`/`real`/`bool`/`enum`/`layout`), bounds or enumerated values, dimension vector; layout carries the closed `aos`/`soa` variants and representation marker |
 | `module.profiles` | fields with type and value |
 | `module.transforms` | parameters, return type, `memoized`, `calls`, `effects`, `serviceCalls`, `status` |
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
@@ -123,6 +123,13 @@ eigenstate {
 `calibration: "none"`, so every report of the flagship search states that its
 objective counts Newton-iteration equivalents and has **not** been calibrated
 against measured time or energy.
+
+Layout dimensions use the same checked enum value representation at the
+language boundary, but ESIR retains `kind: "layout"`, `layout: true`, and the
+closed variants. The native backend consumes that marker to emit independent
+AoS/SoA paths and a runtime differential witness. The C backend records a
+layout refusal; a certified search refuses layout as a representation-only
+coordinate. `examples/layout_grid.es` pins the IR and both execution paths.
 
 ### 1.6 Differential testing in the repository
 
@@ -1121,7 +1128,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c`. It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding a line to that table rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
 | 2. Status lattice | **Done** for printing, and done twice over for refusal-by-name. The refusals are derived from positive capability records (`BACKEND_SUPPORT.lowersKinds`/`inertKinds`/`unreachedKinds`/`expressionKinds`/`structuralKinds`/`refusedKinds`), not a private negative list: a kind with no recorded disposition is **fail-closed-refused** with a default sentence and fails `tests/support_matrix.test.mjs` until classified. Membership in `GRAMMAR_KINDS.expressions` or `.structural` is not itself a pass; synthetic future expression and structural kinds prove that both the walk and matrix stay unclassified until each backend records a decision. The probation rule reads the S1 status lattice entry: a backend does not emit a declaration whose status is `registered` (inert kinds exempt — registering intent is their declared role). `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, and CI asserts the committed file equals the regeneration (M0 slice c). The dead-key test found two rows that had never fired: `Derive` (a `@derive` is a declaration property, never a node kind) and the capitalized `Race`/`Par` keys — the parser produces lowercase kinds, so a checker-admitted race/par statement crashed IR construction ("no mapping for statement kind 'race'") instead of being refused by name. Both fixed: the IR maps race/par (`src/esir-expr.mjs` — the IR describes the whole language), both backends refuse them by name, and the reference interpreter now executes what it admits (`evalStmt` gained the lowercase cases; `runRace`/`runPar` existed all along). |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
-| 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
+| 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No canonical objective is calibrated against measurement or labelled as if it were. `bench/orbital_calibration.mjs` is a separate benchmark-local affine timing calibration with held-out evidence; it does not change the orbital `calibration: "none"` declaration. |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. The interpreter encloses `exp`/`log`/`sin`/`cos` as well; the backend refuses those by name until one enclosure implementation is shared by both (§1.13). Constraints now *narrow* boxes as well as prune them (box consistency, both engines, reported as `narrowed`); HC4 inverse propagation is still missing, as are `floor`/`ceil` enclosures and any gradient-based strategy. |
 | 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
@@ -1150,9 +1157,10 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 417 tests, native parity included
+npm test                                  # 452 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
+npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 14 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md   # regenerate; CI asserts equality
@@ -1165,7 +1173,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **420/420 tests**, 200 fuzz
+Measured on this machine at the time of writing: **452/452 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

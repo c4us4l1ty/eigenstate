@@ -49,7 +49,9 @@ export function typeToEsir(t) {
   if (!t) return { base: 'void', dimension: '1' };
   if (t.base === 'any') return { base: 'unknown', dimension: 'unknown' };
   if (t.base === 'record') return { base: 'record', name: t.record || t.name };
-  if (t.base === 'enum' || t.base === 'enumlit') return { base: 'enum', name: t.enumType };
+  if (t.base === 'enum' || t.base === 'enumlit') {
+    return { base: 'enum', name: t.enumType, ...(t.layout ? { layout: true } : {}) };
+  }
   if (t.base === 'int' || t.base === 'real') {
     return { base: t.base, dimension: t.dim ? renderDim(t.dim) : '1' };
   }

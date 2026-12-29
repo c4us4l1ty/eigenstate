@@ -78,8 +78,9 @@ export function enumerateSpace(space, resolution = 16) {
 }
 
 function sampleDim(dim, resolution) {
-  // enum dims store their variants as { enum: [...] } rather than a string type
-  if (dim.type && dim.type.enum) return dim.type.enum;
+  // Enum and realization-layout dims store their variants explicitly. The
+  // layout marker is semantic metadata for backends, not a different value type.
+  if (dim.type && (dim.type.enum || dim.type.layout)) return dim.type.enum || dim.type.layout;
   // A dimension may carry a unit (`real<km>`), in which case its type is
   // `{ base, unit }`; the sampling itself is unchanged — bounds and step are in
   // that unit, which is why no factor appears here.
@@ -368,6 +369,16 @@ const NARROW_ROUNDS = 6;
  */
 async function runCertified(space, decl, objectives, env, rt, strategy) {
   const dims = space.dims;
+  // The checker rejects this combination on the normal command path. Keep the
+  // same fail-closed rule for library callers that evaluate an unchecked AST:
+  // otherwise branch-and-bound would silently certify a representation tag as
+  // though it were an interval coordinate.
+  const layout = dims.find((d) => d.kind === 'layout' || d.type?.layout || d._type?.layout);
+  if (layout) {
+    throw new CertifyError(
+      `search over space '${space.name}' uses 'certify': layout dimension '${layout.name}' is a representation choice, not an enclosure coordinate; use strategy grid or subsample`,
+    );
+  }
   const objective = objectives[0];
   const constraintNames = decl.subjectTo || [];
 

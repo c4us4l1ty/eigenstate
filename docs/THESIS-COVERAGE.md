@@ -21,8 +21,8 @@ identifying precisely what to retain, replace, introduce and defer."*
 | Command | Result |
 |---|---|
 | `npm ci --ignore-scripts` | 3 packages (`@rustbin` Cargo 1.88.0 + rustc 1.88.0 + rust-std), 0 vulnerabilities |
-| `npm test` (full suite, native parity included) | **420/420 pass** in ~70 s |
-| `npm run test:fast` (no toolchain path) | **322/322 pass** in ~18 s |
+| `npm test` (full suite, native parity included) | **452/452 pass** in ~86 s |
+| `npm run test:fast` (no toolchain path) | **323/323 pass** in ~17 s |
 | `npm run --silent cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml` | **22/22 pass** using npm `@rustbin` Cargo 1.88.0 |
 | `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines); native 4.28 ms incl. process startup vs interpreter 2238.8 ms; propagator executions 120 → 18 with `@derive Memo` (6.7× less work, interpreter A/B) |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |
@@ -58,7 +58,7 @@ ARCHITECTURE-v1 §9.
 |---|---|---|---|
 | Effects as explicit, analyzable dependencies (Blood) | partial | ESIR records `effects` per transform (`eigenstate esir` prints them); services declare capabilities and the gate is `statically_checked` (`tests/` capability gating, `docs/ESIR-v0.2.md` §1.11) | program-wide effect analysis across modules (no imports yet) |
 | Correctness evidence survives transformation (Rattle) | partial | numeric contract (frozen decision #4); certified search proven in **both** engines with identical certificates (`tests/certified_parity.test.mjs`); differential suite, 15 program shapes + 200-seed fuzz (`tests/differential.test.mjs`); 14 golden codegen snapshots | translation validation as an explicit pass over lowering; `formally_proven` deliberately unused (honest-status rule) |
-| Resource questions beyond ownership (which particles interact, what invalidates what, reorder/approximate/distribute) (Rust) | partial | constraint read-sets (`cfgReads`/`profileReads`) in ESIR; dependency-sensitive cache reuse (`tests/lineage.test.mjs`); records cloned at call sites; fixed arrays with parity-checked bounds | layout-as-a-space-dimension (M1 slice b); element-level invalidation is I2, not per-search cache |
+| Resource questions beyond ownership (which particles interact, what invalidates what, reorder/approximate/distribute) (Rust) | partial | constraint read-sets (`cfgReads`/`profileReads`) in ESIR; dependency-sensitive cache reuse (`tests/lineage.test.mjs`); records cloned at call sites; fixed arrays with parity-checked bounds; native AoS/SoA layout witness | element-level invalidation is I2, not per-search cache |
 
 ### 1.3 §2 — retain the existing foundation
 
@@ -124,7 +124,7 @@ ARCHITECTURE-v1 §9.
 
 | Thesis element | Status | Evidence | What remains |
 |---|---|---|---|
-| Four binary-size definitions distinguished; per-workload-class budgets; never sacrifice time for size | done as spec | ARCHITECTURE-v1 §12 defines all four and assigns budgets per class | measurement driver (T, RSS, B per definition); strip/LTO/abort profiles (M2 slices) |
+| Four binary-size definitions distinguished; per-workload-class budgets; never sacrifice time for size | done as spec | ARCHITECTURE-v1 §12 defines all four and assigns budgets per class | whole-program measurement driver (T, observed RSS, B per definition) and Rust/C profiles implemented; benchmark-local orbital calibration exists, but per-class budgets and a canonical calibrated orbital model remain open |
 | B measured | partial | Crucible prints native bytes every run (§1 records 3,797,464 B for the orbital binary at `-C opt-level=2`) | profile matrix |
 
 ### 1.11 §10 — the seven ambitions
@@ -168,8 +168,8 @@ carried by ARCHITECTURE-v1 §0/§3/§16:
 |---|---|---|
 | Roadmap with exit criteria, no skipped gates, no syntax-without-enforcement | done as mapping | ARCHITECTURE-v1 §15: gate table with exit evidence and first three slices per gate; two roadmap rules stated explicitly |
 | M0 semantics frozen | done | serializer + golden files; refusals-from-status with explicit per-backend expression/structural classifications and fail-closed synthetic-kind regressions; support-matrix generator + CI equality on `docs/SUPPORT-MATRIX.md`; `.es` reserved for the canonical v0.2 corpus with the v0.1 crate/corpus frozen under `legacy/orbit-lab/` |
-| M1 realization core | partial | arrays/indexing in IR and both engines with parity (**done**, `tests/arrays.test.mjs`); AoS/SoA layout dimension (open) |
-| M2 resource-aware execution | not started | measurement driver, footprint profiles, calibrated cost model (`calibration: none` today) |
+| M1 realization core | layout slice implemented | arrays/indexing in IR and both engines with parity (`tests/arrays.test.mjs`); native AoS/SoA layout, sparse subsample rows, interpreter/native parity and runtime witness (`tests/layout.test.mjs`) |
+| M2 resource-aware execution | measurement and benchmark-local calibration slices implemented; canonical model and per-class budgets open | `eigenstate measure` records whole-program T, observed RSS and four B definitions; Rust/C footprint profiles exist; `bench/orbital_calibration.mjs` records per-candidate samples and uncertainty and checks an affine model on disjoint candidates and later rounds; the canonical orbital cost model still has `calibration: none` |
 | M3 universal incremental | not started | I2 slices 1–3 |
 | M4 laws and obligations | **all three slices done** | quantity/budget/law enforced with proof obligation recorded and undischarged; contract runtime-checked; static discharge for the arithmetic fragment shipped (`src/discharge.mjs`, `tests/proofs.test.mjs` witness-checks every proved clause) |
 | M5 representation evolution | not started | witness schema, promotion gate, first structural candidate |
@@ -235,9 +235,12 @@ gate is skipped by adding syntax.
    the other M0 slices (status-derived refusals, fail-closed classification,
    support-matrix generator + CI equality) are done and tested
    (`tests/support_matrix.test.mjs`).
-2. **M2 slices**: measurement driver (T, RSS, B under §12's four definitions);
-   strip/LTO/abort footprint profiles; calibrated cost model replacing
-   `calibration: none` on the orbital example.
+2. **M2 residual**: the whole-program measurement driver (T, observed RSS, B
+   under §12's four definitions), Rust/C footprint profiles, and a
+   benchmark-local orbital affine calibration with disjoint candidate/round
+   holdout are implemented (`bench/orbital_calibration.mjs`). The next canonical
+   exit evidence is a calibrated cost model replacing `calibration: none` on the
+   orbital example; per-class footprint budgets remain separate work.
 3. **M3 = I2 slice 1**: constraint pruning by read-set with
    `constraint_results[].reused` evidence, then node-level memo and the
    cross-workload harness. Highest expected value in the whole queue; its

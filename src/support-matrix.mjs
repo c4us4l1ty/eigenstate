@@ -35,6 +35,19 @@ function kindTable(title, kinds, spec) {
   return lines;
 }
 
+function dimensionTable(title, spec) {
+  const lines = [`### ${title}`, '', '| Construct | Disposition |', '|---|---|'];
+  if (typeof spec.layoutGrid !== 'boolean') {
+    lines.push('| `layout` | **UNCLASSIFIED** (fail-closed default refusal; declare `layoutGrid` in BACKEND_SUPPORT) |');
+  } else if (spec.layoutGrid) {
+    lines.push('| `layout` (AoS/SoA dimension) | lowers — independent AoS/SoA grid paths and a runtime differential witness |');
+  } else {
+    lines.push(`| \`layout\` (AoS/SoA dimension) | refuses — layout dimension (the ${spec.label} backend has no AoS/SoA grid lowering) |`);
+  }
+  lines.push('');
+  return lines;
+}
+
 function sentenceTable(title, table, emptyNote) {
   const keys = Object.keys(table || {});
   const lines = [`### ${title}`, ''];
@@ -103,6 +116,7 @@ export function renderSupportMatrix({
       out.push('bound is not implemented in this backend.');
     }
     out.push('');
+    out.push(...dimensionTable(`${spec.label}: dimension types`, spec));
     out.push(...kindTable(`${spec.label}: declarations`, grammarKinds.declarations, spec));
     out.push(...kindTable(`${spec.label}: statements`, grammarKinds.statements, spec));
     out.push(...kindTable(`${spec.label}: expressions`, grammarKinds.expressions, spec));

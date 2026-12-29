@@ -38,8 +38,8 @@ into your coding agent:
 - **Offline guide:** `node bin/eigenstate.mjs guide [topic]` — `start`,
   `workflow`, `syntax`, `types`, `units`, `space`, `strategies`, `capabilities`,
   `memo`, `native`, `diagnostics`, `claims`.
-- **Fast loop:** `npm run test:fast` (~5 s: checker, units, lineage, IR,
-  certified search, agent CLI, example contract, arrays, quantities, budgets, laws, contracts) before `npm test` (~50 s,
+- **Fast loop:** `npm run test:fast` (~17 s: checker, units, lineage, IR,
+  certified search, agent CLI, example contract, arrays, quantities, budgets, laws, contracts) before `npm test` (~87 s,
   includes native parity). A single `check --json` takes about 95 ms on the
   reference workload (median of 7 on this checkout, process startup included),
   so the edit-check cycle is interactive.
@@ -68,6 +68,12 @@ converted only when the declaration names the element unit; without one the
 program is refused with the fix. See
 [`examples/burn_schedule.es`](examples/burn_schedule.es) and §3 of
 [`docs/SYNTAX-v0.2.md`](docs/SYNTAX-v0.2.md).
+
+A space can search a realization layout with the closed `layout { aos, soa }`
+dimension (`examples/layout_grid.es`). The native backend keeps independent
+AoS and SoA paths and checks their rows against one another; the C backend
+refuses the representation by name. This is layout-as-a-space-dimension, not
+just another enum with a new name.
 
 `quantity` is no longer a declaration that only records intent: it names one
 dimension by naming a unit of it, `real<q>` is a checked type alias for that
@@ -107,7 +113,7 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix (420 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration (452 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -122,9 +128,29 @@ node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph +
 node bin/eigenstate.mjs compile --support examples/orbital_design.es   # what would be lowered, inert, refused (no Rust needed)
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
+npm run measure -- examples/orbital_design.es --profile small --runs 5 --json
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
 npm run fuzz          # 200 seeded random programs (14 shapes), interpreter vs native
+npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 ```
+
+The orbital calibration command is a benchmark-local measurement artifact, not
+a new language cost model. Its opt-in native instrumentation times each
+admissible configuration in the real search loop, resets memo caches at candidate
+boundaries, and rotates evaluation order between rounds. The probe restores the
+ordinary sampled order before reduction (and leaves budgeted or observable
+searches unrotated), so timing instrumentation does not change tie winners,
+result order, or search side effects. An affine
+`logical_work → ms` model is fitted only on a declaration-selected calibration
+subset and earlier rounds; disjoint candidates and later rounds are held out for
+the ranking check. The report retains every candidate's samples, median absolute
+deviation, standard error, prediction uncertainty, contradictory pairs, CPU and
+build metadata, and an ordinary-versus-instrumented parity assertion. It does
+not change `examples/orbital_design.es` or its `calibration: "none"` declaration;
+the probe is an untruncated `mode all` variant with `limit 1` removed, and memo
+hit/miss counts are intentionally excluded from instrumented parity comparisons.
+It makes no energy or portability claim. Generated reports are ignored because
+they are machine-specific.
 
 A search names its algorithm (`strategy grid`, the default, or `strategy
 subsample 64`) and the guarantee it reports follows from the name:

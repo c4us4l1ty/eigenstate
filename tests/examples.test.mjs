@@ -55,6 +55,9 @@ const EXPECTED = {
   // output, and tests/backend_conformance.test.mjs runs both backends against
   // the interpreter).
   'portable_search.es': { ok: true, lowers: true },
+  // M1 realization core: AoS/SoA is a searched grid representation with a
+  // native differential witness; the interpreter is the reference semantics.
+  'layout_grid.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.

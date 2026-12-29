@@ -260,6 +260,7 @@ export const BACKEND_SUPPORT = Object.freeze({
   c: Object.freeze({
     label: 'C',
     certifyOverIntervals: false,
+    layoutGrid: false,
     lowersKinds: Object.freeze(['Space', 'Constraint', 'Law', 'Eigenstate', 'Profile']),
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
     // The C backend has no statement emitter: fn/task bodies are refused
@@ -311,6 +312,7 @@ export const BACKEND_SUPPORT = Object.freeze({
   native: Object.freeze({
     label: 'native (Rust)',
     certifyOverIntervals: true,
+    layoutGrid: true,
     lowersKinds: Object.freeze([
       'Fn', 'Task', 'Record', 'Space', 'Constraint', 'Law', 'Budget',
       'Contract', 'Store', 'Eigenstate', 'Profile', 'Replay',
@@ -416,8 +418,9 @@ function certifyNativeBlockers(ast, node) {
     // The AST records an enum dimension as `{ enum: [...] }` and the scalar
     // kinds as strings; both spellings have to be caught here or the backend
     // would emit a `f64` coordinate for a variant set.
-    const discrete = (typeof dim.type === 'object' && dim.type !== null && dim.type.enum) ? 'enum'
-      : (dim.type === 'enum' || dim.type === 'bool') ? dim.type : null;
+    const discrete = (typeof dim.type === 'object' && dim.type !== null && dim.type.layout) ? 'layout'
+      : (typeof dim.type === 'object' && dim.type !== null && dim.type.enum) ? 'enum'
+        : (dim.type === 'enum' || dim.type === 'bool') ? dim.type : null;
     if (discrete) {
       push(`dimension '${dim.name}' of space '${space.name}' is ${discrete} (the emitted enclosure carries real and integer coordinates only)`);
     }
@@ -532,11 +535,28 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
       else if (v && typeof v === 'object') markRanges(v);
     }
   })(ast);
+  // Support can also be asked from the lowered module, where the original AST
+  // may have been deliberately emptied. Layout is a dimension property, so it
+  // must be decided from that module as well as from the syntax walk.
+  for (const space of options.spaces || []) {
+    for (const dim of space.dimensions || []) {
+      if ((dim.kind === 'layout' || dim.layout || dim.type?.layout) && !spec.layoutGrid) {
+        found.push(`layout dimension '${dim.name}' of space '${space.name}' (the ${spec.label} backend has no AoS/SoA grid lowering)`);
+      }
+    }
+  }
   (function walk(node) {
     if (!node || typeof node !== 'object') return;
     if (typeof node.kind === 'string') {
       const verdict = decide(node.kind);
       if (verdict) found.push(verdict);
+      if (node.kind === 'Space' && !spec.layoutGrid) {
+        for (const dim of node.dims || []) {
+          if (dim.type && dim.type.layout) {
+            found.push(`layout dimension '${dim.name}' of space '${node.name}' (the ${spec.label} backend has no AoS/SoA grid lowering)`);
+          }
+        }
+      }
       if (node.kind === 'Range' && !rangeNodes.has(node)) found.push('range value');
       if (node.kind === 'Call' && node.callee?.kind === 'Ident'
           && Object.hasOwn(spec.refusedBuiltins, node.callee.name)) {
@@ -902,7 +922,13 @@ export function buildEsir(ast, options = {}) {
     dimensions: (d.dims || []).map((dim) => {
       const t = dim._type || {};
       if (t.base === 'enum') {
-        return { name: dim.name, kind: 'enum', variants: [...(t.variants || [])], type: typeToEsir(t) };
+        return {
+          name: dim.name,
+          kind: t.layout ? 'layout' : 'enum',
+          variants: [...(t.variants || [])],
+          type: typeToEsir(t),
+          ...(t.layout ? { layout: true } : {}),
+        };
       }
       if (t.base === 'bool') return { name: dim.name, kind: 'bool', values: [false, true], type: typeToEsir(t) };
       return {
@@ -1014,11 +1040,11 @@ export function buildEsir(ast, options = {}) {
     // prose summaries, so the IR and the support matrix have one source.
     support: {
       c: {
-        refused: backendRefusals(ast, 'c', { status }),
+        refused: backendRefusals(ast, 'c', { status, spaces: spaceNodes }),
         lowered: BACKEND_SUPPORT.c.loweredSummary,
       },
       native: {
-        refused: backendRefusals(ast, 'native', { status }),
+        refused: backendRefusals(ast, 'native', { status, spaces: spaceNodes }),
         lowered: BACKEND_SUPPORT.native.loweredSummary,
         // `quantity` is inert for *codegen* (a fact is a literal by the time a
         // body is emitted) but statically checked as a declaration; the status

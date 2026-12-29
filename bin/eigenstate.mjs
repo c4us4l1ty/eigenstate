@@ -18,7 +18,9 @@
 // general v0.2 language — `.es` is reserved for it. Feeding a v0.1 file here
 // produces a targeted diagnostic instead of a parse error.
 
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs';
@@ -29,6 +31,7 @@ import { renderSupportMatrix } from '../src/support-matrix.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
 import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
 import { guide, guideIndex } from '../src/guide.mjs';
+import { measureCompiled } from '../src/measure.mjs';
 
 const CLI_VERSION = '0.2.0';
 
@@ -46,6 +49,7 @@ function main(argv) {
     case 'check': return checkCmd(rest);
     case 'solve': return solveCmd(rest);
     case 'compile': return compileCmd(rest);
+    case 'measure': return measureCmd(rest);
     case 'esir': return esirCmd(rest);
     case 'support-matrix': return supportMatrixCmd(rest);
     case 'lineage': return lineageCmd(rest);
@@ -74,10 +78,13 @@ Usage:
      Check, then run the eigenstate design-space searches. With --cache, a
      search is reused only when the digest of its whole dependency closure is
      unchanged (src/cache.mjs); otherwise the report names what changed.
-  eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>]
+  eigenstate compile <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>]
      Compile to a standalone native binary via the Rust backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
+  eigenstate measure <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--runs N] [--out <dir>] [--json]
+     Compile, run repeatedly, and record median wall time, observed peak RSS,
+     and the four footprint definitions. No energy or portability claim is made.
   eigenstate lineage <file.es> [--json]
      Print the dependency graph and content digest of every declaration, and
      the key each search's result is stored under (docs/ESIR-v0.2.md §1.15).
@@ -117,6 +124,8 @@ function parseFlags(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--resolution') { flags.resolution = Number(args[++i]); }
+    else if (a === '--runs') { flags.runs = Number(args[++i]); }
+    else if (a === '--profile') { flags.profile = args[++i]; }
     else if (a === '--json') { flags.json = true; }
     else if (a === '--quiet') { flags.quiet = true; }
     else if (a === '--support') { flags.support = true; }
@@ -130,6 +139,10 @@ function parseFlags(args) {
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
     console.error(`Invalid --resolution value: ${flags.resolution}`);
+    process.exit(1);
+  }
+  if (flags.runs !== undefined && (!Number.isInteger(flags.runs) || flags.runs < 1)) {
+    console.error(`Invalid --runs value: ${flags.runs}`);
     process.exit(1);
   }
   return { flags, files };
@@ -528,6 +541,48 @@ async function solveCmd(args) {
   }
 }
 
+async function measureCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) { console.error('measure: missing <file.es>'); process.exit(1); }
+  const backend = flags.backend || 'rust';
+  if (backend !== 'rust' && backend !== 'c') {
+    console.error(`measure: backend '${backend}' not yet implemented (only 'rust' and 'c')`);
+    process.exit(1);
+  }
+  const profile = flags.profile || 'default';
+  const runs = flags.runs ?? 5;
+  const resolution = flags.resolution ?? 16;
+  const workDir = flags.out || mkdtempSync(join(tmpdir(), 'es-measure-'));
+  mkdirSync(workDir, { recursive: true });
+  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  try {
+    const rustSrc = backend === 'rust'
+      ? compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null })
+      : null;
+    const cSrc = backend === 'c'
+      ? (await import('../src/codegen/c.mjs')).compileC(ast, { resolution, source: files[0] })
+      : null;
+    const result = await measureCompiled({
+      rustSrc, cSrc, backend, profile, workDir, runs, resolution,
+      captureOutput: true,
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(`measurement: ${files[0]} (${backend}, ${profile}, ${runs} run(s))`);
+      console.log(`  time: median ${result.time.median.toFixed(2)} ms; samples ${result.time.samples.map((n) => n.toFixed(2)).join(', ')} ms`);
+      console.log(`  peak RSS: ${result.memory.peak_rss_bytes === null ? 'unavailable' : `${result.memory.peak_rss_bytes} bytes`}`);
+      for (const def of result.footprint.definitions) {
+        console.log(`  ${def.definition}: ${def.bytes === null ? 'unavailable' : `${def.bytes} bytes`} (${def.status})`);
+      }
+      console.log(`  workspace: ${workDir}`);
+    }
+  } catch (e) {
+    console.error(`MEASURE FAILED: ${e.message}`);
+    process.exit(1);
+  }
+}
+
 async function compileCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('compile: missing <file.es>'); process.exit(1); }
@@ -587,7 +642,7 @@ async function compileCmd(args) {
     const outC = flags.out || 'eigenstate-cbin';
     try {
       const { compileC } = await import('../src/codegen/native.mjs');
-      const result = compileC(cSrc, { out: outC });
+      const result = compileC(cSrc, { out: outC, profile: flags.profile || 'default' });
       console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes, resolution ${resolution})`);
       console.log(`  cc: ${result.ccVersion}`);
       console.log(`  generated source: ${result.source}`);
@@ -610,7 +665,7 @@ async function compileCmd(args) {
   }
   const out = flags.out || 'eigenstate-bin';
   try {
-    const result = compileNative(rustSrc, { out });
+    const result = compileNative(rustSrc, { out, profile: flags.profile || 'default' });
     console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes, resolution ${resolution})`);
     console.log(`  rustc: ${result.rustcVersion} (via ${result.toolchainVia})`);
     console.log(`  generated source: ${result.source}`);

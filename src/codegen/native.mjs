@@ -18,6 +18,34 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..', '..');
 
+// Footprint profiles are build configurations, not performance claims. The
+// measurement driver records the selected profile alongside every timing and
+// size so a smaller binary cannot be compared with a different workload or
+// linkage definition by accident.
+export const RUST_FOOTPRINT_PROFILES = Object.freeze({
+  default: Object.freeze({ optLevel: 2, flags: Object.freeze([]) }),
+  strip: Object.freeze({ optLevel: 2, flags: Object.freeze(['-Cstrip=symbols']) }),
+  lto: Object.freeze({ optLevel: 3, flags: Object.freeze(['-Clto=fat']) }),
+  abort: Object.freeze({ optLevel: 2, flags: Object.freeze(['-Cpanic=abort']) }),
+  small: Object.freeze({ optLevel: 'z', flags: Object.freeze(['-Cpanic=abort', '-Cstrip=symbols', '-Clto=fat']) }),
+});
+
+export const C_FOOTPRINT_PROFILES = Object.freeze({
+  default: Object.freeze({ optLevel: 2, flags: Object.freeze([]) }),
+  strip: Object.freeze({ optLevel: 2, flags: Object.freeze(['-s']) }),
+  lto: Object.freeze({ optLevel: 3, flags: Object.freeze(['-flto']) }),
+  small: Object.freeze({ optLevel: 1, flags: Object.freeze(['-s', '-flto', '-fno-ident']) }),
+});
+
+function footprintProfile(backend, name) {
+  const profiles = backend === 'c' ? C_FOOTPRINT_PROFILES : RUST_FOOTPRINT_PROFILES;
+  const profile = profiles[name || 'default'];
+  if (!profile) {
+    throw new Error(`unknown ${backend} footprint profile '${name}'; available: ${Object.keys(profiles).join(', ')}`);
+  }
+  return profile;
+}
+
 function tryRun(cmd, args) {
   const r = spawnSync(cmd, args, { encoding: 'utf8' });
   if (r.status === 0) return r.stdout || '';
@@ -140,7 +168,9 @@ export function compileNative(rustSrc, options = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : REPO_ROOT;
   const out = options.out || 'eigenstate-bin';
   const outPath = isAbsolute(out) ? out : resolve(cwd, out);
-  const optLevel = options.optLevel ?? 2;
+  const profileName = options.profile || 'default';
+  const profile = footprintProfile('rust', profileName);
+  const optLevel = options.optLevel ?? profile.optLevel;
 
   // A missing output directory used to reach the user as rustc's
   // "couldn't create a temp dir: No such file or directory" — a sentence about
@@ -167,7 +197,7 @@ export function compileNative(rustSrc, options = {}) {
   const args = [];
   if (info.sysroot) args.push('--sysroot', info.sysroot);
   if (info.stdRoot) args.push('-L', info.stdRoot);
-  args.push(`-Copt-level=${optLevel}`, '-Cdebuginfo=0', srcPath, '-o', outPath);
+  args.push(`-Copt-level=${optLevel}`, '-Cdebuginfo=0', ...profile.flags, srcPath, '-o', outPath);
 
   try {
     execFileSync(info.rustc, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -181,6 +211,9 @@ export function compileNative(rustSrc, options = {}) {
   return {
     binary: outPath,
     bytes,
+    profile: profileName,
+    optLevel,
+    flags: [...profile.flags],
     rustcVersion: info.version || 'unknown',
     toolchainVia: info.via,
     source: srcPath,
@@ -212,7 +245,9 @@ export function compileC(cSrc, options = {}) {
   const cwd = options.cwd ? resolve(options.cwd) : REPO_ROOT;
   const out = options.out || 'eigenstate-cbin';
   const outPath = isAbsolute(out) ? out : resolve(cwd, out);
-  const optLevel = options.optLevel ?? 2;
+  const profileName = options.profile || 'default';
+  const profile = footprintProfile('c', profileName);
+  const optLevel = options.optLevel ?? profile.optLevel;
 
   const outDir = dirname(outPath);
   if (!existsSync(outDir)) {
@@ -232,7 +267,7 @@ export function compileC(cSrc, options = {}) {
   // `-lm` after the source, and `-std=c99` with `_GNU_SOURCE` off: `M_PI` is
   // available under the default dialect on glibc, but not strictly under c99, so
   // it is requested explicitly rather than left to the platform.
-  const args = [`-std=c99`, `-D_POSIX_C_SOURCE=200809L`, `-O${optLevel}`, srcPath, '-o', outPath, '-lm'];
+  const args = [`-std=c99`, `-D_POSIX_C_SOURCE=200809L`, `-O${optLevel}`, ...profile.flags, srcPath, '-o', outPath, '-lm'];
   try {
     execFileSync(info.cc, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (e) {
@@ -242,5 +277,5 @@ export function compileC(cSrc, options = {}) {
   }
 
   const bytes = existsSync(outPath) ? statSync(outPath).size : 0;
-  return { binary: outPath, bytes, ccVersion: info.version, source: srcPath, sourceDir: tmpDir };
+  return { binary: outPath, bytes, profile: profileName, optLevel, flags: [...profile.flags], ccVersion: info.version, source: srcPath, sourceDir: tmpDir };
 }

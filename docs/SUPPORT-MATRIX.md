@@ -41,6 +41,12 @@ grammar gains cannot reach generated code unclassified.
 Certified (`certify`) searches are refused as a strategy: branch and
 bound is not implemented in this backend.
 
+### C: dimension types
+
+| Construct | Disposition |
+|---|---|
+| `layout` (AoS/SoA dimension) | refuses — layout dimension (the C backend has no AoS/SoA grid lowering) |
+
 ### C: declarations
 
 | Construct | Disposition |
@@ -148,6 +154,12 @@ bound is not implemented in this backend.
 `certify` searches are enclosed in the emitted binary (interval branch
 and bound); whatever the enclosure cannot carry is refused per reason,
 by `certifyNativeBlockers`, before any toolchain runs.
+
+### native (Rust): dimension types
+
+| Construct | Disposition |
+|---|---|
+| `layout` (AoS/SoA dimension) | lowers — independent AoS/SoA grid paths and a runtime differential witness |
 
 ### native (Rust): declarations
 
