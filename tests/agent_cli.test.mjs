@@ -62,6 +62,19 @@ test('agent: check --json reports a clean program as records, not prose', () => 
     'a fully lowerable program says so at check time, not at compile time');
 });
 
+test('agent: a scope reports statically_checked, and its body is refused by the backends', () => {
+  const { status, doc } = runJson(['check', 'examples/capability_scope.es', '--json']);
+  assert.equal(status, 0);
+  const scope = doc.declarations.find((d) => d.kind === 'Scope');
+  assert.equal(scope.status, 'statically_checked',
+    'a scope whose body was type-checked with the grant narrowed is not "registered"');
+  assert.equal(doc.ok, true);
+  // The construct is checked but not lowered: the refusal is by name, and the
+  // agent learns it from the check document rather than from a compile failure.
+  assert.equal(doc.native.lowers, false);
+  assert.ok(doc.native.refused.includes('scope'), doc.native.refused.join(', '));
+});
+
 test('agent: check --json on a refusal carries code, line and fix, and exit 1', () => {
   const { status, doc } = runJson(['check', 'examples/units_mixed_refused.es', '--json']);
   assert.equal(status, 1);
@@ -192,7 +205,13 @@ test('agent: diagnostic codes are stable, documented and used consistently', () 
   assert.equal(codeFor("parameter 'x' of 'f': 'v' is a quantity; write 'real<v>'"), 'ES0301');
   assert.equal(codeFor("budget 'w': the limit must be a positive integer literal, got '0'"), 'ES0403');
   assert.equal(codeFor("budget 'w': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search"), 'ES0403');
-  assert.equal(codeFor("scope 's': no engine executes a scope block; capabilities are recorded, not enforced — remove the scope or run its body directly"), 'ES0601');
+  // The `scope` refusal is gone: a scope runs, and narrows. What used to be
+  // ES0601 (no engine executes it) is now an attenuation refusal — a gated call
+  // from a body that does not hold the capability — which is the authority
+  // family, exactly like the same call from a function.
+  const attenuation = "service 'db' method 'get' requires capability 'net', which scope 'sandbox' does not hold; add 'requires [net]' or widen the enclosing 'requires' list";
+  assert.equal(codeFor(attenuation), 'ES0502');
+  assert.equal(codeFor(attenuation), codeFor("service 'db' method 'get' requires capability 'net'"));
   assert.match(codeFor('something else entirely'), /^ES\d{4}$/);
 
   // A fix is extracted from the message, never invented.

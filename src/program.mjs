@@ -29,6 +29,7 @@ export async function evaluateProgram(ast, options = {}) {
   };
 
   const pendingEigenstates = [];
+  const pendingScopes = [];
 
   // 1. bind declarations
   for (const decl of ast.decls) {
@@ -58,9 +59,17 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Contract':
         rt.contracts.set(decl.name, decl);
         break;
-      case 'Service':
-        rt.services.register(decl.name, makeDefaultService(rt, decl));
+      case 'Service': {
+        // The capabilities a service requires travel with its implementation,
+        // because that is what a scope has to consult: a scope grants
+        // capabilities, not service names, so "is this service reachable here"
+        // is "are all of its required capabilities granted" — the same question
+        // the checker answers statically (src/check.mjs checkGating).
+        const impl = makeDefaultService(rt, decl);
+        impl.__capabilities = [...(decl.capabilities || [])];
+        rt.services.register(decl.name, impl);
         break;
+      }
       case 'Quantity':
         bindQuantity(rt, decl);
         break;
@@ -138,6 +147,17 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Eigenstate':
         pendingEigenstates.push(decl);
         break;
+      case 'Scope':
+        // A scope's body is the only executable top-level block, so it runs in
+        // source order, after every declaration is registered (a scope may name
+        // a capability or call a service declared further down, and running it
+        // early would refuse a program the checker accepted). Authority is
+        // narrowed for the body, not augmented: runScope builds a service
+        // registry holding only what the scope grants (src/runtime.mjs), so an
+        // unchecked AST gets a runtime refusal where the checker would have
+        // reported the same call.
+        pendingScopes.push(decl);
+        break;
       default:
         report.errors.push(`Unhandled declaration kind: ${decl.kind}`);
     }
@@ -146,7 +166,20 @@ export async function evaluateProgram(ast, options = {}) {
   // 2. register builtins
   registerBuiltins(rt);
 
-  // 3. run main if present
+  // 3. run top-level scope bodies, in source order
+  for (const decl of pendingScopes) {
+    try {
+      await rt.runScope(decl, {}, rt.services);
+    } catch (e) {
+      if (e && e.name === 'StoreError') {
+        if (!e.reported) report.errors.push(e.message);
+      } else {
+        report.errors.push(`${e.name || 'Error'}: ${e.message}`);
+      }
+    }
+  }
+
+  // 4. run main if present
   const main = rt.fns.get('main');
   if (main) {
     const env = {};

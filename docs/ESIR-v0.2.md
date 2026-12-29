@@ -25,11 +25,12 @@ deterministic IR:
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
-| `module.inert` | declarations with **no executable semantics** (`capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — `budget` in §1.18 — lowered to a counter — `law` in §1.19 — lowered as a constraint — and `contract` in §1.20 — lowered as a check around the function) |
+| `module.inert` | declarations with **no executable semantics** (`capability`; `quantity` left this table in §1.17 — checked in the checker, no codegen — `budget` in §1.18 — lowered to a counter — `law` in §1.19 — lowered as a constraint — and `contract` in §1.20 — lowered as a check around the function) |
 | `module.quantities` | each `quantity`: name, dimension, unit, resolved type, checked constants with their values, status (§1.17) |
 | `module.budgets` | each `budget`: name, limit, status; the binding one bounds every search in the program (§1.18) |
 | `module.laws` | each `law`: invariant text, the searches that name it, status; its predicate is also in `module.constraints[]` with `origin: "law"` (§1.19) |
 | `module.contracts` | each `contract`: name, the function it constrains, both clause texts, status; the clauses are also on `module.transforms[].contract` (§1.20) |
+| `module.scopes` | each `scope`: name, the capabilities its grant names, body statement count, status — `statically_checked`, because the body is type-checked with `held` narrowed to the grant (§3) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -57,13 +58,15 @@ reads); their *typing* is not re-derived — the checker owns that.
   obligations: 36 statically_checked, 5 runtime_checked
 ```
 
-A `capability`, a `scope`, or a `cost` model nobody names prints `registered`,
-and each produces a `declared_semantics` obligation whose `discharger` is
-`none`. A reader can therefore see from the CLI that the language parses these
+A `capability` or a `cost` model nobody names prints `registered`, and the
+former produces a `declared_semantics` obligation whose `discharger` is `none`.
+A reader can therefore see from the CLI that the language parses these
 constructs without enforcing them; the earlier documentation-only confession is
 now a machine-readable field. `budget`, `law`, `contract` and `store` have left
 that list — each is executed by both engines, prints `runtime_checked`, and
-names `both_engines` as the obligation's discharger.
+names `both_engines` as the obligation's discharger. `scope` left it too, but at
+a different rung: its body is type-checked with the grant narrowed, so it prints
+`statically_checked` and `module.scopes` carries the grant (§3).
 
 The lattice (weakest first): `registered` < `unchecked` < `runtime_checked` <
 `statically_checked` < `formally_proven` < `empirically_validated`.
@@ -252,7 +255,7 @@ enumeration; a strategy whose guarantee does not come from sampling the grid
 (interval arithmetic, branch-and-bound, continuous optimisation) still does not
 exist in either engine.
 
-### 1.8 Services, and the one construct that is refused instead of registered
+### 1.8 Services, and the scope that narrows authority
 
 `service` declarations were previously invisible to ESIR: they are not
 transforms, not constraints, and not in the inert list, so a program with a
@@ -281,19 +284,36 @@ state was worse than "unimplemented":
   discharges; a service with no requirements keeps `registered` / `none`, which
   is the honest status. See §1.11 for the rules and what is still not enforced.
 
-`scope` is the exception to the "registered" pattern. It used to fail at
-*runtime* with `Unhandled declaration kind: Scope`, which meant a program that
-merely declared one could not run, and nothing said why. It is now a checker
-error:
+`scope` was the last statement-level construct that no engine executed, and it
+was refused for exactly that reason. It now runs, and it is the one place
+authority is **narrowed** rather than merely recorded: the block holds the
+capabilities it names and nothing more, so a gated call inside it is refused at
+check time
 
 ```
-scope 'sandbox': no engine executes a scope block; capabilities are recorded,
-not enforced — remove the scope or run its body directly
+service 'db' method 'get' requires capability 'net', which scope 'sandbox' does
+not hold; add 'requires [net]' or widen the enclosing 'requires' list
 ```
 
-Refusing is the right shape here: executing the body while ignoring its
-capabilities would imply enforcement that does not exist, and skipping it
-silently would drop code the author wrote.
+and the interpreter builds the body's service registry from that same grant, so
+an unchecked AST gets a runtime refusal (`Unbound identifier 'db'`) instead of
+reaching a service the source did not grant. Authority never widens: a scope
+cannot hand its surroundings more than it held, and nothing inside can obtain a
+capability the enclosing body does not have. The body's declarations run in
+source order with the narrowed registry, before `main`, and `eigenstate check`
+prints the scope as `statically_checked` with the grant in `module.scopes` —
+nothing about it reads as "parsed and ignored".
+
+`examples/capability_scope.es` is the program this describes: `scope narrow`
+grants `net`, calls a service gated on it, and prints the result; changing the
+grant to a capability the service does not accept makes the same file fail at
+check time with the sentence above.
+
+Still absent, and named as absent: grants cannot be attenuated *per call*
+(delegation by value), a capability cannot be revoked once granted, there is no
+`provide` into a scope beyond what the program declares, and the native and C
+backends refuse `scope` by name — the gating is checked, but neither backend
+emits the body yet.
 
 ### 1.9 The backend contract is data, not a second walker
 
@@ -394,9 +414,11 @@ but its grants are still unenforced — and the entry carries a note saying
 exactly that, so "inert" cannot be read as "does nothing at all".
 
 **What this does not do.** The grants (`connect(url)`) are never checked; a
-capability cannot be attenuated by argument, delegated, or revoked; and `scope`
-remains refused rather than executed with its capabilities enforced. Authority
-is a static property of a call graph, not a runtime object.
+capability cannot be attenuated by argument, delegated, or revoked. A `scope`
+now does the one thing this section describes honestly — its body runs with its
+grant as the authority (§3) — but authority is still a static property of a call
+graph plus a narrowed registry, not a runtime object that can be handed on or
+taken back.
 
 ### 1.12 Expressions in the IR: the backend now reads nothing else
 
@@ -707,9 +729,10 @@ never checked. It is now the first kind to leave that list under I1.
 What a quantity does *not* do is worth stating, because the natural next guess
 is wrong: it adds no arithmetic (units already carry dimensions), it is not a
 value, and it carries no tolerance. `budget` (§1.18) and `law` (§1.19) have
-since joined it as enforced declarations. What remains register-only in I1 is
-`contract` (needs a prover) and `store`/`scope` (need the persistence and
-isolation layers).
+since joined it as enforced declarations — as have `contract` (§1.20, with a prover
+for a fragment, §1.22) and `store` (§1.23, both engines keeping the same chain).
+What remains register-only in I1 is `scope`'s *grants* (the body's grant gates
+calls, §3) and nothing else in that list.
 
 ### 1.16 Arrays: the first container, and what it changed in the IR
 
@@ -1127,10 +1150,10 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 393 tests, native parity included
+npm test                                  # 408 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 12 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 14 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
@@ -1141,7 +1164,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **393/393 tests**, 200 fuzz
+Measured on this machine at the time of writing: **408/408 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

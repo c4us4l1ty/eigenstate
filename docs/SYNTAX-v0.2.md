@@ -36,9 +36,11 @@ A v0.2 program is a sequence of declarations:
   digest rule (§4.10);
 - `capability` — registered, with one load-bearing part: its name is the
   authority a `requires` clause names (§4.6b), checked at every gated call
-  site. Its grants are recorded and never enforced. A `scope` block is
-  *refused* at check time: no engine executes one, and running a body while
-  ignoring its capabilities would imply enforcement that does not exist;
+  site. Its grants are recorded and never enforced;
+- `scope` — a body that runs with exactly the capabilities its grant names, so
+  authority *narrows*: the checker refuses a gated call the grant does not cover
+  and the interpreter builds the body's service registry from the same grant
+  (§4.6b). Both native backends refuse the block by name;
 - `@derive Name` prefix on a declaration (parsed and recorded; no code
   generation is attached to it yet).
 
@@ -435,7 +437,7 @@ claims that the count is a time.
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
 | `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint`, `law` (§4.8) and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
-| `registered` | parsed and recorded, **not enforced** by either engine: `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity`, `budget`, `law`, `contract` and `store` have all left this row — see the `runtime_checked` row above and §4.7–§4.10. |
+| `registered` | parsed and recorded, **not enforced** by either engine: `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity`, `budget`, `law`, `contract` and `store` have all left this row — see the `runtime_checked` row above and §4.7–§4.10. `scope` prints `statically_checked`: its body is type-checked with the grant narrowed. |
 
 `registered` is a statement about the implementation, not a promise. A `store`
 in a program today documents intent; it does not constrain anything, and the
@@ -543,11 +545,38 @@ ESIR records the outcome honestly per service: a gated service carries a
 `discharger: checker`; an ungated one carries `registered` / `none`
 (`docs/ESIR-v0.2.md` §1.11).
 
+**`scope` is the block-level form, and it runs:**
+
+```
+capability net { connect(url) }
+service db requires [net] { get(k: int) -> int { return k * 2 } }
+scope narrow {
+    capability net                 // the authority the body holds — and no more
+    print db.get(2)                // allowed: `net` is in the grant
+}
+```
+
+The grant is a *ceiling*, not an addition: the checker type-checks the body with
+`held` narrowed to the grant, so a gated call the grant does not cover is refused
+at check time
+
+```
+service 'db' method 'get' requires capability 'net', which scope 'narrow' does
+not hold; add 'requires [net]' or widen the enclosing 'requires' list
+```
+
+and the interpreter builds the body's service registry from the same grant, so an
+unchecked AST gets `Unbound identifier 'db'` instead of reaching a service the
+source did not grant. Authority never widens: a scope cannot grant a capability
+the program does not declare. `eigenstate check` prints the scope as
+`statically_checked` — the body was checked, not merely registered — and both
+native backends refuse the construct by name.
+
 **What is still not enforced:** the *grants* inside a capability declaration
 (`connect(url)` names an operation and an argument) are recorded and never
-checked; a capability cannot be attenuated by argument or revoked at runtime;
-and `scope` — which would be the block-level form of the same idea — is still
-refused outright rather than executed with its capabilities enforced.
+checked; a capability cannot be attenuated by argument, delegated by value, or
+revoked at runtime; and no backend emits a scope body yet, so the interpreter is
+the only engine that runs one.
 
 ### 4.5 Search strategies
 

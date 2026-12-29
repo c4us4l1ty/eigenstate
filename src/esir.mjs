@@ -657,13 +657,27 @@ export function buildEsir(ast, options = {}) {
       };
     }),
     // The interpreter calls service methods; the native backend refuses the
-    // declaration by name. A call is ungated: `capability`/`scope` are
-    // recorded, never enforced.
+    // declaration by name. A caller must hold every listed capability: the
+    // checker refuses a gated call from a body that does not (a `fn requires`
+    // list or a `scope` grant), and the runtime registry only exposes a service
+    // to a scope whose grant covers it.
     status: STATUS.RUNTIME_CHECKED,
   }));
 
-  // `scope` is deliberately absent: the checker refuses a scope block, so it
-  // cannot appear in a program that reaches this point.
+  // A scope is a body that runs with the authority its grant names
+  // (docs/ESIR-v0.2.md §3). The checker type-checks the body with `held`
+  // narrowed to the grant, so the body is *statically checked* — not merely
+  // registered — and the interpreter builds the body's service registry from the
+  // same grant. The IR records the grant (what the body may call) and the body's
+  // size; authority narrows, never widens, so a scope grants nothing the program
+  // does not already declare.
+  const scopeNodes = ast.decls.filter((d) => d.kind === 'Scope').map((d) => ({
+    name: d.name,
+    capabilities: [...(d.capabilities || [])],
+    statements: (d.body || []).length,
+    status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+  }));
+
   // A store is no longer inert: both engines keep the same chained log
   // (src/store.mjs owns the rule) and `replay` verifies it. What stays
   // registered is what a store cannot do — see docs/ESIR-v0.2.md §1.23.
@@ -781,6 +795,7 @@ export function buildEsir(ast, options = {}) {
   for (const b of budgetNodes) status[`budget:${b.name}`] = b.status;
   for (const c of contractNodes) status[`contract:${c.name}`] = c.status;
   for (const st of stores) status[`store:${st.name}`] = st.status;
+  for (const sc of scopeNodes) status[`scope:${sc.name}`] = sc.status;
 
   const ir = {
     esir: ESIR_VERSION,
@@ -798,6 +813,7 @@ export function buildEsir(ast, options = {}) {
       laws: lawNodes,
       contracts: contractNodes,
       stores,
+      scopes: scopeNodes,
       searches: searchNodes,
       costModels,
       inert,

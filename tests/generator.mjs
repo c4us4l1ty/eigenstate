@@ -473,9 +473,9 @@ function generateRefused(rnd, pick, int, seed) {
       expect: /main/i,
     },
     {
-      why: 'scope block (no engine executes one)',
-      src: `capability net { io }\nscope sandbox { capability io print "inside" }\nfn main { print "outside" }\n`,
-      expect: /no engine executes a scope block/,
+      why: 'scope block narrowed past what a service requires',
+      src: `capability net { io }\nservice db requires [net] { get(k: int) -> int { return k * 2 } }\nscope sandbox { capability io print db.get(2) }\n`,
+      expect: /which scope 'sandbox' does not hold/,
     },
     {
       why: 'unknown cost model',
