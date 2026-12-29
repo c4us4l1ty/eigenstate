@@ -802,9 +802,21 @@ shortcut would have made it false:
    separates "prunes in 21 boxes" from "never converges".
 4. **What cannot be enclosed is refused by name, at check time.** A user function
    call, `%`, or a builtin outside `abs`/`min`/`max`/`sqrt`/`pow` (literal integer
-   exponent) has no interval form, so the guarantee was never on offer and the
-   program is rejected with the offending construct quoted. The runtime refuses
-   the same construct if the checker was skipped.
+   exponent)/`exp`/`log`/`sin`/`cos` has no interval form, so the guarantee was
+   never on offer and the program is rejected with the offending construct
+   quoted. The runtime refuses the same construct if the checker was skipped.
+   `floor`/`ceil` stay outside: a step function's interval image is the whole
+   line unless the box happens to miss the step, which prunes nothing and
+   proves nothing.
+5. **Some enclosures are newer than the others.** `exp`, `log`, `sin` and `cos`
+   became enclosable in the same slice that moved branch and bound into the
+   emitted backend (`src/interval.mjs`). `exp`/`log` are monotone, so the image
+   of a box is the image of its ends; `sin`/`cos` additionally check whether the
+   box straddles a critical point and take ±1 when it does, and a box wider than
+   a period is enclosed by [-1, 1]. The tests require containment by dense
+   sampling (`tests/certified_search.test.mjs`), which is evidence, not a proof;
+   the proof obligation is the one shared by the whole file: every operation
+   rounds outward.
 
 **Measured.**
 
@@ -832,9 +844,30 @@ whole of it.
   its full extent, so an objective that is only interesting near a constraint
   boundary converges more slowly than constraint propagation would allow. The
   guarantee is unaffected; the box count is.
-- The strategy is the interpreter's. `compile --support` reports
-  `search strategy 'certify' (branch and bound)` as refused, and `compile` fails
-  with that name rather than emitting a grid search the source did not ask for.
+- **The strategy is no longer the interpreter's alone.** The emitted Rust runs
+  the same best-first box search over the same outward-rounded enclosures:
+  `src/codegen/rust.mjs` emits the interval arithmetic, the sampler that picks
+  interior points, the split rule, the heap and the stopping rule.
+  `tests/certified_parity.test.mjs` compares the two certificates field by field
+  — status, gap, boxes, splits, evaluated, remaining, both prune counts, the
+  incumbent's configuration and value, and the claim sentence — and the numbers
+  agree exactly, not approximately, on every program in that file including the
+  beam example (109 boxes, 335 evaluations, gap 9.76562500000066e-6).
+- The native subset is narrower than the interpreter's, and says so by name.
+  A discrete dimension (the emitted enclosure carries real and integer
+  coordinates, not variant sets), a second objective, a user function inside the
+  objective or a constraint, and a builtin outside the enclosure set are each
+  reported by `compile --support` as
+  `search strategy 'certify': <reason>`. The interpreter still accepts the first
+  two; the backend does not pretend to.
+- The native enclosure carries `exp`/`log`/`sin`/`cos`? **No.** They are
+  enclosable in principle and the interpreter does enclose them, but `exp` in
+  JavaScript and `exp` in Rust are different libm implementations: a one-ulp
+  disagreement between the two engines would give two different *proven* gaps,
+  which is exactly the failure this repository refuses to ship. Until there is
+  one enclosure implementation shared by both (a table, not a libm call), the
+  emitted backend refuses those programs by name and the interpreter proves
+  them. Refusal is honest; two "proven" gaps that disagree are not.
 - `mode one` with exactly one objective only: a Pareto front has no single gap.
 
 ### 1.14 Units: a conversion is a node, not a backend opinion
@@ -1050,7 +1083,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 2. Status lattice | **Done** for printing and refusal-by-name. The backend's refusals now come from the IR rather than a private list, but the refusal is still a *kind* table (`BACKEND_SUPPORT.refusedKinds`), not a read of each node's status lattice entry. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
-| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
+| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. The interpreter encloses `exp`/`log`/`sin`/`cos` as well; the backend refuses those by name until one enclosure implementation is shared by both (§1.13). Still missing: constraint *propagation* (constraints prune boxes, they do not narrow them), `floor`/`ceil` enclosures, and any gradient-based strategy. |
 | 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
@@ -1062,9 +1095,11 @@ arithmetic and declared boxes, and refuses everything else by name — branches,
 loops, calls, arrays and the rest of the builtin surface are not analysed, and
 nothing is machine-checked), capability grants, attenuation or revocation
 (§1.11), candidate lineage/promotion (§1.15 builds *declaration* lineage only),
-and branch and bound outside the interpreter — `certify`'s guarantee is real but
-only the interpreter can produce it, which is a gap the next slice should close
-rather than a footnote.
+and the rest of the certified-search subset — `certify` now runs in the emitted
+backend as well (§1.13), so a program whose objective uses `exp`/`log`/`sin`/`cos`
+is the remaining asymmetry: the interpreter proves it, the backend refuses it by
+name, and the reason is a libm that differs between the two languages rather than
+a guarantee nobody wrote.
 
 The generator now covers every shape in the table above, including stores: with
 both engines keeping the same chain, a store program is compared for *agreement*
@@ -1076,7 +1111,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 375 tests, native parity included
+npm test                                  # 393 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 12 golden files
@@ -1090,7 +1125,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **375/375 tests**, 200 fuzz
+Measured on this machine at the time of writing: **393/393 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

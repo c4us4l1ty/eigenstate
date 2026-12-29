@@ -30,10 +30,10 @@
 // also handles conversions — each converted interval is scaled outward, so the
 // enclosure stays sound — and `tests/units.test.mjs` checks a two-dimension
 // space with a converted constraint under `certify 0.001` (reported as
-// `certified_optimal`, gap 0). It is not the strategy used here because branch
-// and bound is the interpreter's alone (ESIR-v0.2 §3), and this file is meant to
-// compile. Run it by hand: add `strategy certify 0.001` to the eigenstate block
-// below and `node bin/eigenstate.mjs solve` reports the same winner, proven.
+// `certified_optimal`, gap 0). Branch and bound lowers to the native backend
+// too (ESIR-v0.2 §1.13), so this file could use `certify` and still compile; it
+// keeps `grid` because the point of the file is unit conversion, and a proven
+// search in front of it would make the example about two things at once.
 
 // A function whose parameter and return types each carry a unit: the argument
 // `1 km` is converted to metres on the way in (x1000), and the result in m/s is

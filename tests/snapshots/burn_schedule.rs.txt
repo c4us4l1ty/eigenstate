@@ -39,6 +39,19 @@ fn eig_index_set<T: Copy>(a: &mut [T], i: i64, v: T) {
     a[i as usize] = v;
 }
 
+struct EigCert {
+    method: &'static str,
+    tolerance: f64,
+    budget: usize,
+    gap: f64,
+    boxes: usize,
+    splits: usize,
+    evaluated: usize,
+    remaining: usize,
+    pruned_by_bound: usize,
+    pruned_infeasible: usize,
+    status: &'static str,
+}
 fn main() {
     eig_user_main();
 }

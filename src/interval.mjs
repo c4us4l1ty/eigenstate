@@ -131,6 +131,95 @@ export function sqrtI(a) {
   return iv(nextDown(Math.sqrt(a.lo)), nextUp(Math.sqrt(a.hi)));
 }
 
+// ---------------------------------------------------------------------------
+// The transcendental builtins
+// ---------------------------------------------------------------------------
+//
+// Until now a certified search refused `exp`, `log`, `sin` and `cos` outright:
+// the enclosure existed for arithmetic, `sqrt` and integer powers, and an
+// objective that used a transcendental function had no proven bound at all. The
+// refusal was honest but it made the strongest guarantee in the language
+// unavailable for exactly the objectives people write (a decay, a rate, a
+// sinusoid).
+//
+// Two facts make these enclosures cheap and sound:
+//
+//   * `exp` and `log` are monotone, so the image of a box is the images of its
+//     two ends. Widening each end by one float is the whole proof obligation.
+//   * `sin` and `cos` are periodic and bounded by 1 in absolute value. Inside
+//     one period the image of an interval is the image of its ends *unless* the
+//     interval straddles a critical point (a maximum or a minimum), in which
+//     case that bound is attained inside the box and must be part of the
+//     enclosure. A box wider than a full period contains a critical point of
+//     both kinds and is enclosed by [-1, 1].
+//
+// The rounding is the same discipline as everywhere else in this file: the low
+// end goes down, the high end goes up, and an end that is exactly representable
+// (0, 1, ±Infinity) is left alone so the enclosure does not grow for nothing.
+
+/** Widen a computed bound outward, unless it is exact by construction. */
+const downTo = (x) => (x === 0 || !Number.isFinite(x) ? x : nextDown(x));
+const upTo = (x) => (x === 0 || !Number.isFinite(x) ? x : nextUp(x));
+
+const TWO_PI = 2 * Math.PI;
+
+/** True when `[lo, hi]` contains a point congruent to `phase` modulo `period`. */
+function containsPhase(lo, hi, phase, period) {
+  // The smallest member of the congruence class that is >= lo.
+  const k = Math.ceil((lo - phase) / period);
+  const t = phase + k * period;
+  return t <= hi;
+}
+
+/**
+ * Enclosure of e^x. Strictly increasing, so the image is [e^lo, e^hi]; a box
+ * that reaches -Infinity has image [0, …] exactly.
+ */
+export function expI(a) {
+  if (Number.isNaN(a.lo) || Number.isNaN(a.hi)) return WHOLE();
+  return iv(downTo(Math.exp(a.lo)), upTo(Math.exp(a.hi)));
+}
+
+/**
+ * Enclosure of ln x on the part of the box where it is defined. The real log is
+ * undefined at <= 0, so a box that reaches 0 has no lower end at all (−∞); a box
+ * entirely at or below 0 carries no information and gets WHOLE, which prunes
+ * nothing. Answering with a finite enclosure there would be the one thing an
+ * enclosure may never do: exclude a value the expression actually takes.
+ */
+export function logI(a) {
+  if (Number.isNaN(a.lo) || Number.isNaN(a.hi)) return WHOLE();
+  if (a.hi <= 0) return WHOLE();
+  const hi = upTo(Math.log(a.hi));
+  if (a.lo <= 0) return iv(-Infinity, hi);
+  return iv(downTo(Math.log(a.lo)), hi);
+}
+
+/** Enclosure of sin x over `a` (see the two facts above). */
+export function sinI(a) {
+  if (Number.isNaN(a.lo) || Number.isNaN(a.hi)) return WHOLE();
+  if (!Number.isFinite(a.lo) || !Number.isFinite(a.hi) || a.hi - a.lo >= TWO_PI) return iv(-1, 1);
+  let lo = Math.sin(a.lo);
+  let hi = Math.sin(a.hi);
+  let min = Math.min(lo, hi);
+  let max = Math.max(lo, hi);
+  if (containsPhase(a.lo, a.hi, Math.PI / 2, TWO_PI)) max = 1;
+  if (containsPhase(a.lo, a.hi, -Math.PI / 2, TWO_PI)) min = -1;
+  return iv(downTo(min), upTo(max));
+}
+
+/** Enclosure of cos x over `a` (maximum at 0 modulo 2pi, minimum at pi). */
+export function cosI(a) {
+  if (Number.isNaN(a.lo) || Number.isNaN(a.hi)) return WHOLE();
+  if (!Number.isFinite(a.lo) || !Number.isFinite(a.hi) || a.hi - a.lo >= TWO_PI) return iv(-1, 1);
+  const ends = [Math.cos(a.lo), Math.cos(a.hi)];
+  let min = Math.min(ends[0], ends[1]);
+  let max = Math.max(ends[0], ends[1]);
+  if (containsPhase(a.lo, a.hi, 0, TWO_PI)) max = 1;
+  if (containsPhase(a.lo, a.hi, Math.PI, TWO_PI)) min = -1;
+  return iv(downTo(min), upTo(max));
+}
+
 export function powInt(a, n) {
   if (n === 0) return singleton(1);
   if (n < 0) return divi(singleton(1), powInt(a, -n));

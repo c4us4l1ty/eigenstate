@@ -203,11 +203,17 @@ export const BACKEND_SUPPORT = Object.freeze({
       // value-typed elements, and the checker refuses those with a reason.
     }),
     refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
-    // Search strategies the generated Rust does not implement. `certify` is a
-    // whole search algorithm (interval branch and bound), not a knob on the
-    // sampler, and pretending otherwise would emit a program that ranks a grid
-    // while the source asked for a proof.
-    refusedStrategies: Object.freeze({ certify: "search strategy 'certify' (branch and bound)" }),
+    // Certified search is a whole algorithm (interval branch and bound), not a
+    // knob on the sampler, so the backend opts in explicitly and then refuses
+    // the subset it cannot enclose.
+    certifyOverIntervals: true,
+    // Search strategies the generated Rust does not implement at all.
+    // `certify` is no longer refused as a strategy: the native backend emits
+    // interval branch and bound. What it still refuses is the *subset* it cannot
+    // enclose — a discrete dimension, a second objective, or an expression
+    // outside the interval arithmetic — and it says so by name, per reason
+    // (`certifyNativeBlockers` below).
+    refusedStrategies: Object.freeze({}),
     // A search written inside a function body runs a solver when that function
     // runs; the generated program has no solver, and emitting a program that
     // quietly skipped it would be the failure this table exists to prevent.
@@ -216,6 +222,109 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
   }),
 });
+
+// ---------------------------------------------------------------------------
+// What the native backend can enclose
+// ---------------------------------------------------------------------------
+//
+// A certified search proves a statement about a continuum. Doing that in the
+// emitted binary needs interval arithmetic over every expression in the
+// objective and the constraints, a box for every dimension, and a single
+// objective to bound. The interpreter is free to be more general (it evaluates
+// whatever the checker admits); the backend must not *pretend* to be. So each
+// gap is a refusal with its own reason, reported before any Rust toolchain is
+// involved, in the same list as every other refusal.
+const CERTIFY_BIN_OPS = new Set(['+', '-', '*', '/', '<', '<=', '>', '>=', '==', '!=', '&&', '||']);
+const CERTIFY_CALLS = new Set(['abs', 'min', 'max', 'sqrt', 'pow']);
+
+function certifyNativeBlockers(ast, node) {
+  const decls = ast.decls || [];
+  const space = decls.find((d) => d.kind === 'Space' && d.name === node.space);
+  const dims = new Map(((space && space.dims) || []).map((dim) => [dim.name, dim]));
+  const objectives = node.objectives || [];
+  const found = [];
+  const push = (reason) => {
+    const message = `search strategy 'certify': ${reason}`;
+    if (!found.includes(message)) found.push(message);
+  };
+  if (objectives.length > 1) {
+    push(`${objectives.length} objectives (an enclosure bounds one objective; a second would need its own search)`);
+  }
+  for (const dim of dims.values()) {
+    // The AST records an enum dimension as `{ enum: [...] }` and the scalar
+    // kinds as strings; both spellings have to be caught here or the backend
+    // would emit a `f64` coordinate for a variant set.
+    const discrete = (typeof dim.type === 'object' && dim.type !== null && dim.type.enum) ? 'enum'
+      : (dim.type === 'enum' || dim.type === 'bool') ? dim.type : null;
+    if (discrete) {
+      push(`dimension '${dim.name}' of space '${space.name}' is ${discrete} (the emitted enclosure carries real and integer coordinates only)`);
+    }
+  }
+  if (node.profile && !decls.some((d) => d.kind === 'Profile' && d.name === node.profile)) {
+    push(`profile '${node.profile}' is not declared`);
+  }
+  const bad = (where, why) => push(`${why} in ${where}`);
+  const walk = (e, where) => {
+    if (!e || typeof e !== 'object' || !e.kind) return;
+    switch (e.kind) {
+      case 'Number':
+      case 'Bool':
+        return;
+      case 'Ident':
+        if (e.name === 'PI') return;
+        return bad(where, `'${e.name}' (a name has no interval form; the enclosure reads cfg and profile only)`);
+      case 'Field': {
+        const obj = e.obj || e.object;
+        const field = e.name || e.field;
+        if (!obj || obj.kind !== 'Ident') return bad(where, 'a nested field (the enclosure reads one level: cfg.<dim> or profile.<field>)');
+        if (obj.name === 'cfg') {
+          if (!dims.has(field)) return bad(where, `cfg.${field} (not a dimension of space '${node.space}')`);
+          return;
+        }
+        if (obj.name === 'profile') {
+          if (!node.profile) return bad(where, `profile.${field} (this search declares no profile)`);
+          return;
+        }
+        return bad(where, `${obj.name}.${field}`);
+      }
+      case 'Unary':
+        if (e.op !== '-' && e.op !== '!') return bad(where, `unary '${e.op}'`);
+        return walk(e.operand, where);
+      case 'Binary':
+        if (!CERTIFY_BIN_OPS.has(e.op)) return bad(where, `operator '${e.op}'`);
+        walk(e.left, where);
+        return walk(e.right, where);
+      case 'Cast':
+        return walk(e.expr, where);
+      case 'Convert':
+        return walk(e.expr, where);
+      case 'Call': {
+        const callee = e.callee && e.callee.kind === 'Ident' ? e.callee.name : null;
+        if (!callee || !CERTIFY_CALLS.has(callee)) return bad(where, `${callee || 'a call'}(...) (the enclosure covers abs, min, max, sqrt and pow)`);
+        if (callee === 'pow') {
+          const ex = (e.args || [])[1];
+          if (!ex || ex.kind !== 'Number' || !Number.isInteger(ex.value)) {
+            return bad(where, 'pow with a non-literal exponent (the enclosure needs a constant integer power)');
+          }
+        }
+        for (const a of e.args || []) walk(a, where);
+        return;
+      }
+      default:
+        return bad(where, `'${e.kind}'`);
+    }
+  };
+  objectives.forEach((o, i) => walk(o.expr, objectives.length > 1 ? `objective ${i + 1}` : 'the objective'));
+  for (const cname of node.subjectTo || []) {
+    const c = decls.find((d) => d.kind === 'Constraint' && d.name === cname);
+    if (!c) {
+      push(`constraint '${cname}' is not declared`);
+      continue;
+    }
+    for (const line of c.body || []) walk(line, `constraint '${cname}'`);
+  }
+  return found;
+}
 
 export function backendRefusals(ast, backend = 'native') {
   const spec = BACKEND_SUPPORT[backend];
@@ -254,6 +363,9 @@ export function backendRefusals(ast, backend = 'native') {
       const name = node.strategy ? node.strategy.name : node.strategyName;
       if (name && Object.hasOwn(spec.refusedStrategies || {}, name)) {
         found.push(spec.refusedStrategies[name]);
+      }
+      if (name === 'certify' && spec.certifyOverIntervals) {
+        found.push(...certifyNativeBlockers(ast, node));
       }
     }
     for (const v of Object.values(node)) {

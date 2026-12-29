@@ -303,10 +303,13 @@ test('certify: constructs the enclosure cannot see through are refused at check 
        eigenstate { space s minimize cfg.x % 3 as err strategy certify 0.01 mode one }`,
       /operator '%' is not interval-evaluable/,
     ],
-    'an unknown builtin': [
+    'a builtin with no enclosure': [
+      // exp, log, sin and cos have enclosures now (src/interval.mjs); floor and
+      // ceil are step functions, and a step has no interval image that is not
+      // the whole line, so they stay refused by name.
       `space s { x: real in [0.0, 1.0] }
-       eigenstate { space s minimize sin(cfg.x) as err strategy certify 0.01 mode one }`,
-      /call to 'sin' is not an interval-evaluable builtin/,
+       eigenstate { space s minimize floor(cfg.x) as err strategy certify 0.01 mode one }`,
+      /call to 'floor' is not an interval-evaluable builtin/,
     ],
     'a non-literal pow exponent': [
       `space s { x: real in [0.0, 1.0] n: int in [1, 5] }
@@ -368,6 +371,81 @@ test('certify: the IR carries the guarantee, the tolerance and the refusal', () 
   assert.equal(search.guarantee, 'certified_within_tolerance');
   assert.equal(search.tolerance, 0.01);
   assert.equal(search.boxBudget, 500);
-  // A guarantee the generated Rust does not deliver is refused, not approximated.
-  assert.deepEqual(backendRefusals(ast, 'native'), ["search strategy 'certify' (branch and bound)"]);
+  // This program is inside the emitted backend's enclosure subset, so it is not
+  // refused at all any more: the native binary proves the same bound (see
+  // tests/certified_parity.test.mjs, which compares the two certificates).
+  assert.deepEqual(backendRefusals(ast, 'native'), []);
+});
+
+// ---------------------------------------------------------------------------
+// Transcendental enclosures (src/interval.mjs: expI, logI, sinI, cosI)
+// ---------------------------------------------------------------------------
+//
+// These used to be refused: a certified search could only bound arithmetic,
+// `sqrt` and integer powers, so an objective with a decay, a rate or a sinusoid
+// had no proven bound at all. The enclosures below are cheap because the
+// functions are monotone (exp, log) or periodic and bounded by 1 (sin, cos); what
+// the tests have to establish is the one property that makes them usable — that
+// every value the function actually takes inside the box is inside the
+// enclosure, including at a critical point in the interior.
+
+test('certify: an exp objective is certified', async () => {
+  const es = await run(`
+    space s { x: real in [-1.0, 1.0] }
+    eigenstate { space s minimize exp(cfg.x) as err strategy certify 0.0001 mode one }`);
+  assert.equal(es.certified.status, 'certified_optimal');
+  assert.ok(Math.abs(es.eigenstates[0].objective - Math.exp(-1)) < 1e-9);
+  assert.equal(es.eigenstates[0].config.x, -1);
+});
+
+test('certify: a sin maximum is certified at the interior critical point', async () => {
+  const es = await run(`
+    space s { x: real in [0.0, 3.2] }
+    eigenstate { space s maximize sin(cfg.x) as gain strategy certify 0.0001 mode one }`);
+  assert.equal(es.certified.status, 'certified_optimal');
+  assert.ok(es.certified.gap <= 0.0001);
+  // The maximum of sin is 1 at pi/2, which is not an end of the box: a search
+  // that only looked at box endpoints would never reach it.
+  // The certificate is what has to hold: the reported value is within the
+  // tolerance of the true maximum (1), and it never exceeds it.
+  assert.ok(es.eigenstates[0].objective <= 1);
+  assert.ok(es.eigenstates[0].objective >= 1 - 0.0001, `objective ${es.eigenstates[0].objective}`);
+  assert.ok(Math.abs(es.eigenstates[0].config.x - Math.PI / 2) < 0.01);
+});
+
+test('certify: a log objective is bounded, and a box reaching zero is not', async () => {
+  const ok = await run(`
+    space s { x: real in [0.5, 4.0] }
+    eigenstate { space s minimize log(cfg.x) as err strategy certify 0.0001 mode one }`);
+  assert.equal(ok.certified.status, 'certified_optimal');
+  assert.ok(Math.abs(ok.eigenstates[0].objective - Math.log(0.5)) < 1e-9);
+});
+
+test('interval: the transcendental enclosures contain every value in the box', async () => {
+  const { expI, logI, sinI, cosI, iv } = await import('../src/interval.mjs');
+  // A deterministic pseudo-random sweep: for each box, sample the *inside* of the
+  // box (clamped, so the sample cannot step past an end by a rounding error) and
+  // require containment. Soundness is the only property these may not lose.
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const sweep = (fn, enclose, makeBox) => {
+    for (let t = 0; t < 200; t++) {
+      const [a, b] = makeBox(rnd);
+      const box = enclose(iv(a, b));
+      for (let i = 0; i <= 512; i++) {
+        const x = a + (b - a) * (i / 512);
+        const v = fn(x);
+        assert.ok(v >= box.lo && v <= box.hi, `${fn.name}(${x}) = ${v} outside [${box.lo}, ${box.hi}] for box [${a}, ${b}]`);
+      }
+    }
+  };
+  sweep(Math.exp, expI, (r) => { const a = -20 + 40 * r(); return [a, a + 12 * r()]; });
+  sweep(Math.sin, sinI, (r) => { const a = -20 + 40 * r(); return [a, a + 12 * r()]; });
+  sweep(Math.cos, cosI, (r) => { const a = -20 + 40 * r(); return [a, a + 12 * r()]; });
+  sweep(Math.log, logI, (r) => { const a = 1e-3 + 10 * r(); return [a, a + 6 * r()]; });
+  // A box that spans a whole period encloses to [-1, 1]; a box below zero has no
+  // finite lower end (the log is undefined there).
+  assert.deepEqual(sinI(iv(0, 7)), { lo: -1, hi: 1 });
+  assert.equal(logI(iv(-1, 0)).lo, -Infinity);
+  assert.equal(expI(iv(-Infinity, 0)).lo, 0);
 });

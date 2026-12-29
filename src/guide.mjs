@@ -235,12 +235,18 @@ Objectives must be finite: a NaN or infinite objective is refused.`,
 Total, considered and admissible are reported separately, so "how big is the
 space" and "how much did we look at" are never the same number.
 
-The native backend implements grid and subsample and refuses \`certify\` by
-name: a proof is not a knob on a sampler. If a program's only acceptable
-answer is a certified one, run it in the interpreter.
+The native backend emits all three strategies, \`certify\` included: the emitted
+binary runs the same best-first box search over the same outward-rounded
+enclosures, and reports the same gap, box counts and claim sentence
+(\`tests/certified_parity.test.mjs\` compares the two certificates field by
+field). What it still refuses — by name, with the reason, from the IR and before
+any toolchain — is the part of a proof it cannot carry: a discrete dimension
+(there is no variant set in the emitted enclosure), a second objective, a user
+function inside the objective, and a builtin outside the enclosure set.
 
-The enclosures cover + - * / sqrt; exp/sin/cos/log/floor/ceil are not
-enclosable yet, and a certified search refuses a program that needs them.`,
+The enclosures cover + - * / sqrt pow exp log sin cos; floor and ceil are step
+functions with no interval image that is not the whole line, so a certified
+search refuses a program that needs them.`,
   },
 
   capabilities: {
@@ -306,7 +312,9 @@ of" without a digest implementation of its own, and the block matches the
 interpreter's byte for byte.
 
 Refused by name, never silently dropped: admit, refuse, observe, fit, provide,
-race, par, service, len, push, non-range for iterables, and \`strategy certify\`.
+race, par, service, len, push, non-range for iterables, and the certified-search
+subset above (a discrete dimension, a second objective, an unenclosable
+expression).
 Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower; what the checker
 refuses is an element type the backend cannot copy element-wise (records,
 strings).

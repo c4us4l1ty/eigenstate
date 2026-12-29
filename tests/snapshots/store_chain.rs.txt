@@ -88,6 +88,19 @@ fn eig_store_replay(name: &str) -> i64 {
 }
 
 
+struct EigCert {
+    method: &'static str,
+    tolerance: f64,
+    budget: usize,
+    gap: f64,
+    boxes: usize,
+    splits: usize,
+    evaluated: usize,
+    remaining: usize,
+    pruned_by_bound: usize,
+    pruned_infeasible: usize,
+    status: &'static str,
+}
 fn main() {
     EIG_STORE_log.with(|s| { let _ = s.borrow().lines.len(); });
     eig_user_main();

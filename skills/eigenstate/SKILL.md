@@ -246,10 +246,14 @@ Offset units (`degC`) do not exist; there is no conversion function to call.
 | `subsample k` | `best_of_k_sampled_points`, without materialising the space |
 | `certify <tol> [budget]` | `certified_optimal_within_tolerance`, or an honest `certified_gap` |
 
-`certify` is interval branch and bound over the whole space, and it is
-**interpreter-only**: the native backend refuses it by name, because a proof is
-not a knob on a sampler. Enclosures cover `+ - * / sqrt`; `exp sin cos log
-floor ceil` are not enclosable yet.
+`certify` is interval branch and bound over the whole space, and **both engines
+run it**: the generated Rust carries its own outward-rounded intervals, box
+splitting, heap and stopping rule, and `tests/certified_parity.test.mjs` compares
+the two certificates field by field. Enclosures cover `+ - * / sqrt pow exp log
+sin cos`; `floor ceil` are not enclosable (a step function's interval image is
+the whole line). The emitted backend refuses a certified search over a discrete
+dimension, with a second objective, or over a builtin outside that set, naming
+the reason — `compile --support` answers before a toolchain is involved.
 
 ## What the native backend refuses (by name, never silently)
 

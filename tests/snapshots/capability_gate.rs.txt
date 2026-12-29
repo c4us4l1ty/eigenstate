@@ -12,6 +12,19 @@ fn eig_user_main() {
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
 
+struct EigCert {
+    method: &'static str,
+    tolerance: f64,
+    budget: usize,
+    gap: f64,
+    boxes: usize,
+    splits: usize,
+    evaluated: usize,
+    remaining: usize,
+    pruned_by_bound: usize,
+    pruned_infeasible: usize,
+    status: &'static str,
+}
 fn main() {
     eig_user_main();
 }

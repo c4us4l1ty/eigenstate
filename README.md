@@ -102,7 +102,7 @@ registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs (375 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity (393 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -171,6 +171,19 @@ evaluates the enumerated space, `subsample k` evaluates `k` seeded points, and
 space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
 an honest `certified_gap` when its budget runs out, instead of ranking a sample
 and calling it optimal. Example: `examples/certified_beam.es`.
+
+All three run in both engines, and the certified one proves the *same* bound:
+the generated Rust carries its own outward-rounded interval arithmetic, the same
+box splitting, the same best-first heap and the same stopping rule, and
+`tests/certified_parity.test.mjs` compares the two certificates field by field —
+status, gap, boxes, splits, evaluations, prunes, incumbent and claim sentence.
+Two engines that proved different bounds and both called them proven would be
+worse than one engine that proved anything. What the emitted backend still
+refuses, by name and before a toolchain is involved, is the part of a proof it
+cannot carry: a discrete dimension, a second objective, and objectives using
+`exp`/`log`/`sin`/`cos`, which the interpreter encloses and the emitted backend
+does not (its libm is not the interpreter's, and two one-ulp disagreements would
+be two different "proven" gaps).
 
 The Rust backend now reads the IR and nothing else: structure, metadata, types,
 folded dimension bounds and expression/statement bodies all live in ESIR, and a

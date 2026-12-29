@@ -23,10 +23,14 @@
 // gap of at most 1e-5, in ~100 boxes and ~330 exact evaluations, none of which
 // is a sample of a grid the search was restricted to.
 //
-// Run it with `eigenstate solve examples/certified_beam.es`. The native backend
-// refuses this program by name: branch and bound is a search algorithm, not a
-// sampler knob, and `eigenstate compile --support` says so before any Rust
-// toolchain is involved.
+// Run it with `eigenstate solve examples/certified_beam.es`, or compile it:
+// `eigenstate compile examples/certified_beam.es` emits the same branch and
+// bound in Rust — its own outward-rounded interval arithmetic, the same box
+// splitting and the same stopping rule — and the binary reports the same
+// certificate, down to the last digit of the gap (109 boxes, 335 evaluations,
+// gap 9.76562500000066e-6). `tests/certified_parity.test.mjs` compares the two
+// field by field, because two engines that prove different bounds and both call
+// them proven would be worse than one engine that proves anything.
 
 space beam {
     // Section dimensions, in metres.

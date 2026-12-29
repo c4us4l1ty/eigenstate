@@ -41,10 +41,10 @@ const UPDATE = process.argv.includes('--update');
 // to check and to have a snapshot.
 const DELIBERATELY_NOT_LOWERED = {
   'orbital_wrong_units.es': 'a dimensional error, refused by the checker',
-  // `strategy certify` is interval branch and bound, a whole search algorithm
-  // rather than a sampler the generated Rust can be pointed at. The refusal is
-  // in BACKEND_SUPPORT.refusedStrategies and is reported by `compile --support`.
-  'certified_beam.es': "search strategy 'certify' (branch and bound)",
+  // `strategy certify` used to be on this list: interval branch and bound was
+  // the interpreter's alone. The generated Rust now emits the same search, so
+  // the program is snapshotted like any other — the certificate itself is
+  // compared field by field in tests/certified_parity.test.mjs.
   // The unit-conversion refusal: `real<km> + real<m>` is refused by the
   // checker (same dimension, different units), with the fix in the message.
   'units_mixed_refused.es': 'a unit error, refused by the checker',

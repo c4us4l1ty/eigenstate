@@ -61,13 +61,40 @@ fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
     }
 }
 fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }
+fn eig_json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
 
+struct EigCert {
+    method: &'static str,
+    tolerance: f64,
+    budget: usize,
+    gap: f64,
+    boxes: usize,
+    splits: usize,
+    evaluated: usize,
+    remaining: usize,
+    pruned_by_bound: usize,
+    pruned_infeasible: usize,
+    status: &'static str,
+}
 fn eig_check_0_fast_enough_0(cfg: &EigSpace_cruise) -> bool { ((cfg.distance / cfg.time) >= 1.0f64) }
 fn eig_constraint_0_fast_enough(cfg: &EigSpace_cruise) -> bool { eig_check_0_fast_enough_0(cfg) }
 fn eig_check_0_long_enough_0(cfg: &EigSpace_cruise) -> bool { (cfg.distance >= ((600.0f64) * 0.001f64)) }
 fn eig_constraint_0_long_enough(cfg: &EigSpace_cruise) -> bool { eig_check_0_long_enough_0(cfg) }
 fn eig_objective_0_0(cfg: &EigSpace_cruise) -> f64 { (cfg.time) as f64 }
-fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_cruise, [f64; 1])>, Option<String>) {
+fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_cruise, [f64; 1])>, Option<String>, Option<EigCert>) {
     let grid = eig_grid_cruise();
     let total = eig_grid_len_cruise(&grid);
     let idx: Vec<usize> = (0..total).collect();
@@ -81,7 +108,7 @@ fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_cruise, [f64; 1])>, Opt
         for (j, v) in values.iter().enumerate() {
             if !v.is_finite() {
                 let names: [&str; 1] = ["time"];
-                return (total, considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)));
+                return (Some(total), considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)), None);
             }
         }
         scored.push((cfg0.clone(), values));
@@ -89,20 +116,20 @@ fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_cruise, [f64; 1])>, Opt
     let admissible = scored.len();
     scored.sort_by(|a, b| eig_cmp(a.1[0], b.1[0], false));
     scored.truncate(1);
-    (total, considered, admissible, scored, None)
+    (Some(total), considered, admissible, scored, None, None)
 }
 
 fn main() {
     eig_user_main();
     {
-        let (total, considered, admissible, result, search_error) = eig_search_0();
+        let (total, considered, admissible, result, search_error, _certified) = eig_search_0();
         if let Some(e) = search_error {
-            println!("{{\"space\":\"cruise\",\"profile\":null,\"mode\":\"one\",\"resolution\":16,\"error\":\"{}\"}}", e);
+            println!("{{\"space\":\"cruise\",\"profile\":null,\"mode\":\"one\",\"resolution\":16,\"error\":\"{}\"}}", eig_json_escape(&e));
             std::process::exit(1);
         }
         let mut js = String::new();
         js.push_str("{\"space\":\"cruise\",\"profile\":null,\"mode\":\"one\",\"resolution\":16,\"total\":");
-        js.push_str(&total.to_string());
+        match total { Some(t) => js.push_str(&t.to_string()), None => js.push_str("null") }
         js.push_str(",\"considered\":");
         js.push_str(&considered.to_string());
         js.push_str(",\"admissible\":");
