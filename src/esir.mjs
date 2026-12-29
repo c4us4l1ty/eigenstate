@@ -118,6 +118,10 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'Number': case 'String': case 'Bool': return;
       case 'Ident': return;
       case 'Cast': visitExpr(e.expr); return;
+      // A unit conversion the checker inserted. It is an ordinary value
+      // expression: no effect, no dependency, nothing to record beyond its
+      // operand (the factor and the units travel with the node itself).
+      case 'Convert': visitExpr(e.expr); return;
       case 'Unary': visitExpr(e.operand); return;
       case 'Binary': visitExpr(e.left); visitExpr(e.right); return;
       case 'Field': {

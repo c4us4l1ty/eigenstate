@@ -186,11 +186,16 @@ v0.2 does not prevent it.
 ESIR v0.1 records the intended fix without claiming it: a `Quantity` is
 `(value, unit)`; arithmetic on quantities must reconcile scale factors; a bare
 `real<km>` is a *dimensioned number* with an implicit unit annotation, not a
-quantity. Until conversion is implemented, the honest statement is:
+quantity. As of the 2026-12-29 units gate the implemented language does reconcile
+scale factors — explicitly, at the points where a type declares a unit, and by
+refusing `+`/`-` across units rather than guessing — so the statement below is
+history, kept because the spec is a record of what was true when it was written.
+See `docs/ESIR-v0.2.md` §1.14 for the implemented rule, the `Convert` node and
+what is still absent (offset units, an explicit conversion function):
 
 > **Dimension checking in v0.2 detects dimensional inconsistency, not unit
-> mismatch.** `km` vs `m` is undetected. Do not rely on it for magnitude
-> correctness.
+> mismatch** *(as of ESIR v0.1; superseded by ESIR-v0.2 §1.14)*. `km` vs `m` is
+> undetected. Do not rely on it for magnitude correctness.
 
 ## 5. Transformation semantics
 

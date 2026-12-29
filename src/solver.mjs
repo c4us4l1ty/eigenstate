@@ -79,7 +79,11 @@ export function enumerateSpace(space, resolution = 16) {
 function sampleDim(dim, resolution) {
   // enum dims store their variants as { enum: [...] } rather than a string type
   if (dim.type && dim.type.enum) return dim.type.enum;
-  switch (dim.type) {
+  // A dimension may carry a unit (`real<km>`), in which case its type is
+  // `{ base, unit }`; the sampling itself is unchanged — bounds and step are in
+  // that unit, which is why no factor appears here.
+  const base = typeof dim.type === 'string' ? dim.type : (dim.type && dim.type.base);
+  switch (base) {
     case 'bool': return [false, true];
     case 'int': {
       // Resolution-aware sampling, shared verbatim with the Rust codegen

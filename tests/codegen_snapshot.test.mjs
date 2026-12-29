@@ -45,6 +45,9 @@ const DELIBERATELY_NOT_LOWERED = {
   // rather than a sampler the generated Rust can be pointed at. The refusal is
   // in BACKEND_SUPPORT.refusedStrategies and is reported by `compile --support`.
   'certified_beam.es': "search strategy 'certify' (branch and bound)",
+  // The unit-conversion refusal: `real<km> + real<m>` is refused by the
+  // checker (same dimension, different units), with the fix in the message.
+  'units_mixed_refused.es': 'a unit error, refused by the checker',
 };
 
 // Not v0.2 programs at all: the pilot's line-oriented corpus, kept as the M0

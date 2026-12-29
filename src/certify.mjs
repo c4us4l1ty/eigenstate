@@ -34,7 +34,7 @@
 
 import {
   iv, singleton, add, sub, mul, divi, neg, absI, minI, maxI, sqrtI, powInt,
-  isPoint, width, mid, WHOLE, overlaps, nextDown, nextUp,
+  isPoint, width, mid, WHOLE, overlaps, nextDown, nextUp, scale,
 } from './interval.mjs';
 import { foldConstant } from './fold.mjs';
 
@@ -77,6 +77,10 @@ export function certifyBlocker(node, ctx = {}) {
       return `identifier '${node.name}' is not a dimension, constant or profile field`;
     }
     case 'Cast':
+      return certifyBlocker(node.expr, ctx);
+    case 'Convert':
+      // A unit conversion is a constant factor, so an enclosure survives it
+      // exactly: the interval is scaled outward.
       return certifyBlocker(node.expr, ctx);
     case 'Field': {
       const obj = node.object;
@@ -194,6 +198,8 @@ export function evalEnclosure(node, env) {
     }
     case 'Cast':
       return evalEnclosure(node.expr, env);
+    case 'Convert':
+      return ivv(scale(asIv(evalEnclosure(node.expr, env), 'unit conversion'), node.factor));
     case 'Field': {
       const obj = node.object;
       if (obj && obj.kind === 'Ident' && obj.name === 'profile' && env.has('profile')) {

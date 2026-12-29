@@ -18,7 +18,7 @@ function mulberry32(a) {
 
 export const EFFECT_VARIANTS = ['admit', 'observe', 'fit', 'replay', 'service', 'all'];
 
-export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused'];
+export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused'];
 
 /** Generate one program from a seed. */
 export function generate(seed) {
@@ -34,6 +34,7 @@ export function generate(seed) {
     case 'strings': return generateStrings(rnd, pick, seed);
     case 'recursion': return generateRecursion(rnd, pick, int, seed);
     case 'dims': return generateDims(rnd, pick, int, seed);
+    case 'units': return generateUnits(rnd, pick, int, seed);
     case 'memo': return generateMemo(rnd, pick, int, seed);
     case 'strategy': return generateStrategy(rnd, pick, int, seed);
     case 'enum_search': return generateEnumSearch(rnd, pick, int, seed);
@@ -177,9 +178,10 @@ function generateDims(rnd, pick, int, seed) {
   const a = `${int(1, 9)}.0`;
   const b = `${int(2, 9)}.0`;
   const variant = pick(['speed', 'sum', 'area', 'compare', 'sqrt_len']);
-  // Units live in types (`real<km>`), not as value multipliers: `1.0 * km` is
-  // not in the grammar. The generator states the dimension in the signature
-  // and lets the checker enforce it through the body.
+  // Units live in types (`real<km>`) and, since unit conversion landed, may also
+  // suffix a literal (`5 min`). The `units` shape below exercises the
+  // conversions themselves; here the dimension is stated in the signature and
+  // the checker enforces it through the body.
   const src = {
     speed: `fn speed(d: real<km>, t: real<s>) -> real<km/s> { return d / t }
 fn main { print speed(${a}, ${b}) print speed(${b}, ${a}) }`,
@@ -195,6 +197,36 @@ fn main { print side(${a}) }`,
   return {
     shape: 'dims',
     src: `${header(seed, `dims: ${variant}`)}${src}\n`,
+  };
+}
+
+/**
+ * Unit conversion (SYNTAX-v0.2 §3.1). Every variant converts across a real
+ * boundary — km/m, min/s, a compound km/min -> m/s — so the two engines have to
+ * agree on the *multiplied* value, not just on a value both read from the same
+ * annotation. Both directions appear because `x * 1000` and `x * 0.001` round
+ * differently from each other, and a conversion is one multiplication in the
+ * IR, so any disagreement is a disagreement about that multiplication.
+ */
+function generateUnits(rnd, pick, int, seed) {
+  const a = int(1, 9);
+  const b = int(2, 9);
+  // No search variant here on purpose: a search's evidence is compared as JSON
+  // by the harness, and that comparison is its own shape (`search`, `strategy`).
+  // Unit conversions inside a constraint are covered by tests/units.test.mjs,
+  // which compares both engines on a unit-typed search directly.
+  const variant = pick(['to_m', 'to_km', 'minutes', 'compound', 'literal_suffix', 'record_field']);
+  const src = {
+    to_m: `fn conv(a: real<km>) -> real<m> { return a }\nfn main { print conv(${a}.0) print conv(${a}.5) }`,
+    to_km: `fn conv(a: real<m>) -> real<km> { return a }\nfn main { print conv(${a}00.0) print conv(${a}.5) }`,
+    minutes: `fn secs(t: real<min>) -> real<s> { return t }\nfn main { print secs(${a}.0) print secs(${a}.25) }`,
+    compound: `fn pace(d: real<km>, t: real<min>) -> real<m/s> { return d / t }\nfn main { print pace(${a}.0, ${b}.0) }`,
+    literal_suffix: `fn main {\n  let x: real<m> = ${a} km\n  let y: real<km> = ${b}00 m\n  let t: real<s> = ${a} min\n  print x\n  print y\n  print t\n}`,
+    record_field: `record Leg { length: real<km>, duration: real<s> }\nfn main {\n  let l = Leg { length: ${a}00 m, duration: ${b} min }\n  print l.length\n  print l.duration\n}`,
+  }[variant];
+  return {
+    shape: 'units',
+    src: `${header(seed, `units: ${variant}`)}${src}\n`,
   };
 }
 

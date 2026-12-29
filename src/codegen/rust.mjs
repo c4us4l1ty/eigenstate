@@ -146,6 +146,10 @@ export function compileRust(ast, options = {}) {
       case 'enumlit': return `"${escString(node.variant)}"`;
       case 'ident': return escIdent(node.name);
       case 'cast': return `(${expr(node.e)} as f64)`;
+      // Unit conversion (§1.14): one multiplication by a compile-time factor.
+      // The literal is emitted with the same shortest-round-trip formatting as
+      // every other float, so JS and Rust multiply by the identical double.
+      case 'convert': return `((${expr(node.e)}) * ${f64lit(node.factor)})`;
       case 'unary': return node.op === '!' ? `!(${expr(node.e)})` : `-(${expr(node.e)})`;
       case 'binary': {
         if (node.op === '%') return `eig_mod(${expr(node.l)}, ${expr(node.r)})`;

@@ -18,7 +18,10 @@
 //
 // A dimension is a Map<base, exponent> as in units.mjs (empty = dimensionless).
 
-import { parseUnit, sameUnit, addUnit, subUnit, unitToString, UNIT_DIMS } from './units.mjs';
+import {
+  parseUnit, sameUnit, addUnit, subUnit, unitToString, UNIT_DIMS,
+  unitScale, mulUnitStr, divUnitStr, powUnitStr, mulScale, divScale, powScale, sqrtScale,
+} from './units.mjs';
 import { foldConstant } from './solver.mjs';
 import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './certify.mjs';
 import { describeExpr } from './exprtext.mjs';
@@ -34,8 +37,28 @@ function cloneDim(d) { return d ? new Map(d) : null; }
 
 // Canonical type constructors. A type is { base, dim?, record?, enumType?, variants? }.
 const T_ANY = { base: 'any' };
-const T_INT = () => ({ base: 'int', dim: dimless() });
-const T_REAL = () => ({ base: 'real', dim: dimless() });
+const T_INT = () => T_NUM('int', dimless());
+const T_REAL = () => T_NUM('real', dimless());
+
+// A numeric type carries three things: the base, the dimension vector (what the
+// quantity *is*) and — when the checker can track it — the unit string and its
+// SI scale (which numbers the value is written in). `km` and `m` share the
+// dimension `L` and differ only in that last pair, which is what unit
+// conversion (below) acts on. `scale` is null only when the unit names something
+// with no known factor; a scale is never guessed.
+function T_NUM(base, dim, unit = null, scale = undefined) {
+  const u = unit || null;
+  const s = scale !== undefined ? scale : (u ? unitScale(u) : 1);
+  return { base, dim, unit: u, scale: s };
+}
+
+/** `real<km>` when the unit is known, otherwise the dimension-based spelling. */
+function unitLabel(t) {
+  if (!t) return 'void';
+  if (!isNumeric(t)) return typeToString(t);
+  if (t.unit) return `${t.base}<${t.unit}>`;
+  return typeToString(t);
+}
 const T_BOOL = () => ({ base: 'bool' });
 const T_STRING = () => ({ base: 'string' });
 const T_RANGE = () => ({ base: 'range' });
@@ -393,6 +416,10 @@ export function checkProgram(ast) {
     // integer-valued literal, the expected base).
     const core = isLiteralish(node);
     if (!core || !isNumeric(expected)) return node;
+    // A literal that already names a unit keeps it: `5 min` is a time in
+    // minutes, and relabelling it as seconds would change the number 5.
+    // The conversion (if one is needed) is inserted by `applyConversion`.
+    if (literalUnit(node)) return node;
     if (expected.base === 'int') {
       if (!Number.isInteger(core.value)) {
         err(`literal ${core.value} cannot be an int`);
@@ -408,28 +435,112 @@ export function checkProgram(ast) {
       }
       if (node._type?.base === 'real') {
         // e.g. 2.0 used where int expected: retype the core.
-        setTypeDeep(node, { base: 'int', dim: cloneDim(expected.dim) });
+        setTypeDeep(node, T_NUM('int', cloneDim(expected.dim), expected.unit, expected.scale));
         return node;
       }
     }
-    setTypeDeep(node, { base: node._type?.base === 'real' && expected.base === 'real' ? 'real' : (node._type?.base || expected.base), dim: cloneDim(expected.dim) });
+    setTypeDeep(node, T_NUM(
+      node._type?.base === 'real' && expected.base === 'real' ? 'real' : (node._type?.base || expected.base),
+      cloneDim(expected.dim), expected.unit, expected.scale));
     if (expected.base === 'real') return promote(node, 'real');
     return node;
   }
 
+  /** The unit a literal spells out (`5 min`), or null when it spells none. */
+  function literalUnit(node) {
+    if (!node) return null;
+    if (typeof node.unit === 'string' && node.unit) return node.unit;
+    if (node.kind === 'Cast') return literalUnit(node.expr);
+    if (node.kind === 'Unary' && node.op === '-') return literalUnit(node.operand);
+    return null;
+  }
+
   function setTypeDeep(node, t) {
     node._type = t;
-    if (node.kind === 'Cast') setTypeDeep(node.expr, node.expr._type?.base === 'real' || t.base === 'real' ? { ...node.expr._type, dim: cloneDim(t.dim) } : t);
+    if (node.kind === 'Cast') setTypeDeep(node.expr, node.expr._type?.base === 'real' || t.base === 'real' ? { ...node.expr._type, dim: cloneDim(t.dim), unit: t.unit, scale: t.scale } : t);
     else if (node.kind === 'Unary' && node.op === '-') setTypeDeep(node.operand, t);
   }
 
   function promote(node, toBase) {
     if (!node._type || node._type.base === toBase || node._type.base === 'any') return node;
     if (toBase === 'real' && node._type.base === 'int') {
-      const cast = { kind: 'Cast', to: 'real', expr: node, _type: { base: 'real', dim: cloneDim(node._type.dim) } };
+      const cast = { kind: 'Cast', to: 'real', expr: node, _type: T_NUM('real', cloneDim(node._type.dim), node._type.unit, node._type.scale) };
       return cast;
     }
     return node;
+  }
+
+  // ---------------------------------------------------------- unit conversion
+  //
+  // The conversion itself is a node, not a runtime decision: the checker knows
+  // both units at check time, so it inserts `value * factor` with a constant
+  // factor and both engines execute the same single multiplication. That is the
+  // same discipline as int->real promotion ("no implicit coercions downstream of
+  // the checker"), and it is why `km`/`m` cannot drift between engines.
+
+  /**
+   * The factor taking a value of type `from` into type `to`.
+   *
+   * null  — no conversion needed (same unit, or the same scale under two
+   *         spellings such as `J` and `N*m`);
+   * false — a conversion *is* needed and the factor is not known; the error has
+   *         been reported and the caller must leave the tree alone;
+   * n     — multiply by n.
+   */
+  function conversionFactor(from, to, what) {
+    if (!isNumeric(from) || !isNumeric(to)) return null;
+    if (!from.dim || !to.dim) return null;
+    if (!sameUnit(from.dim, to.dim)) return null; // dimension errors are the caller's
+    if ((from.unit || null) === (to.unit || null)) return null;
+    if (from.scale === null || from.scale === undefined || to.scale === null || to.scale === undefined) {
+      const unknown = (from.scale === null || from.scale === undefined) ? from.unit : to.unit;
+      err(`${what}: cannot convert ${unitLabel(from)} to ${unitLabel(to)} — no known conversion factor for '${unknown}'`);
+      return false;
+    }
+    const factor = from.scale / to.scale;
+    // Different spellings with the same scale (`J` and `N*m`, `m/s` and `m*s^-1`)
+    // are the same numbers, so there is nothing to insert.
+    return factor === 1 ? null : factor;
+  }
+
+  /** Wrap `node` in an explicit conversion, or report why it cannot be done. */
+  function applyConversion(node, expected, what) {
+    const factor = conversionFactor(node._type, expected, what);
+    if (factor === null || factor === false) return node;
+    if (expected.base === 'int') {
+      err(`${what}: converting ${unitLabel(node._type)} to ${unitLabel(expected)} would scale an integer; declare the target as real`);
+      return node;
+    }
+    return {
+      kind: 'Convert',
+      expr: node,
+      factor,
+      from: node._type.unit || null,
+      to: expected.unit || null,
+      _type: T_NUM(expected.base, cloneDim(expected.dim), expected.unit, expected.scale),
+    };
+  }
+
+  /**
+   * Refuse `a + b` (or `%`) across two units of the same dimension.
+   *
+   * Exactly one unit normally survives such an operation, so the checker would
+   * be guessing which one the author meant — and the guess hides a factor of
+   * 1000 inside a result. The message carries a concrete repair, using the
+   * right operand's own text so it can be pasted back into the program.
+   *
+   * @returns {boolean} true when a diagnostic was emitted.
+   */
+  function refuseUnitMix(op, lt, rt, rightNode) {
+    if ((lt.unit || null) === (rt.unit || null)) return false;
+    // Same scale under a different spelling (`J` vs `N*m`) is the same number.
+    if (lt.scale !== null && rt.scale !== null && lt.scale === rt.scale) return false;
+    const targetUnit = lt.unit || rt.unit || 'target';
+    const stem = rightNode && rightNode.kind === 'Ident' ? rightNode.name : 'rhs';
+    const value = rightNode ? describeExpr(rightNode) : '…';
+    const hint = `let ${stem}_in_${targetUnit}: ${unitLabel(lt)} = ${value}`;
+    err(`operator '${op}': cannot combine ${unitLabel(lt)} and ${unitLabel(rt)} — same dimension, different units; convert one of them first, e.g. '${hint}'`);
+    return true;
   }
 
   // Check `node` against `expected`; returns possibly-wrapped node.
@@ -444,11 +555,12 @@ export function checkProgram(ast) {
         err(`${what}: dimension mismatch — expected ${typeToString(expected)}, got ${typeToString(t2)}`);
         return out;
       }
-      if (expected.base === 'real' && t2.base === 'int') return promote(out, 'real');
+      const promoted = expected.base === 'real' && t2.base === 'int' ? promote(out, 'real') : out;
       if (expected.base === 'int' && t2.base === 'real') {
         err(`${what}: expected int, got real (${typeToString(t2)})`);
+        return promoted;
       }
-      return out;
+      return applyConversion(promoted, expected, what);
     }
     if (expected.base === 'enum' && t.base === 'enumlit') {
       if (t.enumType !== expected.enumType) {
@@ -481,13 +593,30 @@ export function checkProgram(ast) {
         // afterwards, via literalAdopt/promote.
         const fitsI64 = Number.isInteger(node.value) && Math.abs(node.value) <= 2 ** 63;
         node._type = (node.isReal || !fitsI64) ? T_REAL() : T_INT();
+        // A literal may name its own unit (`5 min`, `9800 km`). Its type is then
+        // that unit — not the position's — so a differing target converts at the
+        // boundary rather than reinterpreting the number.
+        if (node.unit) {
+          // A number written with a unit is a measurement, so it is real: an
+          // `int<km>` would refuse every conversion for fear of truncation, and
+          // `1 km + 1 m` is a question about units, not about integers.
+          const dim = parseUnitChecked(node.unit, err, `literal '${node.value} ${node.unit}'`);
+          node._type = T_NUM('real', dim || dimless(), node.unit, dim ? unitScale(node.unit) : null);
+        }
         return node;
       }
       case 'String': node._type = T_STRING(); return node;
       case 'Bool': node._type = T_BOOL(); return node;
+      case 'Convert': {
+        // Already inserted by a previous check pass; re-checking must not scale
+        // it twice (the factor is a property of the node, not of the pass).
+        node.expr = checkExpr(node.expr, env, opaque);
+        node._type = T_NUM(node._type.base, cloneDim(node._type.dim), node._type.unit, node._type.scale);
+        return node;
+      }
       case 'Cast': {
         node.expr = checkExpr(node.expr, env, opaque);
-        node._type = { base: node.to, dim: cloneDim(node.expr._type?.dim) };
+        node._type = T_NUM(node.to, cloneDim(node.expr._type?.dim), node.expr._type?.unit, node.expr._type?.scale);
         return node;
       }
       case 'Ident': {
@@ -640,7 +769,7 @@ export function checkProgram(ast) {
       l = promote(l, 'real');
       r = promote(r, 'real');
     }
-    return [l, r, { base, dim: cloneDim(l._type.dim) }];
+    return [l, r, T_NUM(base, cloneDim(l._type.dim), l._type.unit, l._type.scale)];
   }
 
   function checkBinary(node, env, opaque) {
@@ -658,7 +787,8 @@ export function checkProgram(ast) {
       if (lt?.base === 'any' || rt?.base === 'any') { node.left = l; node.right = r; node._type = T_BOOL(); return node; }
       if (isNumeric(lt) && isNumeric(rt)) {
         const [l2, r2] = unifyNumericPair(node, env, opaque, op);
-        node.left = l2; node.right = r2;
+        node.left = l2;
+        node.right = (l2._type?.base === 'any') ? r2 : applyConversion(r2, l2._type, `right operand of '${op}'`);
         if (!sameUnit(l2._type.dim, r2._type.dim)) {
           err(`operator '${op}': dimension mismatch — ${typeToString(l2._type)} vs ${typeToString(r2._type)}`);
         }
@@ -681,7 +811,12 @@ export function checkProgram(ast) {
     }
     if (op === '<' || op === '>' || op === '<=' || op === '>=') {
       const [l, r, promoted] = unifyNumericPair(node, env, opaque, op);
-      node.left = l; node.right = r;
+      node.left = l;
+      // A comparison produces a boolean, so converting one side into the other's
+      // unit changes no stored number — it is a statement about the same
+      // physical quantities. This is what makes `cfg.x > 0.5 km` mean what it
+      // says when `cfg.x` is typed in metres.
+      node.right = promoted === T_ANY ? r : applyConversion(r, l._type, `right operand of '${op}'`);
       if (promoted !== T_ANY && !sameUnit(l._type.dim, r._type.dim)) {
         err(`operator '${op}': dimension mismatch — ${typeToString(l._type)} vs ${typeToString(r._type)}`);
       }
@@ -696,6 +831,13 @@ export function checkProgram(ast) {
         node._type = T_ANY_DIFF();
         return node;
       }
+      // Unlike a comparison, `+` produces a number, and which unit that number
+      // is in is a decision. The checker refuses to make it silently: the
+      // difference between `1 km` and `1 m` is a factor of 1000 hidden inside a
+      // result, which is exactly the class of bug units exist to prevent.
+      // (Same scale under a different spelling — `J` vs `N*m` — is the same
+      // number and passes.)
+      if (promoted !== T_ANY) refuseUnitMix(op, l._type, r._type, node.right);
       node._type = promoted === T_ANY ? T_ANY : promoted;
       return node;
     }
@@ -710,7 +852,9 @@ export function checkProgram(ast) {
       const base = (l._type.base === 'real' || r._type.base === 'real') ? 'real' : 'int';
       if (base === 'real') { l = promote(l, 'real'); r = promote(r, 'real'); }
       node.left = l; node.right = r;
-      node._type = { base, dim: addUnit(l._type.dim, r._type.dim) };
+      node._type = T_NUM(base, addUnit(l._type.dim, r._type.dim),
+        mulUnitStr(l._type.unit, r._type.unit),
+        mulScale(l._type.scale, r._type.scale));
       return node;
     }
     if (op === '/') {
@@ -723,7 +867,9 @@ export function checkProgram(ast) {
       }
       l = promote(l, 'real'); r = promote(r, 'real');
       node.left = l; node.right = r;
-      node._type = { base: 'real', dim: subUnit(l._type.dim, r._type.dim) };
+      node._type = T_NUM('real', subUnit(l._type.dim, r._type.dim),
+        divUnitStr(l._type.unit, r._type.unit),
+        divScale(l._type.scale, r._type.scale));
       return node;
     }
     if (op === '%') {
@@ -740,7 +886,7 @@ export function checkProgram(ast) {
       // case silently produced NaN (interpreter) or a panic (native).
       const divisor = foldConstant(node.right);
       if (divisor === 0) err(`operator '%': divisor is zero`);
-      node._type = { base: 'int', dim: cloneDim(node.left._type.dim) };
+      node._type = T_NUM('int', cloneDim(node.left._type.dim), node.left._type.unit, node.left._type.scale);
       return node;
     }
     err(`checker: unknown operator '${op}'`);
@@ -867,7 +1013,7 @@ export function checkProgram(ast) {
         arity(1);
         node.args = node.args.map((a) => checkExpr(a, env, opaque));
         const t = numericArgOf(node.args[0], name);
-        if (t) node._type = { base: t.base, dim: cloneDim(t.dim) };
+        if (t) node._type = T_NUM(t.base, cloneDim(t.dim), t.unit, t.scale);
         else node._type = T_ANY_DIFF();
         return node;
       }
@@ -885,8 +1031,11 @@ export function checkProgram(ast) {
           if (!sameUnit(l._type.dim, r._type.dim)) err(`builtin '${name}': dimension mismatch — ${typeToString(l._type)} vs ${typeToString(r._type)}`);
           const base = (l._type.base === 'real' || r._type.base === 'real') ? 'real' : 'int';
           if (base === 'real') { l = promote(l, 'real'); r = promote(r, 'real'); }
+          // `min(a, b)`/`max(a, b)` compare, so a differing unit is converted
+          // into the first argument's unit rather than changing either number.
+          r = applyConversion(r, l._type, `second argument of '${name}'`);
           node.args = [l, r];
-          node._type = { base, dim: cloneDim(l._type.dim) };
+          node._type = T_NUM(base, cloneDim(l._type.dim), l._type.unit, l._type.scale);
         } else node._type = T_ANY_DIFF();
         return node;
       }
@@ -894,7 +1043,7 @@ export function checkProgram(ast) {
         arity(1);
         node.args = node.args.map((a) => checkExpr(a, env, opaque));
         const t = numericArgOf(node.args[0], name);
-        if (t) node._type = { base: 'int', dim: cloneDim(t.dim) };
+        if (t) node._type = T_NUM('int', cloneDim(t.dim), t.unit, t.scale);
         else node._type = T_ANY_DIFF();
         return node;
       }
@@ -912,7 +1061,10 @@ export function checkProgram(ast) {
             if (v % 2 !== 0) { err(`sqrt: dimension ${unitToString(a._type.dim)} has odd exponent for '${k}'; fractional dimensions are not representable`); ok = false; }
             else out.set(k, v / 2);
           }
-          node._type = ok ? { base: 'real', dim: out } : T_ANY_DIFF();
+          // sqrt halves the exponents, so a unit string does not survive in
+          // general (`km` -> `km^1/2` is not representable); the *scale* does,
+          // which is what a conversion needs.
+          node._type = ok ? T_NUM('real', out, null, sqrtScale(a._type.scale)) : T_ANY_DIFF();
         } else node._type = T_ANY_DIFF();
         return node;
       }
@@ -930,7 +1082,7 @@ export function checkProgram(ast) {
               if (nv !== 0) out.set(d, nv);
             }
             node.args[0] = promote(node.args[0], 'real');
-            node._type = { base: 'real', dim: out };
+            node._type = T_NUM('real', out, powUnitStr(b.unit, k), powScale(b.scale, k));
           } else if (b.dim.size === 0) {
             node.args[0] = promote(node.args[0], 'real');
             node._type = T_REAL();
@@ -1473,7 +1625,9 @@ export function resolveTypeRef(ref, ctx, err, what) {
     const base = ref.base;
     if (!ref.unit) return base === 'int' ? T_INT() : T_REAL();
     const dim = parseUnitChecked(ref.unit, fail, what);
-    return { base, dim: dim || dimless() };
+    // The unit string is kept on the type: `km` and `m` share the dimension `L`
+    // and differ only here, which is what unit conversion acts on.
+    return T_NUM(base, dim || dimless(), ref.unit, dim ? unitScale(ref.unit) : null);
   }
   switch (ref) {
     case 'real': return T_REAL();

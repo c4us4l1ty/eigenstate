@@ -117,7 +117,7 @@ against measured time or energy.
 
 ### 1.6 Differential testing in the repository
 
-`tests/generator.mjs` generates a legal program from a seed, in one of twelve
+`tests/generator.mjs` generates a legal program from a seed, in one of thirteen
 shapes:
 
 | Shape | What it exercises |
@@ -128,6 +128,7 @@ shapes:
 | `strings` | string literals with escapes (`\t`, `\"`, `\u{…}`), printing |
 | `recursion` | bounded `fact`, `fib`, `gcd` |
 | `dims` | dimensions in signatures: `km/s`, `km^2`, `sqrt` of an area, comparisons |
+| `units` | unit-typed literals and declarations (`10 km`, `2 min`, `real<km> = a: real<m>`), a record field in metres, compound `km^3/s^2` — the converted values must be byte-identical in both engines |
 | `memo` | `@derive Memo` chains: values **and** the per-function hit/miss record must match |
 | `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
 | `enum_search` | enum dimensions with a variant named as a literal in a constraint |
@@ -519,6 +520,77 @@ whole of it.
   with that name rather than emitting a grid search the source did not ask for.
 - `mode one` with exactly one objective only: a Pareto front has no single gap.
 
+### 1.14 Units: a conversion is a node, not a backend opinion
+
+A dimension is not a unit. `km` and `m` are both `L`, so every check invented so
+far passes on a program that adds kilometres to metres — and then one of two
+things happens, both bad: each engine decides for itself whether to rescale (the
+divergence class ESIR exists to prevent), or nobody rescales and the program
+prints a number in the wrong scale with a clean bill of health. This gate closes
+that hole the only way ESIR can close a hole: by putting the decision in the IR.
+
+**The rule (chosen, not inferred).** Asked how conversion should behave, the
+answer taken was *strict*: never coerce. So the checker refuses
+
+```
+operator '+': cannot combine real<km> and real<m> — same dimension, different units;
+convert one of them first, e.g. 'let b_in_km: real<km> = b'
+```
+
+and *converts* wherever the author already wrote the unit down — a `let` or
+assignment annotation, an argument, a return, a record field, a space dimension's
+bounds, and both sides of a comparison (a comparison yields `bool`, so there is
+no third unit in which to be wrong). `km` and `m` stay the same dimension
+throughout; only the factor moves.
+
+**The node.**
+
+```
+{ k: 'convert', e: {k:'ident', name:'a'}, factor: 1000, from: 'km', to: 'm',
+  t: {base:'real', dimension:'L'} }
+```
+
+- `factor` is `from.scale / to.scale`, computed at check time from
+  `src/units.mjs`'s table (`m=1, km=1e3, s=1, min=60, kg=1, g=1e-3, N=J=W=A=V=1`).
+  It is data on the node, so no backend consults a unit table.
+- Spelling differences that are not scale differences insert **nothing**:
+  `real<J>` and `real<N*m>` are both 1, so `let j: real<J> = k` costs zero
+  multiplications.
+- A unit with no known factor is a checker error, not a factor of 1
+  (`cannot convert real<L> to real<m> — no known conversion factor for 'L'`), and
+  an `int` target refuses a scaling conversion rather than truncating silently.
+
+**Four lowerings, one multiplication.** The interpreter evaluates
+`Number(inner) * factor` (`src/runtime.mjs`); the IR carries `convert`
+(`src/esir-expr.mjs`) and Rust emits `((a) * 1000.0f64)` (`src/codegen/rust.mjs`);
+the certified search evaluates it as an interval scaled **outward**
+(`src/interval.mjs`'s `scale`: `nextDown(lo*k)`/`nextUp(hi*k)`, swapping for
+negative `factor`), so a converted constraint is still enclosed soundly rather
+than being declared un-enclosable.
+
+**Evidence stays in the author's units.** `src/exprtext.mjs` prints a `convert`
+as its inner expression, so the recorded check reads `cfg.x / cfg.t >= 1 km/min`
+— what was written — while the arithmetic that decided it used `1/60 km/s`. The
+two never disagree, because the constant is the same one the engines multiply by.
+
+**Two silent unit bugs this gate found and fixed** (both were reachable from
+source, and both are now tests in `tests/units.test.mjs`):
+
+- `parseUnit`'s group branch lost signs and exponents: `(km/s)^2` parsed as
+  `L*T*^*2` — a *dimension named `^`* — and `m*(km/s)` flipped the time
+  exponent. Rewritten as one recursive descent with the group's exponent applied
+  to the whole group; `(km/s)^2` is `L^2*T^-2`.
+- Composing unit *strings* concatenated them, so `km/s` divided by `km` was
+  spelled `km/s*km` (1e6) instead of `1/s`. Composition now rebuilds the string
+  from factor/exponent pairs and cancels; where the flat grammar cannot express
+  the result (`1/(kg*m/s^2)`) the spelling is `null` and the scale — which is
+  what conversions use — stays exact.
+
+**Not built.** No offset units (`degC` has no additive identity in this model),
+no conversion *function* to call explicitly (a conversion exists only where a
+type declares it), no unit inference for printing, and no `real<m>` → `real<km>`
+shorthand beyond writing the target type.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -543,13 +615,12 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
-| 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
+| 6. Differential testing | **Done** across thirteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, listed so it is not forgotten: unit conversion (`km` vs `m`
-share dimension `L`), a dependency-graph execution engine with lineage and
-incremental invalidation, proof discharging (obligations are recorded, never
-consumed by a checker), capability grants, attenuation or revocation (§1.11), and
-branch and bound outside the interpreter — `certify`'s guarantee is real but only
+Also still absent, listed so it is not forgotten: a dependency-graph execution
+engine with lineage and incremental invalidation, proof discharging (obligations
+are recorded, never consumed by a checker), capability grants, attenuation or
+revocation (§1.11), and branch and bound outside the interpreter — `certify`'s guarantee is real but only
 the interpreter can produce it, which is a gap the next slice should close rather
 than a footnote.
 

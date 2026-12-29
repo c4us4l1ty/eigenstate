@@ -108,6 +108,12 @@ export async function evalExpr(node, env, services, rt) {
       if (services && services.has(node.name)) return services.get(node.name);
       throw new RuntimeError(`Unbound identifier '${node.name}'`);
     }
+    case 'Convert':
+      // A unit conversion the checker inserted (`src/check.mjs`). The factor is
+      // a compile-time constant, so this is one multiplication — the same one
+      // the native backend performs, which is why the two engines cannot
+      // disagree about the converted value.
+      return Number(await evalExpr(node.expr, env, services, rt)) * node.factor;
     case 'Cast':
       // Checker-inserted numeric promotion (int -> real). Also the runtime
       // home for dimension adoption no-ops: dimensions are compile-time only.

@@ -802,19 +802,85 @@ is `proven_infeasible` in one box.
 
 Suite: 169/169 (was 154). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
+### 2026-12-29 — units: a conversion the engines cannot disagree about
+
+Dimension types shipped with a hole big enough to drive a unit through: `km` and
+`m` are both dimension `L`, so `let total = a + b` with `a: real<km>, b: real<m>`
+type-checked and then added 1 to 500. Every answer in this repo about what the
+checker buys you was, on this one axis, wrong.
+
+The behaviour was a decision, not a derivation, so it was asked for. The answer
+taken was **strict**: never coerce. What that means in practice:
+
+- **Where a type declares a unit, the checker converts.** A `let`/assignment
+  annotation, an argument, a return, a record field, a space dimension's bounds,
+  and both sides of a comparison insert exactly one multiplication by a
+  compile-time constant — a `Convert` node in the tree, `factor =
+  from.scale/to.scale` from `src/units.mjs`'s table (`m=1, km=1e3, s=1, min=60,
+  kg=1, g=1e-3, N=J=W=A=V=1`). `real<J>` and `real<N*m>` share a scale and insert
+  nothing, so a spelling difference with no scale difference costs zero.
+- **Where it does not — `+` and `-` — the program is refused**, with the fix in
+  the message: `cannot combine real<km> and real<m> — same dimension, different
+  units; convert one of them first, e.g. 'let b_in_km: real<km> = b'`. Exactly one
+  unit normally survives a sum; picking it silently is a guess about intent.
+- **A unit with no known factor is refused** (`cannot convert real<L> to
+  real<m> — no known conversion factor for 'L'`), never treated as 1. An `int`
+  target refuses a scaling conversion rather than truncating.
+- **One multiplication, four lowerings**: the interpreter
+  (`Number(x) * factor`), ESIR (`{k:'convert', factor, from, to}`), Rust
+  (`((a) * 1000.0f64)`), and the certified search, which scales each converted
+  interval *outward* (`nextDown(lo·k)`, `nextUp(hi·k)`, swapped for `k < 0`) so a
+  constraint written in `km/min` is still enclosed soundly rather than declared
+  un-enclosable. Evidence prints the check as authored (`cfg.x / cfg.t >= 1
+  km/min`), because the AST keeps the source text.
+
+**Two silent unit bugs found on the way, both fixed here.** `parseUnit`'s
+group branch lost signs and exponents — `(km/s)^2` parsed as `L*T*^*2`, a
+dimension named `^`, and `m*(km/s)` flipped the time exponent. And unit
+*strings* were composed by concatenation, so `km/s` divided by `km` was spelled
+`km/s*km` (1e6) instead of `1/s`. Composition now rebuilds from factor/exponent
+pairs and cancels; when the flat grammar cannot express the result
+(`1/(kg*m/s^2)`) the spelling is `null` and the scale — all the conversion code
+uses — stays exact. Both are pinned by tests in `tests/units.test.mjs` (20
+tests), alongside byte-identical interpreter/native output for converted values,
+a unit-typed search compiled natively, and a `certify` run over a converted
+constraint (`certified_optimal`, gap 0).
+
+**Measured.** `examples/units_and_conversion.es` — a space whose dimensions are
+declared in `km` and `min`, one constraint compared against `1 km/min`, one
+against `600 m` — returns the same configuration, objective and evidence record
+from the interpreter and from its compiled binary (289 configurations, 241
+admissible, `{"distance":0.6875,"time":0.1}`, objective `0.1`); its golden Rust
+snapshot shows the conversions as literal multiplications. Under `strategy
+certify 0.001` the same space is `certified_optimal` with gap 0 in one box.
+`examples/units_mixed_refused.es` shows the refusal.
+
+Suite: 189/189 (was 169). Fuzz seeds 1-250 across thirteen shapes: 0
+divergences. Crucible PASS.
+
+**Not built, and written down rather than implied:** offset units (`degC` has no
+multiplicative identity in this model), a conversion *function* to call
+explicitly (a conversion exists only where a type declares one), unit inference
+for printing, and any implicit rescaling anywhere. One parser ambiguity is
+documented rather than solved: after a unit-suffixed literal, a known unit name
+after `/` or `*` continues the unit, so a variable named exactly `s`, `m`, `g`,
+`N`, `A`, `V`, `W` or `J` in that one position is read as a unit.
+`tests/units.test.mjs` pins the rule and `SYNTAX-v0.2` §3 states it.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
-evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) unit conversion and lineage, the two v0.1 gaps that
-no gate has touched — `km` and `m` share dimension `L` with no factor between
-them, and nothing records which measurement a candidate's evidence descends from;
-(b) branch and bound outside the interpreter, so the one guarantee in the system
-is not interpreter-only, plus constraint propagation and enclosures for the rest
-of the builtin surface (`exp`, `sin`, `cos`, `log`); (c) a backend that is not
-Rust, now that the IR is actually sufficient — MLIR/LLVM belongs here, after the
-semantic layer rather than before it. MLIR/LLVM investigation comes after that, not
-before — a downstream backend cannot compensate for a missing semantic layer.
+evidence consolidation, ESIR v0.2 construction, certified search, and unit
+conversion all landed the same day. Next, in dependency order: (a) lineage and
+incremental invalidation — nothing yet records which measurement a candidate's
+evidence descends from, so a derived result cannot be re-used or re-validated
+when an input changes; (b) branch and bound outside the interpreter, so the one
+guarantee in the system is not interpreter-only, plus constraint propagation and
+enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`);
+(c) a backend that is not Rust, now that the IR is actually sufficient —
+MLIR/LLVM belongs here, after the semantic layer rather than before it. MLIR/LLVM
+investigation comes after that, not before — a downstream backend cannot
+compensate for a missing semantic layer.

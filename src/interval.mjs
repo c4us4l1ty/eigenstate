@@ -77,6 +77,14 @@ export function neg(a) {
   return iv(-a.hi, -a.lo);
 }
 
+/** Multiply an interval by a constant (unit conversion: a positive factor). */
+export function scale(a, k) {
+  const p = a.lo * k;
+  const q = a.hi * k;
+  if (Number.isNaN(p) || Number.isNaN(q)) return WHOLE();
+  return k >= 0 ? iv(nextDown(p), nextUp(q)) : iv(nextDown(q), nextUp(p));
+}
+
 export function mul(a, b) {
   // Enclose the four corner products, then widen. Fast paths avoid the
   // nextDown/nextUp cost for the common case of a point operand.
