@@ -7,10 +7,15 @@ on:
       - "Cargo.lock"
       - "build.rs"
       - "src/**"
+      - "bin/**"
+      - "bench/**"
+      - "package.json"
+      - "package-lock.json"
       - "examples/**"
       - "tests/**"
       - "web/**"
       - "docs/SYNTAX-v0.1.md"
+      - "docs/SYNTAX-v0.2.md"
       - ".github/workflows/eigenstate.yml"
   pull_request:
     paths:
@@ -18,10 +23,15 @@ on:
       - "Cargo.lock"
       - "build.rs"
       - "src/**"
+      - "bin/**"
+      - "bench/**"
+      - "package.json"
+      - "package-lock.json"
       - "examples/**"
       - "tests/**"
       - "web/**"
       - "docs/SYNTAX-v0.1.md"
+      - "docs/SYNTAX-v0.2.md"
       - ".github/workflows/eigenstate.yml"
   workflow_dispatch:
 
@@ -78,3 +88,26 @@ jobs:
           cargo run --locked -- examples/kepler_period.es
           cargo run --quiet --locked --bin rust-only-baseline > rust-only-baseline-report.json
           python3 tests/compare_rust_baseline.py
+
+  node-native:
+    name: Node interpreter, checker, and native backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies (includes the @rustbin Rust toolchain)
+        run: npm ci --ignore-scripts
+      - name: Interpreter, checker, and native parity tests
+        run: npm test
+      - name: Dimension refusal is a compile-time error
+        run: |
+          if node bin/eigenstate.mjs check examples/orbital_wrong_units.es; then
+            echo "expected the dimensionally wrong program to be refused" >&2
+            exit 1
+          fi
+      - name: Orbital example compiles to a standalone binary and searches
+        run: |
+          node bin/eigenstate.mjs compile examples/orbital_design.es --out /tmp/orbital_eigenstate_bin
+          /tmp/orbital_eigenstate_bin

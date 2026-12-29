@@ -1,0 +1,256 @@
+// Eigenstate checker tests (src/check.mjs): types, dimensions, names.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parse } from '../src/parser.mjs';
+import { checkProgram } from '../src/check.mjs';
+
+const errorsOf = (src) => checkProgram(parse(src)).errors;
+const ok = (src) => assert.deepEqual(errorsOf(src), [], `expected clean check for: ${src}`);
+const bad = (src, pattern) => {
+  const errs = errorsOf(src);
+  assert.ok(errs.length > 0, `expected check errors for: ${src}`);
+  if (pattern) assert.ok(errs.some((e) => pattern.test(e)), `expected ${pattern} in: ${errs.join(' | ')}`);
+};
+
+test('checker: dimensionally correct velocity is accepted', () => {
+  ok(`
+    fn speed(d: real<km>, t: real<s>) -> real<km/s> { return d / t }
+    fn main { print speed(10.0, 2.0) }
+  `);
+});
+
+test('checker: adding length and time is refused', () => {
+  bad(`fn f(d: real<km>, t: real<s>) -> real { return d + t }`, /dimension mismatch/);
+});
+
+test('checker: return dimension must match declaration', () => {
+  bad(`fn f(d: real<km>, t: real<s>) -> real<km/s> { return d * t }`, /dimension mismatch/);
+});
+
+test('checker: dimensioned argument to dimensionless parameter is refused', () => {
+  bad(`
+    fn f(x: real) -> real { return x }
+    fn g(d: real<km>) -> real { return f(d) }
+  `, /dimension mismatch/);
+});
+
+test('checker: bare literals adopt the expected dimension', () => {
+  ok(`
+    fn f() -> real<km> { return 9800.0 }
+    fn g() -> int { return 0 }
+    fn main { print f() }
+  `);
+});
+
+test('checker: sqrt of an odd-exponent dimension is refused, even is accepted', () => {
+  bad(`fn f(x: real<km>) -> real { return sqrt(x) }`, /odd exponent/);
+  ok(`fn f(x: real<km^2>) -> real<km> { return sqrt(x) }`);
+});
+
+test('checker: unbound identifier and wrong arity are refused', () => {
+  bad(`fn main { print zzz }`, /unbound identifier/);
+  bad(`
+    fn add(a: real, b: real) -> real { return a + b }
+    fn main { print add(1.0) }
+  `, /expected 2 argument/);
+});
+
+test('checker: int promotes to real, real does not demote to int', () => {
+  ok(`fn f(x: real) -> real { return x } fn main { print f(2) }`);
+  bad(`fn f(x: int) -> int { return x } fn main { print f(2.5) }`, /expected int/);
+});
+
+test('checker: reassignment must respect the declared variable type', () => {
+  bad(`fn main { let n: int = 1 n = 2.5 }`, /expected int/);
+});
+
+test('checker: function that may fall off the end is refused', () => {
+  bad(`
+    fn f(n: int) -> int { if n > 0 { return 1 } }
+    fn main { print f(1) }
+  `, /without returning/);
+});
+
+test('checker: record literal must provide exactly the declared fields', () => {
+  const prelude = `
+    record Point { x: real<km>, y: real<km> }
+    fn origin() -> Point { return Point { x: 0.0, y: 0.0 } }
+  `;
+  ok(prelude + `fn main { print origin().x }`);
+  bad(prelude.replace('y: 0.0', 'z: 0.0'), /no field 'z'|missing field 'y'/);
+  bad(`
+    record Point { x: real<km>, y: real<km> }
+    fn f(p: Point) -> real<km> { return p.z }
+  `, /no field 'z'/);
+});
+
+test('checker: shipped wrong-units example is refused with a dimension error', () => {
+  const src = readFileSync(new URL('../examples/orbital_wrong_units.es', import.meta.url), 'utf8');
+  const errs = errorsOf(src);
+  assert.ok(errs.length > 0);
+  assert.ok(errs.some((e) => /dimension mismatch/.test(e)), errs.join(' | '));
+});
+
+test('checker: shipped orbital example passes with no errors', () => {
+  const src = readFileSync(new URL('../examples/orbital_design.es', import.meta.url), 'utf8');
+  assert.deepEqual(errorsOf(src), []);
+});
+
+test('checker: shipped design_space example passes with no errors', () => {
+  const src = readFileSync(new URL('../examples/design_space.es', import.meta.url), 'utf8');
+  assert.deepEqual(errorsOf(src), []);
+});
+
+// ---- Profiles ----
+
+function profileDecls() {
+  return parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0, energy_bound: real = 0.000000001 }
+    profile desk { max_x: real = 4.0, energy_bound: real = 0.0000001 }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x as distance mode one limit 4 evidence full }
+    fn main { print "x" }
+  `).decls;
+}
+
+test('profile: valid profile declaration and search passes', () => {
+  const { errors } = checkProgram({kind:'Program',decls:profileDecls()});
+  assert.deepEqual(errors, []);
+});
+
+test('profile: search reading profile field without declaring a profile is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0 }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /profile\./);
+});
+
+test('profile: search reading a field its declared profile does not have is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0 }
+    constraint small { cfg.x <= profile.energy_bound }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /energy_bound/);
+});
+
+test('profile: non-constant field value is refused (profiles hold declared constants)', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    fn some_value { return 2.0 }
+    profile phone { max_x: real = some_value() }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /finite compile-time constant/);
+});
+
+test('profile: duplicate field is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0, max_x: real = 3.0 }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /duplicate field/);
+});
+
+// ---- Multi-objective (Pareto) ----
+
+test('pareto: mode one with two objectives is refused (a scalarized winner would be a lie)', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint any { cfg.x >= 0 }
+    eigenstate { space s subject to [any] minimize cfg.x as a minimize cfg.x as b mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /mode 'one'/);
+});
+
+test('pareto: duplicate objective names are refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint any { cfg.x >= 0 }
+    eigenstate { space s subject to [any] minimize cfg.x as same minimize cfg.x as same mode pareto evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /duplicate objective name/);
+});
+
+test('pareto: maximized objectives are type-checked like minimized ones', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint any { cfg.x >= 0 }
+    eigenstate { space s subject to [any] minimize cfg.x as a maximize "text" as b mode pareto evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /must be numeric/);
+});
+
+// ---- @derive Memo purity ----
+
+test('checker: @derive Memo on a pure function is accepted', () => {
+  ok(`
+    @derive Memo
+    fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }
+    fn main { print fib(10) }
+  `);
+});
+
+test('checker: @derive Memo on a printing function is refused', () => {
+  bad(`
+    @derive Memo
+    fn loud(x: real) -> real { print x return x }
+    fn main { print loud(1.0) }
+  `, /not pure/);
+});
+
+test('checker: @derive Memo impurity is transitive through helpers', () => {
+  bad(`
+    fn helper(x: real) -> real { print x return x }
+    @derive Memo
+    fn f(x: real) -> real { return helper(x) }
+    fn main { print f(1.0) }
+  `, /not pure/);
+});
+
+test('checker: @derive Memo on an admitting function is refused', () => {
+  bad(`
+    @derive Memo
+    fn f(x: real) -> real { admit y = x return y }
+    fn main { print f(1.0) }
+  `, /not pure/);
+});
+
+test('profile: same field name with different types across profiles is refused (union typing would be order-dependent)', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile a { bound: real<km> = 2.0 }
+    profile b { bound: real = 2.0 }
+    constraint small { cfg.x <= profile.bound }
+    eigenstate { space s profile a subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /conflicting types across profiles/);
+});
+
+test('checker: same cfg field name with different types across spaces is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space a { x: int in [0, 4] }
+    space b { x: real in [0.0, 4.0] }
+    constraint ok { cfg.x >= 0 }
+    eigenstate { space a subject to [ok] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /conflicting types across spaces/);
+});

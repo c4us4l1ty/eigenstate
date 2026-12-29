@@ -1,4 +1,53 @@
-# Eigenstate orbit-lab v0
+# Eigenstate
+
+Eigenstate makes consequential change explicit, searchable, and accountable:
+meaning, correctness, resources, implementation, and optimization are
+represented jointly, and every candidate carries evidence. This repository
+contains two executable tracks that share the `.es` extension but are
+different dialects — read the section for the one you are using.
+
+## General language v0.2 (Node.js) — native compilation
+
+The general-purpose language (`src/*.mjs`, specified in
+[`docs/SYNTAX-v0.2.md`](docs/SYNTAX-v0.2.md)) now has a static checker with
+dimensional types and a native backend: checked programs compile to
+standalone binaries whose design-space searches reproduce the interpreter's
+results exactly. The reference workload is
+[`examples/orbital_design.es`](examples/orbital_design.es) — analytic Kepler
+propagation vs. fixed-step RK4 in a declared design space, with fidelity
+constraints and a least-work objective.
+
+```sh
+npm install          # installs the @rustbin Rust toolchain used by the backend
+npm test             # interpreter + checker + native parity suites (66 tests)
+node bin/eigenstate.mjs check examples/orbital_design.es
+node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
+node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
+./orbital_bin         # runs main, then prints the search evidence as JSON
+npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
+```
+
+Capabilities the Rust-only workflow does not have, exercised by the example:
+the search discovers the least-work admissible configuration (and rejects
+coarse RK4 grids) from declarations alone, the checker refuses
+dimensionally inconsistent arithmetic that untyped f64 code accepts
+silently, and `@derive Memo` pure-function memoization collapses repeated
+propagator evaluations across constraints/objective (120 → 18 propagator
+executions on this workload, identical results, hit/miss evidence in both
+engines — see `docs/SYNTAX-v0.2.md` §4.1). Searches can also run under a
+named target **profile** (declared constants read as `profile.<field>` in
+constraints — the orbital example carries `workstation` and `phone`
+profiles with different fidelity bounds) and declare **multiple named
+objectives** compared by Pareto dominance rather than a collapsed score
+(`examples/pareto_thermal.es`; `mode one` with two objectives is a checker
+error — SYNTAX §4.2). What is *not* claimed: speedups over optimized Rust (both native
+binaries are rustc output; the Crucible checks result parity and reports
+local timings without turning them into language claims), proofs (constraints
+are executable evidence), or the interpreter-only constructs (`admit`,
+`race`, services, stores), which the native backend refuses by name. See
+`docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
+
+## Orbit-lab v0.1 (Rust) — the original design-space pilot
 
 This is the first executable test of the Eigenstate thesis. It is a narrow declarative runner, **not a general compiler**.
 
@@ -42,7 +91,7 @@ node web/serve.mjs
 
 The page loads the example `.es` file, calls the local Rust evaluator through a same-origin endpoint, and displays the candidate results and evidence record. The endpoint accepts only the narrow `.es` declaration language; it does not execute submitted code.
 
-## Deliberate limits
+## Deliberate limits (orbit-lab v0.1)
 
 - Two Earth elliptic period-return fixtures; no star catalogue, 4,000-light-year coordinates, or galaxy model.
 - Exactly two hard-coded Rust adapters; no arbitrary source generation, optimizer, or runtime mutation.

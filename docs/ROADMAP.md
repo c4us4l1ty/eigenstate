@@ -142,6 +142,166 @@ Eigenstate v1 is complete when all of these are true:
 6. **Usability:** documented CLI, installation, tests, editor support, and compatibility policy.
 7. **Safety boundary:** no active self-rewriting; future evolution proceeds through isolated, reviewed, rollback-capable candidates.
 
+## Progress journal
+
+### 2026-12-29 — Phase I checker + Phase III native-compile gate (v0.2 track)
+
+The general language (`src/*.mjs`) gained the first concrete deliverable
+demanded by the research direction: an Eigenstate-native program that
+compiles to an independently executable binary, reproduces the
+interpreter's verified result exactly, and agrees with a hand-written
+optimized Rust counterpart — while demonstrating two capabilities the
+Rust-only workflow lacks.
+
+**Built:**
+
+- `src/check.mjs` — static checker: name/arity/record resolution, numeric
+  promotion (explicit `Cast` nodes shared by both engines), and
+  dimensional types (`real<km>`, `real<km^3/s^2>`, …) enforced across
+  arithmetic, calls, assignments, and returns. Specification:
+  [`SYNTAX-v0.2.md`](SYNTAX-v0.2.md).
+- Minimal `record` types (the state abstraction's seed) in parser,
+  interpreter, checker, and codegen.
+- Real Rust codegen for the design-space core: space structs, samplers
+  that reproduce the interpreter's enumeration bit-for-bit at a given
+  resolution, constraint predicates, objective, mode reduction, limit,
+  and a JSON evidence record per search. Constructs without a lowering
+  (`admit`, `race`, services, stores, indexing, …) are refused by name
+  instead of being silently emitted as comments (the previous behavior).
+- Resolution-aware `int` sampling, shared verbatim by interpreter and
+  backend (previously `int` dimensions enumerated every integer).
+- `src/codegen/native.mjs` — prefers a system `rustc`, falls back to the
+  `@rustbin` packages, resolves `--out` against an explicit cwd, and
+  builds at opt-level 2.
+- `examples/orbital_design.es` — analytic Kepler vs. fixed-step RK4
+  written in Eigenstate itself, dimensionally typed throughout, with
+  energy-drift (≤1e-9) and trajectory-agreement (≤1e-3 km) constraints
+  and a least-work objective. `bench/orbital_rust_counterpart.rs` is
+  the hand-written control; `examples/orbital_wrong_units.es` is the
+  refused dimensional-error variant.
+- `bench/crucible_orbital.mjs` (`npm run crucible`) — interpreter vs.
+  Eigenstate binary vs. Rust counterpart on identical declared physics.
+
+**Measured evidence** (2026-12-29, Linux x86_64 sandbox, Node 22,
+rustc 1.88.0 via `@rustbin`; re-run `npm run crucible` to reproduce):
+
+- Result parity at resolution 16: all three engines select
+  `analytic`/100 steps/work 5, with identical total/admissible counts
+  (34/33; the single rejection is RK4 at 100 steps). The search probe
+  (`mode all`) shows RK4 becomes admissible at 344 sampled steps.
+- Interpreter ≈ 4.0 s vs. compiled binary ≈ 6 ms median process time
+  including startup — interpreter-bound by async evaluation, reported as
+  a local observation, not a language claim. No speedup over the Rust
+  counterpart is claimed; parity of the *selected configuration* is the
+  claim, and it holds.
+
+**Not yet done (next gates, in order):** incremental/dependency-aware
+recomputation (the strongest remaining performance hypothesis: avoid
+re-running propagations across constraint/objective/evidence checks);
+multi-objective Pareto with separate objectives and target profiles;
+MLIR/LLVM lowering investigation (Eigenstate keeps its own semantic IR
+first — the checked, annotated AST is that seed); GPU/WASM targets.
+The v0.1 orbit-lab track is unchanged by this work; its Rust 1.83 CI
+gate remains the authority for that dialect. This sandbox has no Cargo
+toolchain, so `cargo test` was not re-run here.
+
+### 2026-12-29 (later) — Incremental gate: `@derive Memo` pure-function memoization
+
+The dependency-aware recomputation hypothesis (§4.4 of the research
+direction) now has a first, measured instantiation: explicit, checker-verified
+memoization of pure functions. The orbital search evaluates two constraints
+and an objective per configuration; before this change every RK4 grid was
+integrated once per constraint that read it and every Kepler solve repeated
+up to four times.
+
+**Built:**
+
+- `@derive Memo` semantics in interpreter and native backend: canonical
+  argument keys (records by sorted fields), clone-on-return value semantics,
+  in-flight dedup in the interpreter so concurrent objective scoring cannot
+  duplicate a miss — hit/miss counts are therefore deterministic and
+  identical across engines.
+- Checker purity analysis over the user-function call graph: memoizing a
+  function that transitively prints, admits/observes, mutates (`push`), or
+  calls a service is a compile-time error.
+- Evidence plumbing: `report.memo` + `report.function_calls` in the
+  interpreter, a trailing `{"memo":{...}}` JSON record in compiled binaries.
+- The orbital propagator stack annotated (`final_state`, `rk4_state`,
+  `analytic_state`, `kepler_solve`, both drift functions); Crucible gains a
+  no-memo A/B variant and cross-engine memo-parity checks.
+
+**Measured evidence** (2026-12-29, same sandbox profile; `npm run crucible`):
+
+- Results identical with and without memo (same chosen configuration,
+  counts, and objective); per-function memo stats identical between
+  interpreter and native binary.
+- Propagator executions: **120 → 18** (RK4 integrations 33 → 17 — one per
+  sampled step count; Kepler solves 87 → 1 — one per distinct case).
+- Interpreter time at resolution 16: ≈4.16 s → ≈1.88 s. Native wall time
+  remains process-startup-bound (≈5 ms), so the claim is execution counts
+  and interpreter time — no native speedup is claimed at this scale.
+
+**Honest boundary:** this is call-graph memoization, not general
+self-adjusting computation: there is no dependency graph, no change
+propagation through mutable state, and caches are unbounded per run. It
+covers the dominant redundancy in *pure search workloads* (the shape of
+every design-space evaluation we have). General incremental state remains
+future work behind its own gate.
+
+### 2026-12-29 (later still) — Profiles + multi-objective Pareto gate (v0.2 track)
+
+The M6-adjacent `P` and `O` components of the bounded-design-space model
+now have a first implementation: searches can run under a named **target
+profile** (declared finite constants, optionally dimensioned, read in
+constraints/objectives as `profile.<field>`), and declare **multiple named
+objectives** compared by Pareto dominance instead of a scalarized score.
+
+**Built (both engines, interpreter ≡ native):**
+
+- `profile` declarations; checker requires finite compile-time constants,
+  refuses `profile.<field>` reads a search's declared profile cannot
+  satisfy, and refuses `mode one` with more than one objective.
+- Multi-objective search: vector scoring, non-dominated front selection,
+  full named objective vectors in evidence; legacy scalar `objective`
+  kept as the first objective for compatibility.
+- `examples/pareto_thermal.es`: resistance vs material tradeoff — a
+  nine-point front at resolution 8 where no scalarization is honest.
+- The flagship orbital example now carries `workstation` and `phone`
+  profiles. Phone bounds were sized from measured probe values (RK4 at
+  100 steps: energy drift 2.8e-8, agreement 1.7e-3 km), landing between
+  the two profiles' admissible counts (workstation 33/34, phone 34/34).
+
+**Measured evidence** (2026-12-29, same sandbox): full suite **66/66**
+(incl. 8 checker tests, 3 interpreter Pareto/profile tests, 2 native
+parity tests); Crucible **PASS** with the profile-carrying orbital
+example; interpreter/native fronts byte-identical on the thermal case.
+
+**Honest boundary:** profile fields are compile-time constants only (no
+target detection, no resource measurement); Pareto selection is exact
+over the enumerated set — no stochastic or surrogate-guided search; the
+front is reported in enumeration order, not pruned incrementally.
+
+**Post-gate audit (same day, pre-merge):** an adversarial
+interpreter-vs-native probe over edge cases the happy-path tests missed
+found and fixed four divergences: NaN objective ranking (JS sort placed
+NaN points first under minimize; Rust `partial_cmp` treated NaN as equal
+to everything) — now NaN ranks worst in both engines and serializes as
+`null` in native JSON instead of bare `NaN`; direction-aware comparison
+had the same flaw inverted for `maximize`; huge integer-valued literals
+(1e308) threw in codegen despite a checker Cast to real — now emitted as
+f64 literals; and same-named profile/`cfg` fields with conflicting types
+across profiles/spaces were union-typed by declaration order — now a
+checker error. Regression tests added in all three suites (75 total);
+the only remaining probe difference is by design (the raw interpreter
+API is lenient where the checker-enforcing CLI/codegen refuse).
+
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
+
+**v0.2 track (2026-12-29):** checker + native compile gate, the
+incremental (memo) gate, and the profiles/Pareto gate all passed the same
+day (see progress journal above). Next: investigate the MLIR/LLVM
+downstream path for the semantic IR Eigenstate owns — behind its own
+evidence gate, not by backend announcement.

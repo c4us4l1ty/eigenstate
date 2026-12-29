@@ -18,6 +18,11 @@ class Parser {
   constructor(tokens) {
     this.toks = tokens;
     this.pos = 0;
+    // Record type names declared so far in this file. Record literals
+    // (`OrbitState { x: ... }`) are only recognized for known, capitalized
+    // record names, so an identifier followed by a block (e.g. an `if`
+    // test) is never misread as a record literal.
+    this.recordNames = new Set();
   }
 
   // ---- token helpers ----
@@ -82,6 +87,8 @@ class Parser {
       case 'capability': return this.parseCapability();
       case 'scope': return this.parseScope();
       case 'budget': return this.parseBudget();
+      case 'record': return this.parseRecord();
+      case 'profile': return this.parseProfile();
       case 'fn': return this.parseFn(false);
       case 'task': return this.parseFn(true);
       default:
@@ -157,12 +164,32 @@ class Parser {
     return { kind: 'Constraint', name, body };
   }
 
+  // profile phone { energy_bound: real = 0.0000001, agreement_bound_km: real<km> = 0.01 }
+  parseProfile() {
+    this.expectKw('profile');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const fields = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      const fname = this.expect(TT.IDENT).value;
+      this.expectPunct(':');
+      const type = this.parseTypeRef();
+      this.expectPunct('=');
+      const expr = this.parseExpr();
+      fields.push({ name: fname, type, expr });
+      this.optPunct(',');
+    }
+    this.expectPunct('}');
+    return { kind: 'Profile', name, fields };
+  }
+
   parseEigenstate() {
     this.expectKw('eigenstate');
     this.expectPunct('{');
     let space = null;
+    let profile = null;
     const subjectTo = [];
-    let objective = null;
+    const objectives = [];
     let mode = 'pareto';
     let limit = null;
     let evidence = 'full';
@@ -172,6 +199,9 @@ class Parser {
       if (t.type === TT.KEYWORD && t.value === 'space') {
         this.eat();
         space = this.expect(TT.IDENT).value;
+      } else if (t.type === TT.KEYWORD && t.value === 'profile') {
+        this.eat();
+        profile = this.expect(TT.IDENT).value;
       } else if (t.type === TT.KEYWORD && t.value === 'subject') {
         this.eat();
         this.expectKw('to');
@@ -183,7 +213,14 @@ class Parser {
         this.expectPunct(']');
       } else if (t.type === TT.KEYWORD && (t.value === 'minimize' || t.value === 'maximize')) {
         const dir = this.eat().value;
-        objective = { dir, expr: this.parseExpr() };
+        const expr = this.parseExpr();
+        // Optional objective name: minimize <expr> as <name>
+        let name = null;
+        if (this.at(TT.KEYWORD, 'as')) {
+          this.eat();
+          name = this.expect(TT.IDENT).value;
+        }
+        objectives.push({ dir, expr, name });
       } else if (t.type === TT.KEYWORD && t.value === 'mode') {
         this.eat();
         mode = this.expectAnyKw().value;
@@ -198,7 +235,13 @@ class Parser {
       }
     }
     this.expectPunct('}');
-    return { kind: 'Eigenstate', space, subjectTo, objective, mode, limit, evidence };
+    // `objective` (first) is retained for backward compatibility with
+    // single-objective consumers; `objectives` is the full list.
+    return {
+      kind: 'Eigenstate', space, profile, subjectTo,
+      objective: objectives[0] || null, objectives,
+      mode, limit, evidence,
+    };
   }
 
   // ---- contract / service ----
@@ -263,6 +306,17 @@ class Parser {
     const t = this.cur();
     if (t.type === TT.KEYWORD && (t.value === 'real' || t.value === 'int' || t.value === 'bool')) {
       this.eat();
+      // Optional dimensional annotation: real<km>, real<km^3/s^2>, int<...>.
+      // Only meaningful in type position, where '<' cannot be a comparison.
+      if (t.value !== 'bool' && this.at(TT.PUNCT, '<')) {
+        this.eat();
+        let unit = '';
+        while (!this.at(TT.PUNCT, '>') && !this.at(TT.EOF)) {
+          unit += this.eat().value;
+        }
+        this.expectPunct('>');
+        return { base: t.value, unit };
+      }
       return t.value;
     }
     if (t.type === TT.IDENT) {
@@ -270,6 +324,25 @@ class Parser {
       return t.value;
     }
     throw new ParseError(`Parser: expected type at ${t.pos}`);
+  }
+
+  // ---- records ( §5 state abstraction, minimal form ) ----
+  // record OrbitState { x: real<km>, vx: real<km/s> }
+  parseRecord() {
+    this.expectKw('record');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const fields = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      const fname = this.expect(TT.IDENT).value;
+      this.expectPunct(':');
+      const type = this.parseTypeRef();
+      fields.push({ name: fname, type });
+      this.optPunct(',');
+    }
+    this.expectPunct('}');
+    this.recordNames.add(name);
+    return { kind: 'Record', name, fields };
   }
 
   // ---- 2501-grade declarations ----
@@ -512,10 +585,16 @@ class Parser {
   parseLet() {
     this.expectKw('let');
     const name = this.expect(TT.IDENT).value;
+    // Optional annotation: let x: real<km> = expr
+    let annotation = null;
+    if (this.at(TT.PUNCT, ':')) {
+      this.eat();
+      annotation = this.parseTypeRef();
+    }
     this.expectPunct('=');
     const expr = this.parseExpr();
     this.optSemi();
-    return { kind: 'Let', name, expr };
+    return { kind: 'Let', name, expr, annotation };
   }
 
   parseIf() {
@@ -775,6 +854,12 @@ class Parser {
       this.eat();
       return { kind: 'Bool', value: false };
     }
+    // `profile` is a keyword (declaration head) but a value root in
+    // expressions: profile.<field> inside constraints/objectives.
+    if (t.type === TT.KEYWORD && t.value === 'profile') {
+      this.eat();
+      return { kind: 'Ident', name: 'profile' };
+    }
     if (t.type === TT.PUNCT && t.value === '(') {
       this.eat();
       const expr = this.parseExpr();
@@ -782,6 +867,22 @@ class Parser {
       return expr;
     }
     if (t.type === TT.IDENT) {
+      // Record literal: KnownRecordName { field: expr, ... }
+      if (this.recordNames.has(t.value) && /[A-Z]/.test(t.value[0]) &&
+          this.peek(1).type === TT.PUNCT && this.peek(1).value === '{') {
+        const name = this.eat().value;
+        this.eat(); // '{'
+        const fields = [];
+        while (!this.at(TT.PUNCT, '}')) {
+          const fname = this.expect(TT.IDENT).value;
+          this.expectPunct(':');
+          const expr = this.parseExpr();
+          fields.push({ name: fname, expr });
+          this.optPunct(',');
+        }
+        this.expectPunct('}');
+        return { kind: 'RecordLit', name, fields };
+      }
       this.eat();
       return { kind: 'Ident', name: t.value };
     }

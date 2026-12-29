@@ -3,12 +3,25 @@
 // Subcommands: run · check · solve · compile
 //   eigenstate run <file.es> [--resolution N] [--json]
 //   eigenstate check <file.es>
-//   eigenstate solve <file.es> [--resolution N]
+//   eigenstate solve <file.es> [--resolution N] [--json]
 //   eigenstate compile <file.es> [--backend rust] [--out <binary>]
+//                             [--resolution N] [--emit-rust <path.rs>]
+//
+// `check`, `run`, `solve`, and `compile` all enforce the static checker
+// (src/check.mjs): unbound identifiers, type errors, and dimensional
+// mismatches fail before evaluation or code generation.
+//
+// Note on dialects: the v0.1 orbit-lab files (examples/kepler_period.es)
+// use a line-oriented grammar evaluated by the Rust binary in src/main.rs
+// (`cargo run`). This CLI speaks the general v0.2 language. Feeding a v0.1
+// file here produces a targeted diagnostic instead of a parse error.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
+import { checkProgram } from '../src/check.mjs';
+import { compileRust } from '../src/codegen/rust.mjs';
+import { compileNative } from '../src/codegen/native.mjs';
 
 function main(argv) {
   const args = argv.slice(2);
@@ -20,14 +33,10 @@ function main(argv) {
   const rest = args.slice(1);
 
   switch (cmd) {
-    case 'run':
-      return runCmd(rest);
-    case 'check':
-      return checkCmd(rest);
-    case 'solve':
-      return solveCmd(rest);
-    case 'compile':
-      return compileCmd(rest);
+    case 'run': return runCmd(rest);
+    case 'check': return checkCmd(rest);
+    case 'solve': return solveCmd(rest);
+    case 'compile': return compileCmd(rest);
     case '-h':
     case '--help':
       usage();
@@ -44,13 +53,17 @@ function usage() {
 
 Usage:
   eigenstate run <file.es> [--resolution N] [--json]
-     Parse and evaluate a program; print the report.
+     Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
-     Parse and type/dimension-check without running.
-  eigenstate solve <file.es> [--resolution N]
-     Run only the eigenstate design-space searches.
-  eigenstate compile <file.es> [--backend rust] [--out <binary>]
-     Compile to a native binary via the Rust backend (needs @rustbin).
+     Parse and statically check (types, dimensions, names) without running.
+  eigenstate solve <file.es> [--resolution N] [--json]
+     Check, then run the eigenstate design-space searches.
+  eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>]
+     Compile to a standalone native binary via the Rust backend.
+     Needs a Rust toolchain on PATH or the @rustbin packages (npm install).
+
+The line-oriented v0.1 orbit-lab dialect (examples/kepler_period.es) is
+evaluated by the Rust binary instead: cargo run -- examples/kepler_period.es
 `);
 }
 
@@ -63,16 +76,68 @@ function parseFlags(args) {
     else if (a === '--json') { flags.json = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
+    else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
     else files.push(a);
   }
+  if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
+    console.error(`Invalid --resolution value: ${flags.resolution}`);
+    process.exit(1);
+  }
   return { flags, files };
+}
+
+function looksLikeOrbitLabV01(src) {
+  const lines = src.split(/\r?\n/);
+  let sawDesign = false;
+  let sawLaw = false;
+  for (const line of lines) {
+    const t = line.trim();
+    if (t === '' || t.startsWith('#')) continue;
+    if (/^design\s+[A-Za-z_][A-Za-z0-9_]*$/.test(t)) sawDesign = true;
+    if (/^law\s*:/.test(t)) sawLaw = true;
+    if (sawDesign && sawLaw) break;
+  }
+  return sawDesign && sawLaw;
+}
+
+function loadProgram(file) {
+  let src;
+  try {
+    src = readFileSync(file, 'utf8');
+  } catch (e) {
+    console.error(`Cannot read ${file}: ${e.message}`);
+    process.exit(1);
+  }
+  if (looksLikeOrbitLabV01(src)) {
+    console.error(`${file} is in the v0.1 orbit-lab dialect (line-oriented .es).`);
+    console.error('Evaluate it with the Rust orbit-lab binary instead:');
+    console.error(`  cargo run -- ${file}`);
+    console.error('This CLI (run/check/solve/compile) speaks the general v0.2 language.');
+    process.exit(1);
+  }
+  try {
+    return parse(src);
+  } catch (e) {
+    console.error(`PARSE FAILED in ${file}: ${e.message}`);
+    process.exit(1);
+  }
+}
+
+function enforceCheck(ast, file) {
+  const { errors, warnings } = checkProgram(ast);
+  for (const w of warnings) console.error(`warning: ${w}`);
+  if (errors.length > 0) {
+    console.error(`CHECK FAILED in ${file} (${errors.length} error(s)):`);
+    for (const e of errors) console.error(`  - ${e}`);
+    process.exit(1);
+  }
+  return ast;
 }
 
 async function runCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('run: missing <file.es>'); process.exit(1); }
-  const src = readFileSync(files[0], 'utf8');
-  const ast = parse(src);
+  const ast = enforceCheck(loadProgram(files[0]), files[0]);
   const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16 });
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
@@ -85,26 +150,24 @@ async function runCmd(args) {
 async function checkCmd(args) {
   const { files } = parseFlags(args);
   if (!files[0]) { console.error('check: missing <file.es>'); process.exit(1); }
-  const src = readFileSync(files[0], 'utf8');
-  try {
-    const ast = parse(src);
-    const declCount = ast.decls.length;
-    console.log(`OK: parsed ${declCount} declaration(s) from ${files[0]}`);
-    // List declaration kinds for a quick structural check.
-    for (const d of ast.decls) {
-      console.log(`  ${d.kind.padEnd(14)} ${d.name || ''}`);
-    }
-  } catch (e) {
-    console.error(`CHECK FAILED: ${e.message}`);
+  const ast = loadProgram(files[0]);
+  const { errors, warnings } = checkProgram(ast);
+  for (const w of warnings) console.log(`warning: ${w}`);
+  if (errors.length > 0) {
+    console.error(`CHECK FAILED in ${files[0]} (${errors.length} error(s)):`);
+    for (const e of errors) console.error(`  - ${e}`);
     process.exit(1);
+  }
+  console.log(`OK: checked ${files[0]} (${ast.decls.length} declaration(s), no errors)`);
+  for (const d of ast.decls) {
+    console.log(`  ${d.kind.padEnd(14)} ${d.name || ''}`);
   }
 }
 
 async function solveCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('solve: missing <file.es>'); process.exit(1); }
-  const src = readFileSync(files[0], 'utf8');
-  const ast = parse(src);
+  const ast = enforceCheck(loadProgram(files[0]), files[0]);
   const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16 });
   if (flags.json) {
     console.log(JSON.stringify(report.eigenstates, null, 2));
@@ -132,19 +195,25 @@ async function compileCmd(args) {
     console.error(`compile: backend '${backend}' not yet implemented (only 'rust')`);
     process.exit(1);
   }
-  const src = readFileSync(files[0], 'utf8');
-  const ast = parse(src);
+  const ast = loadProgram(files[0]);
+  const resolution = flags.resolution ?? 16;
+  let rustSrc;
+  try {
+    rustSrc = compileRust(ast, { resolution, source: files[0] });
+  } catch (e) {
+    console.error(`COMPILE FAILED: ${e.message}`);
+    process.exit(1);
+  }
+  if (flags.emitRust) {
+    writeFileSync(flags.emitRust, rustSrc);
+    console.log(`Generated Rust source: ${flags.emitRust}`);
+  }
   const out = flags.out || 'eigenstate-bin';
   try {
-    const { compileRust } = await import('../src/codegen/rust.mjs');
-    const rustSrc = compileRust(ast, { name: out });
-    if (flags.out === undefined || flags.json) {
-      // print the generated Rust (or write it)
-    }
-    const { compileNative } = await import('../src/codegen/native.mjs');
-    const result = await compileNative(rustSrc, { out, name: out });
-    console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes)`);
-    console.log(`  rustc: ${result.rustcVersion}`);
+    const result = compileNative(rustSrc, { out });
+    console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes, resolution ${resolution})`);
+    console.log(`  rustc: ${result.rustcVersion} (via ${result.toolchainVia})`);
+    console.log(`  generated source: ${result.source}`);
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);
@@ -163,6 +232,12 @@ function printReport(report) {
       console.log(`  ${es.space} [${es.mode}]: ${es.admissible}/${es.total} admissible, ${es.returned} returned`);
     }
   }
+  if (report.memo && report.memo.entries > 0) {
+    console.log(`\nMemo (@derive Memo): ${report.memo.hits} hits, ${report.memo.misses} misses, ${report.memo.entries} entries`);
+    for (const [name, s] of Object.entries(report.memo.functions)) {
+      console.log(`  ${name}: ${s.hits} hits / ${s.misses} misses`);
+    }
+  }
   if (report.thermo) {
     const t = report.thermo;
     console.log(`\nThermo: ${t.operations} ops, ${t.bits_erased} bits erased, ` +
@@ -177,4 +252,4 @@ function printReport(report) {
   }
 }
 
-main(process.argv);
+await main(process.argv);

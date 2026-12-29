@@ -49,8 +49,25 @@ export async function evalExpr(node, env, services, rt) {
     case 'Ident': {
       if (node.name === 'true') return true;
       if (node.name === 'false') return false;
-      if (node.name in env) return env[node.name];
+      if (node.name === 'PI') return Math.PI;
+      if (env && node.name in env) return env[node.name];
+      // Enum variants are literals: `cfg.kind == fast` and
+      // `if solver == analytic` denote the variant's name. Registering them
+      // on the runtime (program.mjs collects them from every space) makes
+      // them usable inside ordinary function bodies, not just constraints.
+      if (rt && rt.enumLiterals && rt.enumLiterals.has(node.name)) return node.name;
       throw new RuntimeError(`Unbound identifier '${node.name}'`);
+    }
+    case 'Cast':
+      // Checker-inserted numeric promotion (int -> real). Also the runtime
+      // home for dimension adoption no-ops: dimensions are compile-time only.
+      return Number(await evalExpr(node.expr, env, services, rt));
+    case 'RecordLit': {
+      const out = {};
+      for (const f of node.fields) {
+        out[f.name] = await evalExpr(f.expr, env, services, rt);
+      }
+      return out;
     }
     case 'Binary': return await evalBinary(node, env, services, rt);
     case 'Unary': {
@@ -258,20 +275,77 @@ async function runPar(branches, env, services, rt) {
 
 export async function callFn(fn, args, callerEnv, services, rt) {
   if (fn && fn.__eigenstate) {
-    const env = {};
-    fn.params.forEach((p, i) => { env[p.name] = args[i]; });
-    try {
-      for (const s of fn.body) {
-        await evalStmt(s, env, services, rt);
-      }
-      return undefined;
-    } catch (e) {
-      if (e instanceof ReturnSignal) return e.value;
-      throw e;
+    if (rt && fn.__esName) {
+      rt.fnCalls.set(fn.__esName, (rt.fnCalls.get(fn.__esName) || 0) + 1);
     }
+    if (rt && fn.__memo && fn.__esName) {
+      // @derive Memo: pure-function memoization with in-flight dedup. The
+      // cache stores the pending promise immediately, so concurrent
+      // evaluations of the same call (the solver scores objectives with
+      // Promise.all) join the in-flight computation instead of duplicating
+      // it — exactly one miss per distinct argument, deterministically.
+      // Callers receive a clone, preserving value semantics.
+      const key = `${fn.__esName}(${args.map(serializeForMemo).join(',')})`;
+      let stats = rt.memoStats.get(fn.__esName);
+      if (!stats) { stats = { hits: 0, misses: 0 }; rt.memoStats.set(fn.__esName, stats); }
+      const cached = rt.memoCache.get(key);
+      if (cached !== undefined) {
+        stats.hits++;
+        return cloneMemoValue(await cached);
+      }
+      stats.misses++;
+      const pending = executeEigenstateFn(fn, args, services, rt);
+      rt.memoCache.set(key, pending);
+      pending.catch(() => {
+        if (rt.memoCache.get(key) === pending) rt.memoCache.delete(key);
+      });
+      return cloneMemoValue(await pending);
+    }
+    return executeEigenstateFn(fn, args, services, rt);
   }
   if (typeof fn === 'function') return fn(...args);
   throw new RuntimeError('Attempted to call a non-function');
+}
+
+async function executeEigenstateFn(fn, args, services, rt) {
+  const env = {};
+  fn.params.forEach((p, i) => { env[p.name] = args[i]; });
+  try {
+    for (const s of fn.body) {
+      await evalStmt(s, env, services, rt);
+    }
+    return undefined;
+  } catch (e) {
+    if (e instanceof ReturnSignal) return e.value;
+    throw e;
+  }
+}
+
+// Canonical serialization of a memo argument. Records serialize by sorted
+// field name so construction-site field order cannot split the cache.
+export function serializeForMemo(v) {
+  if (v === null) return 'null';
+  if (v === undefined) return 'undefined';
+  switch (typeof v) {
+    case 'number': return `n:${v}`;
+    case 'string': return `s:${JSON.stringify(v)}`;
+    case 'boolean': return `b:${v}`;
+    case 'object': {
+      if (Array.isArray(v)) return `[${v.map(serializeForMemo).join(',')}]`;
+      const keys = Object.keys(v).sort();
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${serializeForMemo(v[k])}`).join(',')}}`;
+    }
+    default: return `x:${String(v)}`;
+  }
+}
+
+function cloneMemoValue(v) {
+  if (v === null || typeof v !== 'object') return v;
+  try {
+    return structuredClone(v);
+  } catch {
+    return v;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +364,12 @@ export class Runtime {
     this.laws = new Map();         // law declarations
     this.stores = new Map();       // store declarations (chained logs)
     this.capabilities = new Map(); // capability declarations
+    this.records = new Map();      // record type declarations
+    this.profiles = new Map();     // profile name -> { name, values }
+    this.enumLiterals = new Set(); // enum variant names usable as literals
+    this.memoCache = new Map();    // @derive Memo: key -> Promise<value> (in-flight dedup)
+    this.memoStats = new Map();    // @derive Memo: fn name -> { hits, misses }
+    this.fnCalls = new Map();      // eigenstate fn name -> invocation count (evidence)
     this.admitted = new Map();     // admitted facts / quantities
     this.refused = [];             // refused statements (negative knowledge)
     this.observations = new Map(); // observation id -> pairs
@@ -318,6 +398,9 @@ export class Runtime {
   async admit(node, env, services) {
     const value = await evalExpr(node.expr, env, services, this);
     this.admitted.set(node.name, { value, unit: node.unit, node });
+    // The admitted name is also bound in the current environment, matching
+    // the checker's model (`admit x = e` behaves like a let with evidence).
+    if (env) env[node.name] = value;
     this.recordErasure(1); // admitting a new fact erases the "unknown" state
     return value;
   }

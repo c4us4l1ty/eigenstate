@@ -1,0 +1,327 @@
+# Eigenstate syntax and semantics v0.2 (general language)
+
+**Status:** normative for the Node.js implementation in `src/*.mjs`, the
+checker in `src/check.mjs`, and the Rust native backend in
+`src/codegen/`. The line-oriented v0.1 orbit-lab dialect is specified
+separately in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md) and is still evaluated by
+the Rust binary in `src/main.rs`. Both dialects use the `.es` extension in
+this project-scoped checkout; the v0.2 CLI refuses v0.1 files with a
+diagnostic pointing at the orbit-lab binary, and vice versa the v0.1
+parser rejects v0.2 programs. See the roadmap for the planned
+`.eigenstate` suffix.
+
+This document records what v0.2 actually accepts, what the checker
+guarantees, what the native backend lowers, and where the engines differ.
+Anything not listed here is not claimed.
+
+## 1. Language summary
+
+A v0.2 program is a sequence of declarations:
+
+- `space`, `constraint`, `eigenstate` — the design-space core;
+- `record` — a named product type with typed fields;
+- `fn` / `task` — functions (in the native backend both lower to plain
+  sequential Rust functions; `task` carries no concurrency semantics);
+- `contract`, `service`, `quantity`, `law`, `store`, `capability`,
+  `scope`, `budget` — registration-level declarations (some are only
+  interpreted, see §6);
+- `@derive Name` prefix on a declaration (parsed and recorded; no code
+  generation is attached to it yet).
+
+Statements: `let` (optionally annotated), assignment, `if`/`else`,
+`while`, `for x in lo..hi` (inclusive range), `return`, `print`,
+expression statements, plus `admit`/`refuse`/`observe`/`fit`/`replay`/
+`provide`/`race`/`par`/`scope` (interpreter-only, §6).
+
+Expressions: numeric/string/bool literals, identifiers, field access,
+record literals (§2), calls, unary `-`/`!`, and binary
+`|| && == != < > <= >= + - * / %` with conventional precedence. `PI` is a
+built-in dimensionless constant. Enum dimension variants (§3) are literals.
+
+Built-in functions: `abs`, `min`, `max`, `floor`, `ceil`, `round`,
+`sqrt`, `pow`, `sin`, `cos`, `exp`, `log`, `print` (checker + native),
+and `len`, `push` (interpreter only).
+
+## 2. Records (state abstraction, minimal form)
+
+```text
+record OrbitState { x: real<km>, y: real<km>, vx: real<km/s>, vy: real<km/s> }
+...
+return OrbitState { x: x, y: y, vx: vx, vy: vy }
+```
+
+- A record name must be declared before a literal of that type is used,
+  and must start with an uppercase letter. These two rules keep a record
+  literal unambiguous next to blocks.
+- A literal must name every field exactly once; field expressions are
+  checked against the declared field types.
+- Record variables support field access (`s.x`), assignment, parameters,
+  and returns. In the native backend a record argument is cloned at the
+  call site, preserving Eigenstate's value semantics (the caller's
+  variable remains usable).
+
+## 3. Types and dimensions
+
+Base types: `int`, `real`, `bool`, `string`, record names, enum types
+(named by the dimension that declares them, e.g. a dimension
+`solver: enum { analytic, rk4 }` gives the type `solver`), and the
+`cfg` pseudo-type available inside constraints/objectives.
+
+### Dimensional annotation
+
+`int` and `real` may carry a dimension: `real<km>`, `real<km/s>`,
+`real<km^3/s^2>`, `real<km^2/s^2>`. A dimension is a vector of integer
+exponents over base dimensions (written `M`, `L`, `T`, `Q`) derived from
+unit names via `src/units.mjs` (`km`→L, `s`→T, `N`→M·L/T², …). Unknown
+multi-letter unit names are checker errors.
+
+Rules enforced by `src/check.mjs`:
+
+- `+`, `-`, and comparisons require equal dimensions on both sides;
+- `*` adds dimension vectors, `/` subtracts them, and always yields
+  `real`;
+- `%` requires `int` operands of equal dimension;
+- `sqrt` requires every exponent to be even (fractional dimensions are
+  refused rather than rounded);
+- argument, assignment, `let`-annotation, record-field, and return
+  positions must match the declared dimension exactly;
+- a bare numeric literal is dimensionless but *adopts* the dimension (and,
+  when integer-valued, the base) of the context expecting it — so
+  `return 9800.0` satisfies `-> real<km>`, while a variable of type
+  `real<s>`_values cannot_ be passed where `real<km>` is expected.
+
+### Numeric promotion
+
+`int` promotes to `real` implicitly (the checker inserts an explicit
+`Cast` node, visible to both engines); `real` never demotes to `int`
+except for integer-valued literals in an `int` position. Division of two
+ints is real division in both engines (`1/2 = 0.5`), not truncation.
+
+### Which constraint sees which `cfg`
+
+A `constraint` body reads `cfg.<dim>`. The checker types `cfg` fields from
+the union of all spaces (first declaration wins on conflict, with a
+warning); the native backend additionally requires every field a
+constraint reads to belong to the space being searched. An `eigenstate`
+objective is checked against its own space's fields.
+
+## 4. Design spaces: enumeration semantics
+
+`enumerateSpace` (interpreter) and the generated samplers (native) are
+defined to agree exactly:
+
+- dimensions expand in declaration order, first dimension slowest;
+- `bool` → `[false, true]`; `enum` → variants in declaration order;
+- `real` in `[lo, hi]` → `resolution + 1` evenly spaced values
+  `lo + (hi-lo)·i/resolution`, endpoints included, computed in f64 in the
+  same operation order in both engines;
+- `int` in `[lo, hi]` → every integer when the count is at most
+  `resolution`; otherwise `resolution + 1` evenly spaced integers
+  (endpoints included, deduplicated, rounding half up via
+  `floor(x + 0.5)`).
+
+Bounds and search limits must be compile-time constants (folded by the
+checker). The default resolution is 16; it is baked into compiled
+binaries (`--resolution` at compile time) and recorded in each binary's
+JSON output. Modes: `all` (enumeration order), `one` (best objective;
+ties keep enumeration order — stable), `pareto` (with the single
+objective this language has, the non-dominated set is exactly the set of
+tied optima; multi-objective Pareto fronts are future work, not a silent
+collapse to a scalar score in disguise — there is only one objective
+expression today). `limit` truncates after reduction.
+
+Constraints are executable checks over each configuration. Passing them
+is *evidence for this run*, not a proof about the computation.
+
+### 4.1 Memoized pure functions (`@derive Memo`)
+
+A pure function may be annotated `@derive Memo`. Calls to it are cached by
+canonical argument serialization (records serialize by sorted field name;
+callers receive a clone, preserving value semantics). The cache is the
+dependency-aware mechanism of §4.4 of the research direction, at
+call-graph granularity: when a search evaluates several constraints and an
+objective over the same configuration, a propagator shared by those checks
+executes once per distinct argument instead of once per check.
+
+Rules and evidence:
+
+- **Purity is checked.** The checker builds the user-function call graph
+  and refuses `@derive Memo` on any function that transitively calls
+  `print`/`push`, uses `admit`/`refuse`/`observe`/`fit`/`replay`/
+  `provide`/`race`/`par`/`scope`, or calls a service method. Unknown
+  `@derive` names are warnings, ignored.
+- **Deterministic accounting.** The interpreter dedups *in-flight* calls
+  (the cache stores the pending evaluation), so concurrent objective
+  scoring cannot duplicate a miss. Both engines therefore report identical
+  per-function hit/miss counts, which the interpreter exposes as
+  `report.memo` and compiled binaries print as a trailing
+  `{"memo":{...}}` record (§7). Cache memory is unbounded within a run —
+  entries are never evicted; long-running programs should treat memo sets
+  as declared working sets.
+- **Primitive key caveat.** Native keys use Rust `{:?}` formatting, so
+  `0.0` and `-0.0` are distinct native keys while the interpreter merges
+  them. Results are identical either way (both keys compute the same pure
+  result); only hit/miss *counts* could differ for programs that pass
+  signed zeros as memo arguments.
+
+Worked evidence (orbital example, resolution 16, 2026-12-29): annotating
+the propagator stack (`final_state`, `rk4_state`, `analytic_state`,
+`kepler_solve`, and the two drift functions) reduces propagator executions
+from 120 (33 RK4 integrations + 87 Kepler solves) to 18 (17 + 1), with
+identical search results, and cuts interpreter time on this machine from
+≈4.2 s to ≈1.9 s. Calibrated against a no-memo variant of the same source
+in `bench/crucible_orbital.mjs`; native wall time is process-startup-bound
+at this scale, so the claim is execution counts, not native speedup.
+
+### 4.2 Profiles and multi-objective (Pareto) search
+
+A search may run under a named **target profile** — a set of declared
+constants that constraints and objectives read as `profile.<field>`:
+
+```
+profile phone { energy_bound: real = 0.0000001, agreement_bound_km: real<km> = 0.01 }
+```
+
+Profile fields must be finite compile-time constants (int/real/bool,
+optionally dimensioned); a profile is a contract about the target, not a
+computation. A field name must have the same type in every profile (and a
+`cfg` field name the same type in every space): constraints are
+type-checked once against the union of fields, so a conflicting name
+would otherwise be typed by declaration order — accepted under one
+profile/space and refused under another. The checker refuses the
+conflict itself. The checker refuses a search that reads `profile.<field>`
+without declaring a profile, or whose declared profile lacks the field.
+The same search declared once can be evaluated under different profiles
+by naming a different one (the flagship `examples/orbital_design.es`
+carries `workstation` and `phone` profiles; its bounds were sized from
+measured probe values, not assertions).
+
+A search may also declare **multiple named objectives**:
+
+```
+minimize cfg.thickness / (cfg.conductivity * cfg.area) as resistance
+minimize cfg.area as material
+mode pareto
+```
+
+With more than one objective, `mode one` is a checker error — collapsing
+incomparable criteria into a single winner would fabricate an ordering
+the declaration does not contain. `mode pareto` returns the
+non-dominated front: candidates no other admissible candidate is at
+least as good on every objective (per that objective's direction) and
+strictly better on one. Evidence carries the full named objective
+vector per returned candidate (`values` in the interpreter report,
+`objectives` in the native record); the legacy scalar `objective` field
+is the first declared objective, kept for compatibility.
+
+In both directions, if nothing is admissible the search returns nothing:
+hard constraints are never silently weakened to manufacture a winner.
+
+Objective ranking is a total order in both engines: a NaN objective value
+(e.g. `sqrt` of a negative) ranks **worst** for its direction — under both
+`minimize` and `maximize` — and equal only to another NaN. A NaN-scored
+configuration therefore never wins while a finite-scored admissible
+candidate exists, and never dominates anything. (This was not always so:
+an audit found the interpreter's sort and Rust's `partial_cmp` disagreeing
+on NaN winners, and native JSON emitting bare `NaN`, which is not JSON.
+Non-finite objective values now serialize as `null` in native output,
+matching `JSON.stringify` in the interpreter report.)
+
+Worked example: `examples/pareto_thermal.es` (resistance vs material
+tradeoff; nine-point front at resolution 8).
+
+## 5. Checker guarantees and limits
+
+`eigenstate check` (and every other subcommand) rejects programs with:
+`@derive Memo` on an impure function (§4.1),
+unbound identifiers, unknown functions/records/stores/spaces/constraints,
+wrong arity, duplicate declarations/parameters/fields/dimensions,
+non-constant or empty space bounds, non-boolean conditions and constraint
+bodies, non-numeric objectives, type/dimension mismatches, record-literal
+field errors, assignments to undeclared variables, returning a value from
+a void function, and non-void functions that may complete without
+returning (basic last-statement analysis).
+
+Limits, stated plainly:
+
+- Environments are function-flat (matching the interpreter): a `let`
+  inside a branch is visible afterwards; use-before-`let` is an error.
+- `contract` clauses, `quantity` facts, `law` forms, and `budget` limits
+  are checked in an opaque mode where free identifiers are tolerated —
+  they are declarations of intent, not yet enforced obligations.
+- Arrays/indexing and service method values are outside the typed core
+  (`index` types as opaque `any` in the checker and is refused by the
+  native backend).
+
+## 6. Native backend: supported subset
+
+`eigenstate compile` lowers, via `src/codegen/rust.mjs` + `rustc`:
+
+- `fn`/`task` with `int`/`real`/`bool`/`string`/enum/record types,
+  recursion included;
+- `let` (annotated or inferred), assignment, `if`, `while`, inclusive
+  `for` ranges in both directions (the bounds are evaluated once);
+- arithmetic with checker-inserted promotions, comparisons, boolean
+  logic, `print` statements and the `print` built-in;
+- records, field access, record parameters (cloned at call sites);
+- `@derive Memo` pure-function memoization (per-function caches, printed
+  hit/miss evidence, §4.1);
+- the full design-space core of §4: space structs, samplers, constraint
+  predicates, objective, search reduction, and a JSON evidence record
+  per search (see §7).
+
+Refused by name at compile time (never silently dropped): `admit`,
+`refuse`, `observe`, `fit`, `replay`, `provide`, `scope`, `race`, `par`,
+`service`, `store`, indexing, `len`, `push`, non-range `for` iterables,
+and named types with no meaning (`named` types other than records/enums).
+Inert declarations (`contract`, `capability`, `budget`, `law`,
+`quantity`) are accepted and ignored — they register intent in the
+interpreter and have no executable effect in either engine's main path.
+
+Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
+`@rustbin` npm packages under `node_modules` (which is why `npm install`
+fetches a Rust compiler). Binaries are built at `-C opt-level=2`.
+`--emit-rust <path>` writes the generated Rust for inspection.
+
+### Known interpreter/native divergences
+
+- Float formatting: `print`/`println` of non-finite f64 differs
+  (`Infinity` vs `inf`); finite values print identically for the cases
+  exercised here. Binary JSON uses Rust `{:?}` (shortest round-trip),
+  which parses to the same f64 values the interpreter computes.
+- `min`/`max` on NaN: JavaScript propagates NaN; Rust `f64::min/max`
+  returns the non-NaN operand.
+- `i64` overflow wraps in optimized builds; the interpreter computes in
+  f64. Programs near the i64 boundary will diverge.
+- `race`/`par` are interpreter-only and are not lowered at all.
+
+## 7. Native binary output contract
+
+A compiled program runs its `main` (if any) first — mirroring the
+interpreter's order — then prints one JSON object per line per
+`eigenstate` search:
+
+```json
+{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"objective":5.0},"proofs":[{"constraint":"energy_fidelity","satisfied":true},{"constraint":"trajectory_fidelity","satisfied":true}]}]}
+```
+
+When the program uses `@derive Memo`, one further line follows the search
+records: `{"memo":{"kepler_solve":{"hits":17,"misses":1}, ...}}` with
+per-function counts sorted by name.
+
+`objective` is always an f64 (`5.0`, the first declared objective);
+`objectives` carries the full named vector; `profile` is the profile name
+or `null`. `config` field types follow the
+space declaration (enum fields are strings). These records are the
+evidence a compiled program produces about its own search; comparing
+them with the interpreter's report is exactly what
+`tests/native_parity.test.mjs` and `bench/crucible_orbital.mjs` do.
+
+## 8. Worked example
+
+`examples/orbital_design.es` (see its header) is the reference workload:
+two propagators written in Eigenstate, a 2×17 configuration space at
+default resolution, fidelity constraints, and a least-work search. Its
+dimensionally-broken sibling `examples/orbital_wrong_units.es` must fail
+`eigenstate check`. `bench/orbital_rust_counterpart.rs` is the
+hand-written control for parity.

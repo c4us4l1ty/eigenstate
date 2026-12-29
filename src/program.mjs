@@ -15,6 +15,8 @@ export async function evaluateProgram(ast, options = {}) {
     returns: [],
     errors: [],
     thermo: null,
+    memo: null,
+    function_calls: {},
   };
 
   const pendingEigenstates = [];
@@ -24,7 +26,23 @@ export async function evaluateProgram(ast, options = {}) {
     switch (decl.kind) {
       case 'Space':
         rt.spaces.set(decl.name, decl);
+        for (const dim of decl.dims) {
+          if (dim.type && dim.type.enum) {
+            for (const v of dim.type.enum) rt.enumLiterals.add(v);
+          }
+        }
         break;
+      case 'Record':
+        rt.records.set(decl.name, decl);
+        break;
+      case 'Profile': {
+        const values = {};
+        for (const f of decl.fields) {
+          values[f.name] = await evalExpr(f.expr, {}, rt.services, rt);
+        }
+        rt.profiles.set(decl.name, { name: decl.name, values });
+        break;
+      }
       case 'Constraint':
         rt.constraints.set(decl.name, decl);
         break;
@@ -53,6 +71,8 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Task': {
         const fn = function (...args) { return rt.callFn(fn, args, {}, rt.services); };
         fn.__eigenstate = true;
+        fn.__esName = decl.name;
+        if ((decl.derives || []).includes('Memo')) fn.__memo = true;
         fn.params = decl.params;
         fn.body = decl.body;
         fn.kind = decl.kind;
@@ -96,6 +116,22 @@ export async function evaluateProgram(ast, options = {}) {
     } catch (e) {
       report.errors.push(`Eigenstate '${decl.space}': ${e.message}`);
     }
+  }
+
+  // 4b. memoization + call-count evidence
+  {
+    const functions = {};
+    let hits = 0;
+    let misses = 0;
+    for (const name of [...rt.memoStats.keys()].sort()) {
+      const s = rt.memoStats.get(name);
+      functions[name] = { hits: s.hits, misses: s.misses };
+      hits += s.hits;
+      misses += s.misses;
+    }
+    report.memo = { functions, hits, misses, entries: rt.memoCache.size };
+    report.function_calls = Object.fromEntries(
+      [...rt.fnCalls.entries()].sort(([a], [b]) => (a < b ? -1 : 1)));
   }
 
   // 5. thermodynamic report
@@ -205,6 +241,10 @@ function registerBuiltins(rt) {
     round: (x) => Math.round(x),
     sqrt: (x) => Math.sqrt(x),
     pow: (x, y) => Math.pow(x, y),
+    sin: (x) => Math.sin(x),
+    cos: (x) => Math.cos(x),
+    exp: (x) => Math.exp(x),
+    log: (x) => Math.log(x),
     len: (x) => x.length,
     push: (arr, v) => { arr.push(v); return arr; },
     print: (x) => { console.log(x); return x; },

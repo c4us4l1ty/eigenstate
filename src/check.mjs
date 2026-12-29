@@ -1,0 +1,1140 @@
+// Eigenstate — Static checker (Phase I: semantic foundation)
+//
+// One pass over the AST that:
+//   * resolves every identifier, function, record field, and cfg access;
+//   * infers/checks numeric types with int -> real promotion (inserting
+//     explicit Cast nodes so the interpreter and the native backend agree);
+//   * enforces dimensional correctness ("units are part of meaning"):
+//     `real<km>` values cannot be added to `real<s>` values, function
+//     arguments must match declared dimensions, and sqrt() may only halve
+//     even exponents. Bare numeric literals are dimensionless but adopt the
+//     dimension of the context that expects them.
+//   * annotates nodes with `_type` for the Rust codegen.
+//
+// The checker is deliberately the gate for `check` and `compile`. The
+// interpreter (evaluateProgram) remains lenient so it can serve as a
+// reference evaluator for unchecked experiments; a program that passes the
+// checker means the same thing in both engines.
+//
+// A dimension is a Map<base, exponent> as in units.mjs (empty = dimensionless).
+
+import { parseUnit, sameUnit, addUnit, subUnit, unitToString, UNIT_DIMS } from './units.mjs';
+import { foldConstant } from './solver.mjs';
+
+const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
+const BUILTIN_NAMES = new Set([
+  'abs', 'min', 'max', 'floor', 'ceil', 'round', 'sqrt', 'pow',
+  'sin', 'cos', 'exp', 'log', 'len', 'push', 'print',
+]);
+
+function dimless() { return new Map(); }
+function cloneDim(d) { return d ? new Map(d) : null; }
+
+// Canonical type constructors. A type is { base, dim?, record?, enumType?, variants? }.
+const T_ANY = { base: 'any' };
+const T_INT = () => ({ base: 'int', dim: dimless() });
+const T_REAL = () => ({ base: 'real', dim: dimless() });
+const T_BOOL = () => ({ base: 'bool' });
+const T_STRING = () => ({ base: 'string' });
+const T_RANGE = () => ({ base: 'range' });
+const T_VOID = () => ({ base: 'void' });
+
+export function typeToString(t) {
+  if (!t) return 'void';
+  switch (t.base) {
+    case 'int': case 'real': {
+      const d = t.dim ? unitToString(t.dim) : 'dimensionless';
+      return d === 'dimensionless' ? t.base : `${t.base}<${d}>`;
+    }
+    case 'record': return t.record;
+    case 'enum': return `enum ${t.enumType}`;
+    case 'enumlit': return `enumlit ${t.enumType}`;
+    case 'named': return t.name;
+    case 'service': return `service ${t.name}`;
+    case 'cfg': return 'cfg';
+    case 'profile': return 'profile';
+    default: return t.base;
+  }
+}
+
+function isNumeric(t) { return t && (t.base === 'int' || t.base === 'real'); }
+function isLiteralish(node) {
+  if (!node) return null;
+  if (node.kind === 'Number') return node;
+  if (node.kind === 'Cast') return isLiteralish(node.expr);
+  if (node.kind === 'Unary' && node.op === '-') return isLiteralish(node.operand);
+  return null;
+}
+
+export function checkProgram(ast) {
+  const errors = [];
+  const warnings = [];
+  const err = (msg) => errors.push(msg);
+
+  const ctx = {
+    fns: new Map(),        // name -> { params:[{name,type}], ret:type|null, decl }
+    records: new Map(),    // name -> Map field -> type (decl.fields annotated)
+    spaces: new Map(),     // name -> decl
+    constraints: new Map(),
+    services: new Map(),   // name -> Map method -> {params, ret}
+    stores: new Map(),
+    enumLit: new Map(),    // variant -> enumType (dim name)
+    enumTypes: new Map(),  // dim name -> { space, dim, variants }
+    cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
+    profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
+    profileFields: new Map(), // field name -> type (union across profiles, first wins)
+  };
+
+  // ---------- pre-pass: registry ----------
+  const seenNames = new Map();
+  const dupTop = (kind, name) => {
+    const key = `${kind}:${name}`;
+    if (seenNames.has(key)) err(`duplicate ${kind} '${name}'`);
+    seenNames.set(key, true);
+  };
+
+  for (const decl of ast.decls) {
+    switch (decl.kind) {
+      case 'Space': {
+        dupTop('space', decl.name);
+        ctx.spaces.set(decl.name, decl);
+        const dimNames = new Set();
+        for (const dim of decl.dims) {
+          if (dimNames.has(dim.name)) err(`space '${decl.name}': duplicate dimension '${dim.name}'`);
+          dimNames.add(dim.name);
+          if (dim.type && dim.type.enum) {
+            if (dim.type.enum.length === 0) err(`space '${decl.name}': enum dimension '${dim.name}' has no variants`);
+            for (const v of dim.type.enum) {
+              if (ctx.enumLit.has(v) && ctx.enumLit.get(v) !== dim.name) {
+                err(`enum variant '${v}' declared by both '${ctx.enumLit.get(v)}' and '${dim.name}'`);
+              }
+              ctx.enumLit.set(v, dim.name);
+            }
+            if (!ctx.enumTypes.has(dim.name)) {
+              ctx.enumTypes.set(dim.name, { space: decl.name, dim: dim.name, variants: [...dim.type.enum] });
+            }
+            dim._type = { base: 'enum', enumType: dim.name, variants: [...dim.type.enum] };
+          } else {
+            dim._type = resolveTypeRef(dim.type, ctx, err, `space '${decl.name}' dimension '${dim.name}'`);
+            const lo = foldConstant(dim.bounds?.lo);
+            const hi = foldConstant(dim.bounds?.hi);
+            if (lo === null || hi === null) {
+              err(`space '${decl.name}': bounds of dimension '${dim.name}' must be compile-time constants`);
+            } else if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+              err(`space '${decl.name}': bounds of dimension '${dim.name}' must be finite`);
+            } else if (lo > hi) {
+              err(`space '${decl.name}': dimension '${dim.name}' has empty range [${lo}, ${hi}]`);
+            }
+          }
+          if (!ctx.cfgFields.has(dim.name)) {
+            ctx.cfgFields.set(dim.name, dim._type);
+          } else if (typeToString(ctx.cfgFields.get(dim.name)) !== typeToString(dim._type)) {
+            // Same rule as profile fields: constraint bodies are typed once
+            // against the union of cfg fields, so a field with different
+            // types in different spaces would be typed by declaration
+            // order — silently unsound under one space, spuriously refused
+            // under another. Refuse the conflict itself.
+            err(`cfg field '${dim.name}' has conflicting types across spaces (${typeToString(ctx.cfgFields.get(dim.name))} vs ${typeToString(dim._type)}); a field name must have the same type in every space`);
+          }
+        }
+        break;
+      }
+      case 'Constraint':
+        dupTop('constraint', decl.name);
+        ctx.constraints.set(decl.name, decl);
+        break;
+      case 'Record': {
+        dupTop('record', decl.name);
+        const fields = new Map();
+        for (const f of decl.fields) {
+          if (fields.has(f.name)) err(`record '${decl.name}': duplicate field '${f.name}'`);
+          f._type = resolveTypeRef(f.type, ctx, err, `record '${decl.name}' field '${f.name}'`);
+          fields.set(f.name, f._type);
+        }
+        ctx.records.set(decl.name, fields);
+        break;
+      }
+      case 'Fn':
+      case 'Task': {
+        dupTop('fn', decl.name);
+        if (BUILTIN_NAMES.has(decl.name)) err(`function '${decl.name}' shadows a builtin`);
+        const params = decl.params.map((p) => ({
+          name: p.name,
+          type: resolveTypeRef(p.type, ctx, err, `parameter '${p.name}' of '${decl.name}'`),
+        }));
+        const paramNames = new Set();
+        for (const p of params) {
+          if (paramNames.has(p.name)) err(`function '${decl.name}': duplicate parameter '${p.name}'`);
+          paramNames.add(p.name);
+        }
+        const ret = decl.ret === null || decl.ret === undefined
+          ? (decl.name === 'main' ? T_VOID() : null)
+          : resolveTypeRef(decl.ret, ctx, err, `return type of '${decl.name}'`);
+        ctx.fns.set(decl.name, { params, ret, decl });
+        decl._sig = { params, ret };
+        break;
+      }
+      case 'Service': {
+        dupTop('service', decl.name);
+        const methods = new Map();
+        for (const m of decl.methods) {
+          const params = m.params.map((p) => ({
+            name: p.name,
+            type: resolveTypeRef(p.type, ctx, err, `parameter '${p.name}' of service '${decl.name}.${m.name}'`),
+          }));
+          let ret = T_VOID();
+          if (m.ret && m.ret !== 'void') {
+            ret = resolveTypeRef(m.ret, ctx, err, `return type of service method '${decl.name}.${m.name}'`);
+          }
+          methods.set(m.name, { params, ret, decl: m });
+          m._sig = { params, ret };
+        }
+        ctx.services.set(decl.name, methods);
+        break;
+      }
+      case 'Store':
+        dupTop('store', decl.name);
+        ctx.stores.set(decl.name, decl);
+        break;
+      case 'Profile': {
+        dupTop('profile', decl.name);
+        const fields = new Map();
+        const values = new Map();
+        for (const f of decl.fields) {
+          if (fields.has(f.name)) err(`profile '${decl.name}': duplicate field '${f.name}'`);
+          const type = resolveTypeRef(f.type, ctx, err, `profile '${decl.name}' field '${f.name}'`);
+          let value = null;
+          if (f.expr && f.expr.kind === 'Bool') {
+            if (type.base !== 'bool') err(`profile '${decl.name}': field '${f.name}' declares ${typeToString(type)} but has a bool value`);
+            value = f.expr.value;
+          } else {
+            value = foldConstant(f.expr);
+            if (value === null || !Number.isFinite(value)) {
+              err(`profile '${decl.name}': field '${f.name}' must be a finite compile-time constant`);
+              continue;
+            }
+            if (type.base === 'bool') err(`profile '${decl.name}': field '${f.name}' declares bool but has a numeric value`);
+            else if (type.base === 'int' && !Number.isInteger(value)) err(`profile '${decl.name}': field '${f.name}' declares int but value ${value} is not an integer`);
+            else if (type.base === 'int' && (value < -9223372036854775808 || value >= 9223372036854775808)) err(`profile '${decl.name}': field '${f.name}' declares int but value ${value} is outside the i64 range`);
+            else if (!isNumeric(type)) err(`profile '${decl.name}': field '${f.name}' has unsupported type ${typeToString(type)} (profiles hold int/real/bool constants)`);
+          }
+          f._type = type;
+          f._value = value;
+          fields.set(f.name, type);
+          values.set(f.name, value);
+          if (!ctx.profileFields.has(f.name)) ctx.profileFields.set(f.name, type);
+          else if (typeToString(ctx.profileFields.get(f.name)) !== typeToString(type)) {
+            // Constraint bodies are type-checked once against the union of
+            // profile fields, so a field whose type differs between
+            // profiles would be typed by declaration order — silently
+            // accepting dimensionally wrong code under one profile and
+            // spuriously refusing valid code under another. Refuse the
+            // conflict itself: a field name has one type in every profile.
+            err(`profile field '${f.name}' has conflicting types across profiles (${typeToString(ctx.profileFields.get(f.name))} vs ${typeToString(type)}); a field name must have the same type in every profile`);
+          }
+        }
+        ctx.profiles.set(decl.name, { fields, values, decl });
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // ---------- @derive Memo purity analysis ----------
+  // A memoized function must be pure: no output, no admission/observation,
+  // no service calls, no mutation — transitively through user functions.
+  // The native backend enforces the same boundary by refusing services;
+  // here the checker refuses to let a cache key stand in for effects.
+  {
+    const IMPURE_STMTS = new Set([
+      'PrintStmt', 'Admit', 'Refuse', 'Observe', 'Fit', 'Replay', 'Provide',
+      'race', 'par', 'Race', 'Par', 'Scope',
+    ]);
+    const KNOWN_DERIVES = new Set(['Memo', 'Serialize', 'Equal', 'Debug', 'Clone']);
+    const walk = (node, visit) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) { node.forEach((n) => walk(n, visit)); return; }
+      visit(node);
+      for (const [k, v] of Object.entries(node)) {
+        if (k === '_type' || k === '_sig') continue;
+        walk(v, visit);
+      }
+    };
+    const callEdges = new Map();
+    const impure = new Set();
+    for (const [name, sig] of ctx.fns) {
+      const edges = new Set();
+      let direct = false;
+      walk(sig.decl.body, (n) => {
+        if (IMPURE_STMTS.has(n.kind)) direct = true;
+        if (n.kind === 'Call') {
+          if (n.callee?.kind === 'Ident') {
+            const cn = n.callee.name;
+            if (cn === 'print' || cn === 'push') direct = true;
+            else if (ctx.fns.has(cn)) edges.add(cn);
+            else if (!BUILTIN_NAMES.has(cn)) direct = true; // service/unknown: not provably pure
+          } else if (n.callee?.kind === 'Field') {
+            direct = true; // service method call
+          }
+        }
+      });
+      callEdges.set(name, edges);
+      if (direct) impure.add(name);
+      for (const d of sig.decl.derives || []) {
+        if (!KNOWN_DERIVES.has(d)) warnings.push(`unknown @derive '${d}' on '${name}' (ignored)`);
+      }
+    }
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [name, edges] of callEdges) {
+        if (impure.has(name)) continue;
+        for (const e of edges) {
+          if (impure.has(e)) { impure.add(name); changed = true; break; }
+        }
+      }
+    }
+    for (const [name, sig] of ctx.fns) {
+      if (!(sig.decl.derives || []).includes('Memo')) continue;
+      if (impure.has(name)) {
+        err(`@derive Memo on '${name}': function is not pure (it transitively calls print/push, admission/observation constructs, or service methods); memoization requires purity`);
+      }
+      for (const p of sig.params) {
+        if (p.type.base === 'any') {
+          err(`@derive Memo on '${name}': parameter '${p.name}' has no static type to key the cache`);
+        }
+      }
+    }
+  }
+
+  // ---------- helpers bound to ctx/err ----------
+  function literalAdopt(node, expected) {
+    // Bare numeric literals adopt the expected dimension (and, for an
+    // integer-valued literal, the expected base).
+    const core = isLiteralish(node);
+    if (!core || !isNumeric(expected)) return node;
+    if (expected.base === 'int') {
+      if (!Number.isInteger(core.value)) {
+        err(`literal ${core.value} cannot be an int`);
+        return node;
+      }
+      if (node._type?.base === 'real') {
+        // e.g. 2.0 used where int expected: retype the core.
+        setTypeDeep(node, { base: 'int', dim: cloneDim(expected.dim) });
+        return node;
+      }
+    }
+    setTypeDeep(node, { base: node._type?.base === 'real' && expected.base === 'real' ? 'real' : (node._type?.base || expected.base), dim: cloneDim(expected.dim) });
+    if (expected.base === 'real') return promote(node, 'real');
+    return node;
+  }
+
+  function setTypeDeep(node, t) {
+    node._type = t;
+    if (node.kind === 'Cast') setTypeDeep(node.expr, node.expr._type?.base === 'real' || t.base === 'real' ? { ...node.expr._type, dim: cloneDim(t.dim) } : t);
+    else if (node.kind === 'Unary' && node.op === '-') setTypeDeep(node.operand, t);
+  }
+
+  function promote(node, toBase) {
+    if (!node._type || node._type.base === toBase || node._type.base === 'any') return node;
+    if (toBase === 'real' && node._type.base === 'int') {
+      const cast = { kind: 'Cast', to: 'real', expr: node, _type: { base: 'real', dim: cloneDim(node._type.dim) } };
+      return cast;
+    }
+    return node;
+  }
+
+  // Check `node` against `expected`; returns possibly-wrapped node.
+  function expect(node, expected, what, env, opaque) {
+    let out = checkExpr(node, env, opaque);
+    const t = out._type;
+    if (!t || t.base === 'any' || expected.base === 'any') return out;
+    if (isNumeric(expected) && isNumeric(t)) {
+      out = literalAdopt(out, expected);
+      const t2 = out._type;
+      if (t2.dim && expected.dim && !sameUnit(t2.dim, expected.dim)) {
+        err(`${what}: dimension mismatch — expected ${typeToString(expected)}, got ${typeToString(t2)}`);
+        return out;
+      }
+      if (expected.base === 'real' && t2.base === 'int') return promote(out, 'real');
+      if (expected.base === 'int' && t2.base === 'real') {
+        err(`${what}: expected int, got real (${typeToString(t2)})`);
+      }
+      return out;
+    }
+    if (expected.base === 'enum' && t.base === 'enumlit') {
+      if (t.enumType !== expected.enumType) {
+        err(`${what}: expected a '${expected.enumType}' variant, got '${t.enumType}' variant`);
+      }
+      return out;
+    }
+    if (expected.base === t.base) {
+      if (t.base === 'record' && t.record !== expected.record) {
+        err(`${what}: expected ${expected.record}, got ${t.record}`);
+      } else if (t.base === 'named' && t.name !== expected.name) {
+        err(`${what}: expected ${expected.name}, got ${t.name}`);
+      } else if (t.base === 'enum' && t.enumType !== expected.enumType) {
+        err(`${what}: expected '${expected.enumType}' value, got '${t.enumType}'`);
+      }
+      return out;
+    }
+    err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+    return out;
+  }
+
+  function checkExpr(node, env, opaque = false) {
+    switch (node.kind) {
+      case 'Number': {
+        node._type = Number.isInteger(node.value) ? T_INT() : T_REAL();
+        return node;
+      }
+      case 'String': node._type = T_STRING(); return node;
+      case 'Bool': node._type = T_BOOL(); return node;
+      case 'Cast': {
+        node.expr = checkExpr(node.expr, env, opaque);
+        node._type = { base: node.to, dim: cloneDim(node.expr._type?.dim) };
+        return node;
+      }
+      case 'Ident': {
+        if (node.name === 'PI') { node._type = T_REAL(); return node; }
+        if (env && env.has(node.name)) { node._type = env.get(node.name); return node; }
+        if (ctx.enumLit.has(node.name)) {
+          node._type = { base: 'enumlit', enumType: ctx.enumLit.get(node.name) };
+          return node;
+        }
+        if (opaque) { node._type = T_ANY; return node; }
+        if (BUILTIN_NAMES.has(node.name) || ctx.fns.has(node.name)) {
+          err(`function '${node.name}' used as a value`);
+          node._type = T_ANY_DIFF();
+          return node;
+        }
+        err(`unbound identifier '${node.name}'`);
+        node._type = T_ANY_DIFF();
+        return node;
+      }
+      case 'Unary': {
+        if (node.op === '!') {
+          node.operand = expect(node.operand, T_BOOL(), `operand of '!'`, env, opaque);
+          node._type = T_BOOL();
+          return node;
+        }
+        node.operand = checkExpr(node.operand, env, opaque);
+        const t = node.operand._type;
+        if (t?.base === 'any') { node._type = T_ANY; return node; }
+        if (!isNumeric(t)) {
+          err(`unary '-' requires a number, got ${typeToString(t)}`);
+          node._type = T_ANY_DIFF();
+          return node;
+        }
+        node._type = t;
+        return node;
+      }
+      case 'Binary': return checkBinary(node, env, opaque);
+      case 'Field': {
+        node.object = checkExpr(node.object, env, opaque);
+        const t = node.object._type;
+        if (t?.base === 'any') { node._type = T_ANY; return node; }
+        if (t?.base === 'record') {
+          const fields = ctx.records.get(t.record);
+          if (!fields || !fields.has(node.field)) {
+            err(`record '${t.record}' has no field '${node.field}'`);
+            node._type = T_ANY_DIFF();
+            return node;
+          }
+          node._type = fields.get(node.field);
+          return node;
+        }
+        if (t?.base === 'cfg') {
+          const scope = t.space ? ctx.spaces.get(t.space) : null;
+          const pool = scope
+            ? new Map(scope.dims.map((d) => [d.name, d._type]))
+            : ctx.cfgFields;
+          if (!pool.has(node.field)) {
+            err(`cfg has no dimension '${node.field}'`);
+            node._type = T_ANY_DIFF();
+            return node;
+          }
+          node._type = pool.get(node.field);
+          return node;
+        }
+        if (t?.base === 'profile') {
+          const pool = t.profileName
+            ? ctx.profiles.get(t.profileName)?.fields
+            : ctx.profileFields;
+          if (!pool || !pool.has(node.field)) {
+            err(`profile has no field '${node.field}'`);
+            node._type = T_ANY_DIFF();
+            return node;
+          }
+          node._type = pool.get(node.field);
+          return node;
+        }
+        if (t?.base === 'service') {
+          err(`service method '${node.field}' used as a value`);
+          node._type = T_ANY_DIFF();
+          return node;
+        }
+        err(`field access '.${node.field}' on ${typeToString(t)}`);
+        node._type = T_ANY_DIFF();
+        return node;
+      }
+      case 'Index': {
+        node.object = checkExpr(node.object, env, opaque);
+        node.index = checkExpr(node.index, env, opaque);
+        node._type = T_ANY_DIFF(); // arrays are not yet in the typed core
+        return node;
+      }
+      case 'Range': {
+        node.lo = expect(node.lo, T_INT(), 'range lower bound', env, opaque);
+        node.hi = expect(node.hi, T_INT(), 'range upper bound', env, opaque);
+        node._type = T_RANGE();
+        return node;
+      }
+      case 'RecordLit': {
+        const fields = ctx.records.get(node.name);
+        if (!fields) {
+          err(`unknown record type '${node.name}'`);
+          for (const f of node.fields) f.expr = checkExpr(f.expr, env, opaque);
+          node._type = T_ANY_DIFF();
+          return node;
+        }
+        const seen = new Set();
+        for (const f of node.fields) {
+          if (seen.has(f.name)) err(`record literal '${node.name}': duplicate field '${f.name}'`);
+          seen.add(f.name);
+          if (!fields.has(f.name)) {
+            err(`record '${node.name}' has no field '${f.name}'`);
+            f.expr = checkExpr(f.expr, env, opaque);
+          } else {
+            f.expr = expect(f.expr, fields.get(f.name), `field '${f.name}' of '${node.name}'`, env, opaque);
+          }
+        }
+        for (const required of fields.keys()) {
+          if (!seen.has(required)) err(`record literal '${node.name}' is missing field '${required}'`);
+        }
+        node._type = { base: 'record', record: node.name };
+        return node;
+      }
+      case 'Call': return checkCall(node, env, opaque);
+      default:
+        err(`checker: unsupported expression kind '${node.kind}'`);
+        node._type = T_ANY_DIFF();
+        return node;
+    }
+  }
+
+  function T_ANY_DIFF() { return { base: 'any' }; }
+
+  function unifyNumericPair(node, env, opaque, op) {
+    // Returns [leftNode, rightNode, promotedType|null]. Handles literal
+    // dimension adoption and int->real promotion for binary operators.
+    let l = checkExpr(node.left, env, opaque);
+    let r = checkExpr(node.right, env, opaque);
+    const lt = l._type, rt = r._type;
+    if (lt?.base === 'any' || rt?.base === 'any') return [l, r, T_ANY];
+    if (!isNumeric(lt) || !isNumeric(rt)) {
+      err(`operator '${op}' requires numbers, got ${typeToString(lt)} and ${typeToString(rt)}`);
+      return [l, r, T_ANY];
+    }
+    if (!sameUnit(lt.dim, rt.dim)) {
+      if (isLiteralish(l)) { l = literalAdopt(l, rt); }
+      else if (isLiteralish(r)) { r = literalAdopt(r, lt); }
+    }
+    const base = (lt.base === 'real' || rt.base === 'real') ? 'real' : 'int';
+    if (base === 'real') {
+      l = promote(l, 'real');
+      r = promote(r, 'real');
+    }
+    return [l, r, { base, dim: cloneDim(l._type.dim) }];
+  }
+
+  function checkBinary(node, env, opaque) {
+    const op = node.op;
+    if (op === '&&' || op === '||') {
+      node.left = expect(node.left, T_BOOL(), `left operand of '${op}'`, env, opaque);
+      node.right = expect(node.right, T_BOOL(), `right operand of '${op}'`, env, opaque);
+      node._type = T_BOOL();
+      return node;
+    }
+    if (op === '==' || op === '!=') {
+      let l = checkExpr(node.left, env, opaque);
+      let r = checkExpr(node.right, env, opaque);
+      const lt = l._type, rt = r._type;
+      if (lt?.base === 'any' || rt?.base === 'any') { node.left = l; node.right = r; node._type = T_BOOL(); return node; }
+      if (isNumeric(lt) && isNumeric(rt)) {
+        const [l2, r2] = unifyNumericPair(node, env, opaque, op);
+        node.left = l2; node.right = r2;
+        if (!sameUnit(l2._type.dim, r2._type.dim)) {
+          err(`operator '${op}': dimension mismatch — ${typeToString(l2._type)} vs ${typeToString(r2._type)}`);
+        }
+        node._type = T_BOOL();
+        return node;
+      }
+      const enumCombo = (a, b) =>
+        (a.base === 'enum' || a.base === 'enumlit') && (b.base === 'enum' || b.base === 'enumlit');
+      if (enumCombo(lt, rt)) {
+        if (lt.enumType !== rt.enumType) err(`operator '${op}': cannot compare '${lt.enumType}' with '${rt.enumType}'`);
+      } else if (lt.base !== rt.base ||
+                 (lt.base === 'record' && lt.record !== rt.record) ||
+                 (lt.base === 'named' && lt.name !== rt.name) ||
+                 (lt.base === 'service')) {
+        err(`operator '${op}': cannot compare ${typeToString(lt)} with ${typeToString(rt)}`);
+      }
+      node.left = l; node.right = r;
+      node._type = T_BOOL();
+      return node;
+    }
+    if (op === '<' || op === '>' || op === '<=' || op === '>=') {
+      const [l, r, promoted] = unifyNumericPair(node, env, opaque, op);
+      node.left = l; node.right = r;
+      if (promoted !== T_ANY && !sameUnit(l._type.dim, r._type.dim)) {
+        err(`operator '${op}': dimension mismatch — ${typeToString(l._type)} vs ${typeToString(r._type)}`);
+      }
+      node._type = T_BOOL();
+      return node;
+    }
+    if (op === '+' || op === '-') {
+      const [l, r, promoted] = unifyNumericPair(node, env, opaque, op);
+      node.left = l; node.right = r;
+      if (promoted !== T_ANY && !sameUnit(l._type.dim, r._type.dim)) {
+        err(`operator '${op}': dimension mismatch — ${typeToString(l._type)} and ${typeToString(r._type)} cannot be combined`);
+        node._type = T_ANY_DIFF();
+        return node;
+      }
+      node._type = promoted === T_ANY ? T_ANY : promoted;
+      return node;
+    }
+    if (op === '*') {
+      let l = checkExpr(node.left, env, opaque);
+      let r = checkExpr(node.right, env, opaque);
+      if (l._type?.base === 'any' || r._type?.base === 'any') { node.left = l; node.right = r; node._type = T_ANY; return node; }
+      if (!isNumeric(l._type) || !isNumeric(r._type)) {
+        err(`operator '*': requires numbers, got ${typeToString(l._type)} and ${typeToString(r._type)}`);
+        node._type = T_ANY_DIFF(); node.left = l; node.right = r; return node;
+      }
+      const base = (l._type.base === 'real' || r._type.base === 'real') ? 'real' : 'int';
+      if (base === 'real') { l = promote(l, 'real'); r = promote(r, 'real'); }
+      node.left = l; node.right = r;
+      node._type = { base, dim: addUnit(l._type.dim, r._type.dim) };
+      return node;
+    }
+    if (op === '/') {
+      let l = checkExpr(node.left, env, opaque);
+      let r = checkExpr(node.right, env, opaque);
+      if (l._type?.base === 'any' || r._type?.base === 'any') { node.left = l; node.right = r; node._type = T_ANY; return node; }
+      if (!isNumeric(l._type) || !isNumeric(r._type)) {
+        err(`operator '/': requires numbers, got ${typeToString(l._type)} and ${typeToString(r._type)}`);
+        node._type = T_ANY_DIFF(); node.left = l; node.right = r; return node;
+      }
+      l = promote(l, 'real'); r = promote(r, 'real');
+      node.left = l; node.right = r;
+      node._type = { base: 'real', dim: subUnit(l._type.dim, r._type.dim) };
+      return node;
+    }
+    if (op === '%') {
+      node.left = expect(node.left, T_INT(), `left operand of '%'`, env, opaque);
+      node.right = expect(node.right, T_INT(), `right operand of '%'`, env, opaque);
+      if (node.left._type.base !== 'any' && node.right._type.base !== 'any' &&
+          !sameUnit(node.left._type.dim, node.right._type.dim)) {
+        err(`operator '%': dimension mismatch — ${typeToString(node.left._type)} vs ${typeToString(node.right._type)}`);
+      }
+      node._type = { base: 'int', dim: cloneDim(node.left._type.dim) };
+      return node;
+    }
+    err(`checker: unknown operator '${op}'`);
+    node._type = T_ANY_DIFF();
+    return node;
+  }
+
+  function checkCall(node, env, opaque) {
+    const callee = node.callee;
+    const arity = (want, name) => {
+      if (node.args.length !== want) err(`call to '${name}': expected ${want} argument(s), got ${node.args.length}`);
+    };
+    if (callee.kind === 'Ident' && BUILTIN_NAMES.has(callee.name)) {
+      return checkBuiltinCall(node, callee.name, env, opaque);
+    }
+    if (callee.kind === 'Ident' && ctx.fns.has(callee.name)) {
+      const sig = ctx.fns.get(callee.name);
+      arity(sig.params.length, callee.name);
+      node.args = node.args.map((a, i) =>
+        i < sig.params.length ? expect(a, sig.params[i].type, `argument ${i + 1} ('${sig.params[i].name}') of '${callee.name}'`, env, opaque) : checkExpr(a, env, opaque));
+      node._type = sig.ret || T_VOID();
+      return node;
+    }
+    if (callee.kind === 'Field') {
+      // Service method call: svcName.method(args)
+      const obj = callee.object;
+      if (obj.kind === 'Ident' && ctx.services.has(obj.name)) {
+        const method = ctx.services.get(obj.name).get(callee.field);
+        if (!method) err(`service '${obj.name}' has no method '${callee.field}'`);
+        else {
+          arity(method.params.length, `${obj.name}.${callee.field}`);
+          node.args = node.args.map((a, i) =>
+            i < method.params.length ? expect(a, method.params[i].type, `argument ${i + 1} of '${obj.name}.${callee.field}'`, env, opaque) : checkExpr(a, env, opaque));
+          node._type = method.ret;
+          return node;
+        }
+        node._type = T_ANY_DIFF();
+        return node;
+      }
+      node.callee.object = checkExpr(callee.object, env, opaque);
+      err(`only named functions and service methods can be called`);
+      node._type = T_ANY_DIFF();
+      return node;
+    }
+    if (callee.kind === 'Ident') {
+      if (opaque) { node._type = T_ANY; return node; }
+      err(env && env.has(callee.name)
+        ? `'${callee.name}' is a value, not a function`
+        : `unknown function '${callee.name}'`);
+      node._type = T_ANY_DIFF();
+      return node;
+    }
+    err(`unsupported call target`);
+    node._type = T_ANY_DIFF();
+    return node;
+  }
+
+  function checkBuiltinCall(node, name, env, opaque) {
+    const arity = (want) => {
+      if (node.args.length !== want) err(`call to builtin '${name}': expected ${want} argument(s), got ${node.args.length}`);
+    };
+    switch (name) {
+      case 'abs': {
+        arity(1);
+        node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        const t = node.args[0]?._type;
+        node._type = t && isNumeric(t) ? t : T_ANY_DIFF();
+        return node;
+      }
+      case 'min': case 'max': {
+        arity(2);
+        let l = node.args[0] ? checkExpr(node.args[0], env, opaque) : null;
+        let r = node.args[1] ? checkExpr(node.args[1], env, opaque) : null;
+        if (l && r && isNumeric(l._type) && isNumeric(r._type)) {
+          if (!sameUnit(l._type.dim, r._type.dim)) {
+            if (isLiteralish(l)) l = literalAdopt(l, r._type);
+            else if (isLiteralish(r)) r = literalAdopt(r, l._type);
+          }
+          if (!sameUnit(l._type.dim, r._type.dim)) err(`builtin '${name}': dimension mismatch — ${typeToString(l._type)} vs ${typeToString(r._type)}`);
+          const base = (l._type.base === 'real' || r._type.base === 'real') ? 'real' : 'int';
+          if (base === 'real') { l = promote(l, 'real'); r = promote(r, 'real'); }
+          node.args = [l, r];
+          node._type = { base, dim: cloneDim(l._type.dim) };
+        } else { node._type = T_ANY_DIFF(); }
+        return node;
+      }
+      case 'floor': case 'ceil': case 'round': {
+        arity(1);
+        node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        const t = node.args[0]?._type;
+        if (t && isNumeric(t)) node._type = { base: 'int', dim: cloneDim(t.dim) };
+        else node._type = T_ANY_DIFF();
+        return node;
+      }
+      case 'sqrt': {
+        arity(1);
+        let a = node.args[0] ? checkExpr(node.args[0], env, opaque) : null;
+        if (!a) { node._type = T_ANY_DIFF(); return node; }
+        if (isNumeric(a._type)) {
+          a = promote(a, 'real');
+          node.args[0] = a;
+          const out = new Map();
+          let ok = true;
+          for (const [k, v] of a._type.dim) {
+            if (v % 2 !== 0) { err(`sqrt: dimension ${unitToString(a._type.dim)} has odd exponent for '${k}'; fractional dimensions are not representable`); ok = false; }
+            else out.set(k, v / 2);
+          }
+          node._type = ok ? { base: 'real', dim: out } : T_ANY_DIFF();
+        } else node._type = T_ANY_DIFF();
+        return node;
+      }
+      case 'pow': {
+        arity(2);
+        if (node.args[0]) node.args[0] = checkExpr(node.args[0], env, opaque);
+        if (node.args[1]) node.args[1] = expect(node.args[1], { base: 'int', dim: dimless() }, `exponent of 'pow'`, env, opaque);
+        const b = node.args[0]?._type;
+        const k = foldConstant(node.args[1]);
+        if (b && isNumeric(b)) {
+          if (k !== null && Number.isInteger(k)) {
+            const out = new Map();
+            for (const [d, v] of b.dim) {
+              const nv = v * k;
+              if (nv !== 0) out.set(d, nv);
+            }
+            node.args[0] = promote(node.args[0], 'real');
+            node._type = { base: 'real', dim: out };
+          } else if (b.dim.size === 0) {
+            node.args[0] = promote(node.args[0], 'real');
+            node._type = T_REAL();
+          } else {
+            err(`pow: a dimensioned base requires a constant integer exponent`);
+            node._type = T_ANY_DIFF();
+          }
+        } else node._type = T_ANY_DIFF();
+        return node;
+      }
+      case 'sin': case 'cos': case 'exp': case 'log': {
+        arity(1);
+        let a = node.args[0] ? checkExpr(node.args[0], env, opaque) : null;
+        if (!a) { node._type = T_ANY_DIFF(); return node; }
+        if (isNumeric(a._type)) {
+          if (a._type.dim.size !== 0 && !isLiteralish(a)) {
+            err(`builtin '${name}': argument must be dimensionless, got ${typeToString(a._type)}`);
+          }
+          a = promote(a, 'real');
+          node.args[0] = a;
+          node._type = T_REAL();
+        } else node._type = T_ANY_DIFF();
+        return node;
+      }
+      case 'print': {
+        node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        node._type = node.args[0]?._type || T_ANY_DIFF();
+        return node;
+      }
+      case 'len': {
+        arity(1);
+        node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        node._type = T_INT();
+        return node;
+      }
+      case 'push': {
+        node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        node._type = T_ANY_DIFF();
+        return node;
+      }
+      default:
+        node._type = T_ANY_DIFF();
+        return node;
+    }
+  }
+
+  function guaranteedReturn(stmts) {
+    if (!stmts || stmts.length === 0) return false;
+    const last = stmts[stmts.length - 1];
+    if (last.kind === 'Return') return true;
+    if (last.kind === 'If' && last.else_) return guaranteedReturn(last.then) && guaranteedReturn(last.else_);
+    return false;
+  }
+
+  function checkBlock(stmts, env, fnCtx, opaque = false) {
+    for (let i = 0; i < stmts.length; i++) {
+      stmts[i] = checkStmt(stmts[i], env, fnCtx, opaque);
+    }
+    return stmts;
+  }
+
+  function checkStmt(node, env, fnCtx, opaque = false) {
+    switch (node.kind) {
+      case 'Let': {
+        if (node.annotation) {
+          const expected = resolveTypeRef(node.annotation, ctx, err, `let '${node.name}'`);
+          node.expr = expect(node.expr, expected, `let '${node.name}'`, env, opaque);
+          env.set(node.name, expected);
+          node._type = expected;
+        } else {
+          node.expr = checkExpr(node.expr, env, opaque);
+          env.set(node.name, node.expr._type || T_ANY_DIFF());
+          node._type = node.expr._type;
+        }
+        return node;
+      }
+      case 'Assign': {
+        if (!env.has(node.name)) {
+          err(`assignment to undeclared variable '${node.name}'`);
+          node.expr = checkExpr(node.expr, env, opaque);
+          return node;
+        }
+        node.expr = expect(node.expr, env.get(node.name), `assignment to '${node.name}'`, env, opaque);
+        return node;
+      }
+      case 'ExprStmt': node.expr = checkExpr(node.expr, env, opaque); return node;
+      case 'PrintStmt': node.expr = checkExpr(node.expr, env, opaque); return node;
+      case 'Return': {
+        if (node.expr !== null && node.expr !== undefined) {
+          if (fnCtx) {
+            if (!fnCtx.ret || fnCtx.ret.base === 'void') {
+              err(`function '${fnCtx.name}' returns a value but declares no return type`);
+              node.expr = checkExpr(node.expr, env, opaque);
+            } else {
+              node.expr = expect(node.expr, fnCtx.ret, `return value of '${fnCtx.name}'`, env, opaque);
+            }
+          } else {
+            node.expr = checkExpr(node.expr, env, opaque);
+          }
+        } else if (fnCtx && fnCtx.ret && fnCtx.ret.base !== 'void') {
+          err(`function '${fnCtx.name}' must return ${typeToString(fnCtx.ret)}`);
+        }
+        return node;
+      }
+      case 'If': {
+        node.test = expect(node.test, T_BOOL(), 'if condition', env, opaque);
+        checkBlock(node.then, env, fnCtx, opaque);
+        if (node.else_) checkBlock(node.else_, env, fnCtx, opaque);
+        return node;
+      }
+      case 'While': {
+        node.test = expect(node.test, T_BOOL(), 'while condition', env, opaque);
+        checkBlock(node.body, env, fnCtx, opaque);
+        return node;
+      }
+      case 'For': {
+        node.iter = checkExpr(node.iter, env, opaque);
+        const it = node.iter._type;
+        if (it?.base === 'range') env.set(node.name, T_INT());
+        else if (it?.base !== 'any') err(`for loop iterates over ${typeToString(it)}; only integer ranges are supported by the checker`);
+        else env.set(node.name, T_ANY_DIFF());
+        checkBlock(node.body, env, fnCtx, opaque);
+        return node;
+      }
+      case 'Admit': {
+        node.expr = checkExpr(node.expr, env, opaque);
+        if (node.unit) {
+          const dim = parseUnitChecked(node.unit, err, `admit '${node.name}'`);
+          const t = node.expr._type;
+          if (dim && t && isNumeric(t)) {
+            if (isLiteralish(node.expr)) {
+              node.expr = literalAdopt(node.expr, { base: t.base, dim });
+            } else if (!sameUnit(t.dim, dim)) {
+              err(`admit '${node.name}': unit '${node.unit}' (${unitToString(dim)}) does not match expression dimension ${unitToString(t.dim)}`);
+            }
+          }
+        }
+        env.set(node.name, node.expr._type || T_ANY_DIFF());
+        return node;
+      }
+      case 'Refuse': node.expr = checkExpr(node.expr, env, opaque); return node;
+      case 'Observe': {
+        for (const p of node.pairs) p.value = checkExpr(p.value, env, opaque);
+        return node;
+      }
+      case 'Fit': return node;
+      case 'Replay': {
+        if (!ctx.stores.has(node.store)) err(`replay of unknown store '${node.store}'`);
+        return node;
+      }
+      case 'Provide': return node;
+      case 'race': case 'par': case 'Race': case 'Par': {
+        node.branches = node.branches.map((b) => checkExpr(b, env, opaque));
+        return node;
+      }
+      case 'Scope': {
+        const inner = new Map(env);
+        checkBlock(node.body, inner, fnCtx, opaque);
+        return node;
+      }
+      case 'Eigenstate': {
+        checkEigenstateDecl(node, env, opaque);
+        return node;
+      }
+      case 'Space': case 'Constraint': case 'Contract': case 'Service':
+        err(`declaration '${node.kind.toLowerCase()}' cannot be used as a statement here`);
+        return node;
+      default:
+        err(`checker: unsupported statement kind '${node.kind}'`);
+        return node;
+    }
+  }
+
+  function checkEigenstateDecl(decl, outerEnv, opaque = false) {
+    const space = ctx.spaces.get(decl.space);
+    if (!space) err(`eigenstate search references unknown space '${decl.space}'`);
+    for (const name of decl.subjectTo || []) {
+      if (!ctx.constraints.has(name)) err(`eigenstate search references unknown constraint '${name}'`);
+    }
+    let profile = null;
+    if (decl.profile) {
+      profile = ctx.profiles.get(decl.profile) || null;
+      if (!profile) err(`eigenstate search references unknown profile '${decl.profile}'`);
+    }
+    const objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
+    const env = cfgEnv(space ? decl.space : null, decl.profile || null, outerEnv);
+    const seenNames = new Set();
+    objectives.forEach((o, idx) => {
+      o.expr = checkExpr(o.expr, env, opaque);
+      const t = o.expr._type;
+      if (t && !(isNumeric(t) || t.base === 'any')) {
+        err(`objective ${idx + 1} of eigenstate search must be numeric, got ${typeToString(t)}`);
+      }
+      const nm = o.name || (idx === 0 ? 'objective' : `objective_${idx + 1}`);
+      if (seenNames.has(nm)) err(`duplicate objective name '${nm}' in eigenstate search`);
+      seenNames.add(nm);
+      o._name = nm;
+    });
+    if (decl.mode === 'one' && objectives.length > 1) {
+      err(`eigenstate search mode 'one' needs a single total order, but ${objectives.length} objectives are declared; use mode pareto`);
+    }
+    // profile.* reads in constraints/objectives must be satisfiable by the
+    // profile this search actually runs under.
+    const profileReads = new Set();
+    for (const cname of decl.subjectTo || []) {
+      const c = ctx.constraints.get(cname);
+      if (c) collectRootFields(c.body, 'profile', profileReads);
+    }
+    for (const o of objectives) collectRootFields(o.expr, 'profile', profileReads);
+    if (profileReads.size > 0 && !decl.profile) {
+      err(`eigenstate search reads profile.${[...profileReads][0]} but declares no profile`);
+    } else if (profile) {
+      for (const f of profileReads) {
+        if (!profile.fields.has(f)) err(`profile '${decl.profile}' has no field '${f}' read by this search`);
+      }
+    }
+    if (decl.limit !== null && decl.limit !== undefined) {
+      const v = foldConstant(decl.limit);
+      if (v === null) err(`eigenstate search limit must be a compile-time constant`);
+      else if (!Number.isInteger(v) || v < 0) err(`eigenstate search limit must be a non-negative integer`);
+    }
+    if (!['all', 'one', 'pareto'].includes(decl.mode)) {
+      err(`eigenstate search mode '${decl.mode}' is not one of all/one/pareto`);
+    }
+    decl._objectives = objectives;
+    return decl;
+  }
+
+  function cfgEnv(spaceName, profileName, outerEnv) {
+    const env = new Map(outerEnv || []);
+    env.set('cfg', { base: 'cfg', space: spaceName });
+    if (profileName !== undefined) env.set('profile', { base: 'profile', profileName });
+    return env;
+  }
+
+  function collectRootFields(node, rootName, out = new Set()) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { node.forEach((n) => collectRootFields(n, rootName, out)); return out; }
+    if (node.kind === 'Field' && node.object?.kind === 'Ident' && node.object.name === rootName) {
+      out.add(node.field);
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === '_type' || k === '_sig') continue;
+      collectRootFields(v, rootName, out);
+    }
+    return out;
+  }
+
+  // ---------- main pass ----------
+  for (const decl of ast.decls) {
+    switch (decl.kind) {
+      case 'Fn':
+      case 'Task': {
+        const sig = ctx.fns.get(decl.name);
+        const env = new Map();
+        for (const p of sig.params) env.set(p.name, p.type);
+        const fnCtx = { name: decl.name, ret: sig.ret };
+        checkBlock(decl.body, env, fnCtx);
+        if (sig.ret && sig.ret.base !== 'void' && !guaranteedReturn(decl.body)) {
+          err(`function '${decl.name}' may complete without returning ${typeToString(sig.ret)}`);
+        }
+        break;
+      }
+      case 'Service': {
+        const methods = ctx.services.get(decl.name);
+        for (const m of decl.methods) {
+          const sig = methods.get(m.name);
+          const env = new Map();
+          for (const p of sig.params) env.set(p.name, p.type);
+          checkBlock(m.body, env, { name: `${decl.name}.${m.name}`, ret: sig.ret });
+          if (sig.ret.base !== 'void' && !guaranteedReturn(m.body)) {
+            err(`service method '${decl.name}.${m.name}' may complete without returning ${typeToString(sig.ret)}`);
+          }
+        }
+        break;
+      }
+      case 'Constraint': {
+        const env = cfgEnv(null, null, null);
+        decl.body = decl.body.map((expr) => expect(expr, T_BOOL(), `constraint '${decl.name}'`, env));
+        break;
+      }
+      case 'Eigenstate':
+        checkEigenstateDecl(decl, null);
+        break;
+      case 'Contract': {
+        const env = new Map();
+        for (const p of decl.params || []) env.set(p.name, resolveTypeRef(p.type, ctx, err, `contract parameter '${p.name}'`));
+        if (decl.requires) decl.requires = checkExpr(decl.requires, env, true);
+        if (decl.ensures) decl.ensures = checkExpr(decl.ensures, env, true);
+        break;
+      }
+      case 'Quantity': {
+        for (const fact of decl.facts || []) {
+          fact.expr = checkExpr(fact.expr, new Map(), true);
+        }
+        break;
+      }
+      case 'Law': {
+        if (decl.form) decl.form = checkExpr(decl.form, new Map(), true);
+        if (decl.tolerance) decl.tolerance = checkExpr(decl.tolerance, new Map(), true);
+        break;
+      }
+      case 'Store': {
+        for (const rec of decl.records || []) rec.expr = checkExpr(rec.expr, new Map());
+        break;
+      }
+      case 'Budget': {
+        if (decl.limit) decl.limit = checkExpr(decl.limit, new Map(), true);
+        break;
+      }
+      case 'Scope': {
+        checkStmt(decl, new Map(), null);
+        break;
+      }
+      default:
+        break; // Space, Record already handled; Capability carries no checkable exprs
+    }
+  }
+
+  return { errors, warnings };
+}
+
+function parseUnitChecked(unitStr, err, what) {
+  const names = unitStr.match(/[a-zA-Z]+/g) || [];
+  for (const n of names) {
+    if (!UNIT_DIMS[n] && !BASE_DIMS.has(n) && n.length !== 1) {
+      err(`${what}: unknown unit '${n}'`);
+      return null;
+    }
+  }
+  try {
+    return parseUnit(unitStr);
+  } catch (e) {
+    err(`${what}: ${e.message}`);
+    return null;
+  }
+}
+
+export function resolveTypeRef(ref, ctx, err, what) {
+  const fail = err || (() => {});
+  if (ref === null || ref === undefined) return T_ANY_DIFF();
+  if (typeof ref === 'object' && ref.base) {
+    // { base: 'real'|'int', unit: 'km/s' }
+    const base = ref.base;
+    if (!ref.unit) return base === 'int' ? T_INT() : T_REAL();
+    const dim = parseUnitChecked(ref.unit, fail, what);
+    return { base, dim: dim || dimless() };
+  }
+  switch (ref) {
+    case 'real': return T_REAL();
+    case 'int': return T_INT();
+    case 'bool': return T_BOOL();
+    case 'string': return T_STRING();
+    case 'void': return T_VOID();
+    default: break;
+  }
+  if (ctx && ctx.records && ctx.records.has(ref)) return { base: 'record', record: ref };
+  if (ctx && ctx.enumTypes && ctx.enumTypes.has(ref)) {
+    return { base: 'enum', enumType: ref, variants: [...ctx.enumTypes.get(ref).variants] };
+  }
+  if (ctx && ctx.services && ctx.services.has(ref)) return { base: 'service', name: ref };
+  return { base: 'named', name: String(ref) };
+}
+
+export function assertChecked(ast) {
+  const { errors } = checkProgram(ast);
+  if (errors.length > 0) {
+    throw new Error(`Eigenstate check failed (${errors.length} error(s)):\n` +
+      errors.map((e) => `  - ${e}`).join('\n'));
+  }
+  return ast;
+}
