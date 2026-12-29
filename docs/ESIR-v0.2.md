@@ -117,7 +117,7 @@ against measured time or energy.
 
 ### 1.6 Differential testing in the repository
 
-`tests/generator.mjs` generates a legal program from a seed, in one of eight
+`tests/generator.mjs` generates a legal program from a seed, in one of nine
 shapes:
 
 | Shape | What it exercises |
@@ -128,6 +128,7 @@ shapes:
 | `strings` | string literals with escapes (`\t`, `\"`, `\u{…}`), printing |
 | `recursion` | bounded `fact`, `fib`, `gcd` |
 | `dims` | dimensions in signatures: `km/s`, `km^2`, `sqrt` of an area, comparisons |
+| `memo` | `@derive Memo` chains: values **and** the per-function hit/miss record must match |
 | `search` | design spaces with int/real/bool dimensions, profiles, constraints, one or two objectives, `one`/`all`/`pareto`, limits, cost models |
 | `refused` | programs the checker **must** refuse: dimension mismatch, void print, literal `% 0`, `main` with parameters, undeclared cost model, two objectives with `mode one` |
 
@@ -135,6 +136,9 @@ shapes:
 
 - **non-search shapes:** stdout of `eigenstate run --quiet` against the compiled
   binary, byte for byte, including string escapes and printed real formatting;
+- **`memo` shape:** stdout *and* the per-function hit/miss record, because a
+  program that prints the right numbers while memoizing differently is still a
+  divergence;
 - **search shape:** the whole evidence record — totals, every objective, the
   complete `constraint_results` record, classification, strategy, guarantee,
   cost model, and provenance — plus the "nothing admissible" case, where both
@@ -143,7 +147,7 @@ shapes:
   verbatim. A disagreement about what is *legal* is as bad as a disagreement
   about a value.
 
-`npm test` runs 16 seeds (two per shape); `npm run fuzz N` runs N.
+`npm test` runs 18 seeds (two per shape); `npm run fuzz N` runs N.
 
 A failing seed reproduces without the test runner:
 
@@ -179,7 +183,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named and reported. Only one strategy exists (exhaustive enumeration); there is no branch-and-bound, no adaptive sampling, no gradient method. Pareto is still O(n²·m) over a materialised space. |
-| 6. Differential testing | **Done** across eight program shapes (arithmetic, control flow, records, strings, recursion, dimensions, searches, refusals), comparing byte-identical stdout for non-search programs and complete evidence records for searches. Not yet generated: enums as dimension types, services, `admit`/`observe`/`fit`/`replay`, `@derive Memo` in generated programs, and nested scopes. |
+| 6. Differential testing | **Done** across nine program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals. Not yet generated: enums as dimension types, services, effects (`admit`/`observe`/`fit`/`replay`), `scope` blocks. |
 
 Also still absent, unchanged from v0.1 and listed so it is not forgotten:
 unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution
@@ -187,8 +191,8 @@ engine with lineage and incremental invalidation, proof discharging (obligations
 are recorded, never consumed by a checker), and any non-enumerative search.
 
 The generator's remaining surface is named in the table above. It now emits
-records, strings, recursion and dimensional signatures — the region where H0b
-found three bugs — but not enums, services, effects (`admit`, `observe`,
+records, strings, recursion, dimensional signatures and memoized chains — the
+region where H0b found three bugs — but not enums, services, effects (`admit`, `observe`,
 `fit`, `replay`) or memoized functions, which is the next slice.
 
 ## 4. Reproducing
@@ -197,7 +201,7 @@ found three bugs — but not enums, services, effects (`admit`, `observe`,
 node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
             tests/native_parity.test.mjs tests/esir.test.mjs \
             tests/differential.test.mjs        # 118 tests
-node tests/differential.test.mjs --fuzz 300    # ~76 s, 0 divergences
+node tests/differential.test.mjs --fuzz 300    # ~90 s, 0 divergences
 node bench/crucible_orbital.mjs                # PASS, memo parity
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es

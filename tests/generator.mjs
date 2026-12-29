@@ -16,7 +16,7 @@ function mulberry32(a) {
   };
 }
 
-export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'search', 'refused'];
+export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'memo', 'search', 'refused'];
 
 /** Generate one program from a seed. */
 export function generate(seed) {
@@ -32,6 +32,7 @@ export function generate(seed) {
     case 'strings': return generateStrings(rnd, pick, seed);
     case 'recursion': return generateRecursion(rnd, pick, int, seed);
     case 'dims': return generateDims(rnd, pick, int, seed);
+    case 'memo': return generateMemo(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -192,6 +193,36 @@ fn main { print side(${a}) }`,
   };
 }
 
+/**
+ * `@derive Memo` chains. Both engines must agree on the values *and* on the
+ * per-function hit/miss record: memoization is an optimisation whose evidence
+ * is part of the contract (docs/SYNTAX-v0.2.md §4.1), so a hit-count
+ * difference is a defect even when every printed number matches.
+ */
+function generateMemo(rnd, pick, int, seed) {
+  const depth = int(1, 3);
+  const calls = int(2, 5);
+  const ks = [];
+  let prev = null;
+  let fns = '';
+  for (let i = 1; i <= depth; i++) {
+    const k = int(1, 4);
+    ks.push(k);
+    const body = prev ? `${prev}(x) * ${k}` : `x * ${k}`;
+    fns += `@derive Memo\nfn m${i}(x: int) -> int { return ${body} }\n\n`;
+    prev = `m${i}`;
+  }
+  const args = Array.from({ length: calls }, () => int(0, 5));
+  const prints = args.map((a) => `print ${prev}(${a})`).join('\n    ');
+  return {
+    shape: 'memo',
+    src: `${header(seed, 'memo')}${fns}fn main {
+    ${prints}
+}
+`,
+  };
+}
+
 /** Programs the checker must refuse; both engines must refuse identically. */
 function generateRefused(rnd, pick, int, seed) {
   const cases = [
@@ -208,7 +239,7 @@ function generateRefused(rnd, pick, int, seed) {
     {
       why: 'literal % 0',
       src: `fn main { print 5 % 0 }\n`,
-      expect: /modulo by zero|% 0/i,
+      expect: /divisor is zero|modulo by zero/i,
     },
     {
       why: 'main with parameters',

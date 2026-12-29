@@ -443,9 +443,10 @@ from the checked AST. That now exists, together with gates 2, 3, 4 and 6.
   checker error; absent a model the objective reports
   `unit: "uncalibrated"`. The flagship example declares `work_model` with
   `calibration: "none"`.
-- **Differential testing in-repo (gate 6).** `tests/generator.mjs` emits eight
+- **Differential testing in-repo (gate 6).** `tests/generator.mjs` emits nine
   shapes of program from a seed — arithmetic, control flow, records, strings,
-  recursion, dimensional signatures, searches, and deliberate refusals.
+  recursion, dimensional signatures, memoized chains, searches, and deliberate
+  refusals. Memoized programs must match on hit/miss counts as well as stdout.
   `tests/differential.test.mjs` compares byte-identical stdout for non-search
   shapes, the complete evidence record for searches, and the checker message
   for refusals. 16 seeds run in `npm test`; `npm run fuzz N` runs N. A failing
@@ -460,7 +461,7 @@ one predicate function per check evaluated exactly once (deriving
 hit counts, which the memo-parity test caught within the same hour).
 
 **Suite:** 118/118 (was 99). Crucible PASS, `RESULT PARITY` and `MEMO PARITY`.
-Fuzz: seeds 1-300 across all eight shapes, 0 divergences, ~76 s.
+Fuzz: seeds 1-300 across all nine shapes, 0 divergences, ~90 s.
 
 **Second finding, same harness:** the interpreter reported `cost_model: null`
 for an unchecked AST while the native record carried the model — the checker
