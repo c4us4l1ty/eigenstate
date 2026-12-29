@@ -19,13 +19,23 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # interpreter + checker + native parity suites (99 tests)
+npm test             # checker, interpreter, native parity, ESIR, differential (117 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
+node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
+npm run fuzz          # 200 seeded random programs, interpreter vs native, ~90 s
 ```
+
+`eigenstate check` prints a **status** for every declaration, and `eigenstate
+esir` prints the semantic graph: transforms with their effects and
+dependencies, constraints with the `cfg`/`profile` fields they read, and each
+search's strategy, guarantee and cost model. Declarations the engine parses but
+does not enforce (`law`, `contract`, `budget`, `capability`, `quantity`,
+`store`, `scope`) print `registered`, not `checked` — see
+[`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
 Capabilities the Rust-only workflow does not have, exercised by the example:
 the search discovers the least-work admissible configuration (and rejects

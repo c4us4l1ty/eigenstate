@@ -17,6 +17,8 @@
 // registration-only role in the interpreter's main path.
 
 import { assertChecked } from '../check.mjs';
+import { ESIR_VERSION } from '../esir.mjs';
+import { describeExpr } from '../exprtext.mjs';
 import { foldConstant } from '../solver.mjs';
 
 const RUST_KEYWORDS = new Set([
@@ -433,8 +435,17 @@ export function compileRust(ast, options = {}) {
     const profArg = decl.profile ? ', &profile' : '';
     decl.subjectTo.forEach((cname) => {
       const c = constraints.get(cname);
-      const body = c.body.map((e) => expr(e)).join(' && ');
-      lines.push(`fn eig_constraint_${idx}_${escIdent(cname)}(cfg: &${structName}${profParam}) -> bool { ${body} }`);
+      // One function per *check*, not per constraint: the interpreter's evidence
+      // record lists each check with its own result, and the native record must
+      // be the same record, or the engines agree on the chosen configuration
+      // while disagreeing on evidence (found by tests/differential.test.mjs).
+      c.body.forEach((e, k) => {
+        lines.push(`fn eig_check_${idx}_${escIdent(cname)}_${k}(cfg: &${structName}${profParam}) -> bool { ${expr(e)} }`);
+      });
+      const conj = c.body.length > 0
+        ? c.body.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${profArg})`).join(' && ')
+        : 'true';
+      lines.push(`fn eig_constraint_${idx}_${escIdent(cname)}(cfg: &${structName}${profParam}) -> bool { ${conj} }`);
     });
     objectives.forEach((o, j) => {
       lines.push(`fn eig_objective_${idx}_${j}(cfg: &${structName}${profParam}) -> f64 { (${expr(o.expr)}) as f64 }`);
@@ -522,6 +533,26 @@ export function compileRust(ast, options = {}) {
     lines.push(`        js.push_str(&admissible.to_string());`);
     lines.push(`        js.push_str(",\\"returned\\":");`);
     lines.push(`        js.push_str(&result.len().to_string());`);
+    // Evidence metadata mirroring the interpreter report (ESIR-v0.1 §7-§9):
+    // the strategy and what it guarantees, the declared cost model and its
+    // calibration, and the provenance of this run. Built as JSON here and
+    // injected as one escaped literal so no hand-written escaping can drift.
+    const metaJson = JSON.stringify({
+      strategy: 'exhaustive_enumeration',
+      guarantee: 'optimal_over_sampled_points',
+      cost_model: decl.cost
+        ? { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration }
+        : null,
+      provenance: {
+        backend: 'native',
+        esir: ESIR_VERSION,
+        resolution,
+        profile: decl.profile || null,
+        source: options.source || null,
+      },
+    }).slice(1, -1); // drop the outer braces: the record already has one open
+    lines.push(`        js.push(',');`);
+    lines.push(`        js.push_str("${escString(metaJson)}");`);
     lines.push(`        js.push_str(",\\"eigenstates\\":[");`);
     lines.push(`        for (i, (cfg, values)) in result.iter().enumerate() {`);
     lines.push(`            if i > 0 { js.push(','); }`);
@@ -549,11 +580,32 @@ export function compileRust(ast, options = {}) {
     });
     lines.push(`            js.push_str("},\\"constraint_results\\":[");`);
     decl.subjectTo.forEach((cname, ci) => {
+      const c = constraints.get(cname);
+      const callArg = decl.profile ? ', &profile' : '';
+      // Evaluate every check exactly once and derive `allSatisfied` from those
+      // results. Calling the conjunction *and* each check would evaluate the
+      // predicate twice, which changes memo hit counts and broke engine parity
+      // (caught by tests/native_parity.test.mjs).
+      const arr = `eig_ck_${idx}_${ci}`;
+      const calls = c.body.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
+      lines.push(`            let ${arr}: [bool; ${Math.max(1, calls.length)}] = [${calls.length ? calls.join(', ') : 'true'}];`);
       if (ci > 0) lines.push(`            js.push(',');`);
-      lines.push(`            js.push_str("{\\"constraint\\":\\"${escString(cname)}\\",\\"satisfied\\":");`);
-      lines.push(`            js.push_str(&eig_constraint_${idx}_${escIdent(cname)}(cfg${decl.profile ? ', &profile' : ''}).to_string()); js.push('}');`);
+      const head = `{"constraint":${JSON.stringify(cname)},"checks":[`;
+      lines.push(`            js.push_str("${escString(head)}");`);
+      c.body.forEach((e, k) => {
+        if (k > 0) lines.push(`            js.push(',');`);
+        const checkHead = `{"check":${JSON.stringify(describeExpr(e))},"satisfied":`;
+        lines.push(`            js.push_str("${escString(checkHead)}"); js.push_str(&${arr}[${k}].to_string()); js.push('}');`);
+      });
+      lines.push(`            js.push_str("],\\"allSatisfied\\":");`);
+      lines.push(`            js.push_str(&${arr}.iter().all(|b| *b).to_string());`);
+      lines.push(`            js.push_str(",\\"evidenceKind\\":\\"runtime_check\\"}");`);
     });
-    lines.push(`            js.push_str("]}");`);
+    // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
+    // returned true here is a runtime result for this run, never a proof.
+    const classFragment = ',"classification":' + JSON.stringify(
+      Object.fromEntries(decl.subjectTo.map((n) => [n, 'runtime_check'])));
+    lines.push(`            js.push_str("]${escString(classFragment)}}");`);
     lines.push(`        }`);
     lines.push(`        js.push_str("]}");`);
     lines.push(`        println!("{}", js);`);

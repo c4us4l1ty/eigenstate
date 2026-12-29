@@ -87,6 +87,7 @@ class Parser {
       case 'capability': return this.parseCapability();
       case 'scope': return this.parseScope();
       case 'budget': return this.parseBudget();
+      case 'cost': return this.parseCost();
       case 'record': return this.parseRecord();
       case 'profile': return this.parseProfile();
       case 'fn': return this.parseFn(false);
@@ -201,6 +202,7 @@ class Parser {
     let mode = 'pareto';
     let limit = null;
     let evidence = 'full';
+    let costName = null;
 
     while (!this.at(TT.PUNCT, '}')) {
       const t = this.cur();
@@ -235,6 +237,9 @@ class Parser {
       } else if (t.type === TT.KEYWORD && t.value === 'limit') {
         this.eat();
         limit = this.parseExpr();
+      } else if (t.type === TT.KEYWORD && t.value === 'cost') {
+        this.eat();
+        costName = this.expect(TT.IDENT).value;
       } else if (t.type === TT.KEYWORD && t.value === 'evidence') {
         this.eat();
         evidence = this.expectAnyKw().value;
@@ -248,8 +253,32 @@ class Parser {
     return {
       kind: 'Eigenstate', space, profile, subjectTo,
       objective: objectives[0] || null, objectives,
-      mode, limit, evidence,
+      mode, limit, evidence, costName,
     };
+  }
+
+  // `cost <name> { unit: "<what it counts>" calibration: "<none|measured|...>" }`
+  //
+  // A cost model is a *declared* claim about what an objective counts. ESIR
+  // records it with the objective so a reader can tell a counted iteration
+  // from a measured second (ESIR-v0.1 §9 C-3). It has no executable effect.
+  parseCost() {
+    this.expectKw('cost');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    let unit = 'uncalibrated';
+    let calibration = 'none';
+    while (!this.at(TT.PUNCT, '}')) {
+      const field = this.expect(TT.IDENT).value;
+      this.expectPunct(':');
+      const value = this.expect(TT.STRING).value;
+      if (field === 'unit') unit = value;
+      else if (field === 'calibration') calibration = value;
+      else throw new ParseError(`Parser: unknown cost-model field '${field}' at ${this.cur().pos}`);
+      this.optPunct(',');
+    }
+    this.expectPunct('}');
+    return { kind: 'Cost', name, unit, calibration };
   }
 
   // ---- contract / service ----
