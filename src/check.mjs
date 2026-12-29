@@ -144,6 +144,12 @@ export function checkProgram(ast) {
     // searches of this program may evaluate. Enforced by both engines with the
     // same message (src/solver.mjs, src/codegen/rust.mjs).
     budgets: new Map(),    // name -> { name, limit, decl }
+    // `law name { invariant { <bool over cfg> } }`: a law is a *named
+    // predicate*. It joins the constraint namespace (a search names it in
+    // `subject to [...]`) and both engines evaluate it per configuration, so
+    // the difference from a `constraint` is the obligation it carries — a
+    // proof obligation neither engine discharges (§8 I1).
+    laws: new Map(),       // name -> Law decl (body filled by the law pass)
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
     costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
@@ -326,6 +332,13 @@ export function checkProgram(ast) {
       case 'Constraint':
         dupTop('constraint', decl.name);
         ctx.constraints.set(decl.name, decl);
+        break;
+      case 'Law':
+        // Only the name is registered here: the invariant is typed against
+        // `cfg`, and the union of cfg fields is not known until every space has
+        // been seen, so the predicate is checked in the law pass below.
+        dupTop('law', decl.name);
+        ctx.laws.set(decl.name, decl);
         break;
       case 'Record': {
         dupTop('record', decl.name);
@@ -1837,6 +1850,54 @@ export function checkProgram(ast) {
     return out;
   }
 
+  // ---------- law pass: a law is a named predicate over a configuration ----
+  //
+  // Run after the registry pass and before the main pass, for two reasons: the
+  // predicate reads `cfg.<dim>`, whose type comes from the union of every
+  // space's fields, and a search declared *earlier* in the file must still see
+  // the law's profile reads when it is checked. Doing it here makes the check
+  // independent of declaration order, which a check that a program's meaning
+  // depends on must be.
+  for (const decl of ast.decls) {
+    if (decl.kind !== 'Law') continue;
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
+    const what = `law '${decl.name}'`;
+    // A law and a constraint are both named predicates in one namespace: a
+    // search names either in `subject to [...]`, and two declarations sharing
+    // a name would make that name ambiguous.
+    if (ctx.constraints.has(decl.name)) {
+      err(`duplicate declaration '${decl.name}': a law and a constraint are both named predicates, and a search names one of them — rename one`);
+      continue;
+    }
+    if (decl.over && decl.over.kind === 'pair') {
+      err(`${what}: a two-state invariant over (${decl.over.names.join(', ')}) is a statement about a stepper, `
+        + 'and no engine here evaluates or proves one — write \'invariant { <predicate over cfg> }\' so both engines can check it');
+      continue;
+    }
+    if (decl.over && decl.over.kind === 'target' && decl.over.name !== 'cfg') {
+      err(`${what}: an invariant is evaluated over 'cfg' (with the fields of the search's profile), not over '${decl.over.name}'`);
+      continue;
+    }
+    if (decl.target !== null) {
+      err(`${what}: nothing evaluates an equation form — write the predicate both engines check as `
+        + `'law ${decl.name} { invariant { <predicate over cfg> } }' and name it in a search's 'subject to [...]'`);
+      continue;
+    }
+    if (!decl.invariant) {
+      err(`${what}: a law must declare an invariant — 'law ${decl.name} { invariant { <predicate over cfg> } }'`);
+      continue;
+    }
+    const lawEnv = cfgEnv(null, null, null);
+    const predicate = expect(decl.invariant, T_BOOL(), `${what} invariant`, lawEnv);
+    decl.invariant = predicate;
+    // The constraint-shaped view the search machinery consumes. Registering it
+    // here (rather than a second evaluation path in each engine) is why a law
+    // costs no codegen: it *is* a named predicate, checked per configuration.
+    decl.body = [predicate];
+    ctx.constraints.set(decl.name, decl);
+  }
+
   // ---------- main pass ----------
   at.line = null;
   at.declaration = null;
@@ -1928,11 +1989,9 @@ export function checkProgram(ast) {
         // are needed before any signature is checked. Nothing is left to do:
         // a quantity has no body, only a type alias and constants.
         break;
-      case 'Law': {
-        if (decl.form) decl.form = checkExpr(decl.form, new Map(), true);
-        if (decl.tolerance) decl.tolerance = checkExpr(decl.tolerance, new Map(), true);
+      case 'Law':
+        // Validated and typed in the law pass; nothing is left to check here.
         break;
-      }
       case 'Store': {
         for (const rec of decl.records || []) rec.expr = checkExpr(rec.expr, new Map());
         break;
@@ -1965,6 +2024,21 @@ export function checkProgram(ast) {
   if (ctx.budgets.size > 0 && !ast.decls.some((d) => d.kind === 'Eigenstate')) {
     for (const name of [...ctx.budgets.keys()].sort()) {
       err(`budget '${name}': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search`);
+    }
+  }
+
+  // A law constrains the searches that name it and nothing else, because that
+  // is what the engines do with it: the predicate is evaluated per
+  // configuration of a search that lists it in `subject to [...]`. A law no
+  // search names would therefore be enforced nowhere, which is the state this
+  // slice exists to end — so it is refused rather than accepted and ignored.
+  const namedBySearch = new Set();
+  for (const d of ast.decls) {
+    if (d.kind === 'Eigenstate') for (const n of d.subjectTo || []) namedBySearch.add(n);
+  }
+  for (const name of [...ctx.laws.keys()].sort()) {
+    if (!namedBySearch.has(name)) {
+      err(`law '${name}': no search names it, so both engines would check nothing — add it to a search's 'subject to [...]', or delete it`);
     }
   }
 

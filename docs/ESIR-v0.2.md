@@ -25,9 +25,10 @@ deterministic IR:
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
-| `module.inert` | declarations with **no executable semantics** (`law`, `contract`, `capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — and `budget` in §1.18 — lowered to a counter) |
+| `module.inert` | declarations with **no executable semantics** (`contract`, `capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — `budget` in §1.18 — lowered to a counter — and `law` in §1.19 — lowered as a constraint) |
 | `module.quantities` | each `quantity`: name, dimension, unit, resolved type, checked constants with their values, status (§1.17) |
 | `module.budgets` | each `budget`: name, limit, status; the binding one bounds every search in the program (§1.18) |
+| `module.laws` | each `law`: invariant text, the searches that name it, status; its predicate is also in `module.constraints[]` with `origin: "law"` (§1.19) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -424,6 +425,41 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
 
+### 1.19 Laws: a named predicate, and the obligation nobody discharges
+
+`law` was the third register-only declaration in I1. Its enforceable form is one
+predicate both engines can evaluate:
+
+```
+law L { invariant { <boolean over cfg> } }
+```
+
+- **One shape for predicates.** A law enters the IR where a predicate goes —
+  `module.constraints[]` — with `origin: "law"`, so a backend needs no second
+  path and `module.laws[]` carries only what is specific to it (the invariant
+  text and the searches that name it). The status key is `law:<name>` and is
+  `runtime_checked`, not `constraint:<name>`.
+- **Two obligations, deliberately unequal.** `law_invariant` is
+  `runtime_checked` with `both_engines` as the discharger: the predicate is
+  evaluated for every configuration each naming search visits, in the
+  interpreter and in the binary. `proof` is `registered` with discharger
+  `none`: nothing proves the invariant, so a true result covers the visited
+  configurations and no others. The proof obligation is *recorded*, which is the
+  difference between "not proved" and "not mentioned".
+- **The evidence names its origin.** `constraint_results[]` entries carry
+  `origin`, so a run record cannot be read as a `constraint` declaration when it
+  was a law.
+- **What is refused stays out of the IR**: an equation form, a two-state
+  `over (s, s2)` invariant, or a law no search names (`ES0404`).
+
+Two rendering defects surfaced while writing this section, both in the text the
+evidence shows for a check: parentheses were dropped from nested expressions
+(`60.0 - 0.1 * (cfg.altitude - 200.0)` was reported as
+`60 - 0.1 * cfg.altitude - 200`, a different predicate), and an int→real
+promotion inserted by the checker was printed as `(0 as ?)`. `describeExpr` is
+now precedence-aware and renders both inserted nodes as the expression the
+author wrote.
+
 ### 1.18 Budgets: a resource bound the IR states and both engines count
 
 `budget name = N` was the third declaration in the "registered and ignored"
@@ -474,8 +510,10 @@ never checked. It is now the first kind to leave that list under I1.
 
 What a quantity does *not* do is worth stating, because the natural next guess
 is wrong: it adds no arithmetic (units already carry dimensions), it is not a
-value, and it carries no tolerance. `budget` has since joined it as an enforced
-declaration (§1.18); `law` is the remaining register-only kind in I1.
+value, and it carries no tolerance. `budget` (§1.18) and `law` (§1.19) have
+since joined it as enforced declarations. What remains register-only in I1 is
+`contract` (needs a prover) and `store`/`scope` (need the persistence and
+isolation layers).
 
 ### 1.16 Arrays: the first container, and what it changed in the IR
 

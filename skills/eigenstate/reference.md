@@ -18,7 +18,8 @@ Companion to `SKILL.md`. Normative sources: `docs/SYNTAX-v0.2.md`,
 | `capability` | name is authority for `requires`; grants recorded, not enforced | `registered` |
 | `quantity` | checked dimension alias with checked constants; no code | `statically_checked` |
 | `budget` | a configuration bound both engines count, one sentence when crossed | `runtime_checked` |
-| `contract`, `law`, `store` | parsed and recorded; nothing executes them | `registered` |
+| `law` | a named predicate both engines evaluate per configuration; proof never discharged | `runtime_checked` + open `proof` |
+| `contract`, `store` | parsed and recorded; nothing executes them | `registered` |
 | `scope` | **refused at check time** | — |
 | `@derive Memo` | purity-checked; memoizes in both engines | — |
 

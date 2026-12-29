@@ -37,8 +37,8 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout: `npm ci && npm test` → **287/287 pass** (274 before the
-budget suite and its example);
+Measured on this checkout: `npm ci && npm test` → **303/303 pass** (274 before the
+budget and law suites and their examples);
 `node bench/crucible_orbital.mjs` → **PASS** with memo parity; native compile +
 run of `examples/orbital_design.es` produces evidence identical to the
 interpreter's.
@@ -50,6 +50,7 @@ interpreter's.
 | Fixed arrays `[T; N]` in the IR and both engines | `src/check.mjs`, `src/esir-expr.mjs`, `src/codegen/rust.mjs`, `tests/arrays.test.mjs` | literal length and element type checked; constant out-of-range index refused; dynamic out-of-range panic and interpreter error share one sentence; value semantics identical (copy on bind, call, return) |
 | `quantity` as a checked dimension alias + checked constants | `src/check.mjs`, `src/esir.mjs`, `tests/quantities.test.mjs` | unknown/dimensionless unit, a fact of the wrong dimension or without a unit refused (`ES0304`/`ES0307`/`ES0302`); `real<q>` converts like `real<unit>`; `check --json` reports `statically_checked`; the constant is a literal in the generated Rust |
 | `budget` as a bound both engines count | `src/budget.mjs`, `src/solver.mjs`, `src/codegen/rust.mjs`, `tests/budgets.test.mjs` | limit == work passes; one past it stops the run with the same sentence in the interpreter and the binary; the count is program-wide across searches; `certify` beside a budget is refused |
+| `law` as a named predicate both engines evaluate | `src/parser.mjs`, `src/check.mjs`, `src/esir.mjs`, `tests/laws.test.mjs` | the invariant decides which configurations can be returned (17→9 admissible); both engines agree on the configuration and the `constraint_results` record; `check --json` reports `runtime_checked` with a `law_invariant` obligation discharged by `both_engines` and a `proof` obligation that stays `registered`; an unnamed law, an equation form and a two-state invariant are refused (`ES0404`) |
 | Status lattice per declaration | `src/check.mjs`, ESIR status map | `statically_checked` / `runtime_checked` / `registered` printed by `check` |
 | Design-space search: `grid`, `subsample k`, `certify tol` | `src/solver.mjs`, `src/certify.mjs`, `src/interval.mjs` | guarantee derived from strategy; `certify` reports a proven or honest gap |
 | Pareto, profiles, cost models with `calibration` | `src/solver.mjs`, `examples/pareto_thermal.es` | 17-point front; `calibration: "none"` emitted |
@@ -296,11 +297,14 @@ comes after I3; `store`/`scope` need the persistence and isolation layers.
 checker, and whose acceptance is provable from ESIR status. No kind remains
 `registered` for more than one minor version.
 
-**State:** `quantity` and `budget` are done — `tests/quantities.test.mjs`
-(`ES0307`, `statically_checked`, `module.quantities[]`) and `tests/budgets.test.mjs`
+**State:** `quantity`, `budget` and `law` are done — `tests/quantities.test.mjs`
+(`ES0307`, `statically_checked`, `module.quantities[]`), `tests/budgets.test.mjs`
 (`ES0403`, `runtime_checked`, `module.budgets[]`, one sentence in both engines,
-`src/budget.mjs` owns the rule). Next: `law` (an invariant that becomes a search
-constraint plus a recorded obligation).
+`src/budget.mjs` owns the rule), and `tests/laws.test.mjs`
+(`ES0404`, `runtime_checked`, predicate in `module.constraints[]` with
+`origin: "law"`, `law_invariant` discharged by both engines and `proof`
+recorded as undischarged). Next: `contract` (needs a prover, so it lands after
+I3).
 
 **Risk:** law semantics can silently overfit one example. Mitigation: a law
 is only admitted for a search if its invariant is *evaluated* by the search
@@ -594,8 +598,8 @@ Pre-registered expectations (falsifiable):
 Current state maps to: M0 largely done (semantics, checker, IR skeleton),
 M1 partially (native backend via rustc; fixed arrays and indexing delivered,
 layout-as-a-space-dimension still open), M2 partial (uncalibrated cost models,
-no resource measurements), M3 not started, M4 partial (`quantity` and `budget`
-enforced; `law` next), M5 partial
+no resource measurements), M3 not started, M4 partial (`quantity`, `budget` and
+`law` enforced; `contract` needs a prover), M5 partial
 (parameter/algorithm variation only), M6/M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
@@ -604,7 +608,7 @@ enforced; `law` next), M5 partial
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) AoS/SoA codegen dimension; (c) differential shapes for arrays |
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) measurement driver (T, RSS, B); (b) strip/LTO/abort profile + budgets; (c) calibrated cost model replacing `calibration: none` on the orbital example |
 | **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |
-| **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) law → generated constraint + obligation |
+| **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
 | **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) witness schema; (b) promotion gate (I7); (c) first structural candidate (spatial partition) |
 | **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver |
 | **M7 — Open-ended evolution** | sustained novelty under fixed rules; **no completion date promised** | capability-isolated organism execution; novelty measure; environment mutation |
@@ -679,7 +683,7 @@ claims (§3 separation rule).
 | `src/units.mjs` | retain; extend with `quantity` declarations (I1) |
 | `src/fold.mjs` | retain; becomes the single fold (remove solver's duplicate) |
 | `src/esir.mjs`, `src/esir-expr.mjs` | retain, version to v1; add edge kinds with consumers, serializer, digest, status-derived refusals |
-| `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; add budget enforcement (I1) and reuse counters (I2) |
+| `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; budget and law enforcement are here (I1), reuse counters next (I2) |
 | `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; add constraint pruning (I2), witness handling (I4) |
 | `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage; later a native branch-and-bound backend |
 | `src/lineage.mjs`, `src/cache.mjs` | retain; closure keys become candidate identity (I7); add causal edges (I2) |

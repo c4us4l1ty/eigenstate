@@ -680,6 +680,11 @@ async function buildEvidence(e, decl, objectives, rt, env, index, counts) {
     }));
     constraintResults.push({
       constraint: name,
+      // A law is a named predicate too, and the evidence must not read as if a
+      // `constraint` declaration had been checked. `origin` says which one the
+      // author wrote; the record below is otherwise identical because the
+      // engine's obligation is.
+      origin: c.kind === 'Law' ? 'law' : 'constraint',
       checks,
       allSatisfied: checks.every((r) => r.satisfied),
       evidenceKind: 'runtime_check',

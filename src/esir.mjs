@@ -10,7 +10,8 @@
 //
 //   S1. Every declaration carries a status from the lattice below, and the
 //       status is printed by `eigenstate check`, so a reader can see that
-//       `law`/`contract`/`budget` are `registered` rather than checked.
+//       `contract`/`store`/`capability` are `registered` rather than checked —
+//       and that `quantity`, `budget` and `law` are not.
 //   S2. Construction is total on declarations and statements: an unmapped
 //       kind throws. A construct cannot be silently dropped on the way into
 //       the IR (the failure mode that let `admit` reach the Rust backend as
@@ -253,7 +254,17 @@ export function buildEsir(ast, options = {}) {
   const spaces = ast.decls.filter((d) => d.kind === 'Space');
   const profiles = ast.decls.filter((d) => d.kind === 'Profile');
   const fns = ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task');
-  const constraints = ast.decls.filter((d) => d.kind === 'Constraint');
+  const constraintDecls = ast.decls.filter((d) => d.kind === 'Constraint');
+  // A law with an invariant is a *named predicate*, so it enters the IR where a
+  // predicate goes: `module.constraints`, tagged with its origin. One shape for
+  // both means a backend needs no second path for laws, and `module.laws`
+  // carries what is specific to them (the proof obligation nobody discharges).
+  const laws = ast.decls.filter((d) => d.kind === 'Law' && (d.body || []).length > 0);
+  const constraints = [...constraintDecls, ...laws];
+  const originOf = new Map([
+    ...constraintDecls.map((d) => [d.name, 'constraint']),
+    ...laws.map((d) => [d.name, 'law']),
+  ]);
   const searches = ast.decls.filter((d) => d.kind === 'Eigenstate');
   const services = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
   const userFns = new Set(fns.map((d) => d.name));
@@ -295,6 +306,7 @@ export function buildEsir(ast, options = {}) {
     const facts = collectFacts(d.body, userFns, services, 'exprs');
     return {
       name: d.name,
+      origin: originOf.get(d.name) || 'constraint',
       checks: (d.body || []).length,
       // One predicate per check, as IR expressions (a constraint body is a list
       // of boolean expressions, not a statement block).
@@ -313,6 +325,23 @@ export function buildEsir(ast, options = {}) {
       status: STATUS.RUNTIME_CHECKED,
     };
   });
+
+  const namedBy = new Map();
+  for (const d of searches) {
+    for (const n of d.subjectTo || []) {
+      if (!namedBy.has(n)) namedBy.set(n, []);
+      namedBy.get(n).push(d.space);
+    }
+  }
+  const lawNodes = laws.map((d) => ({
+    name: d.name,
+    origin: 'law',
+    // The predicate as the author wrote it, and as the IR evaluates it (it is
+    // also present in `module.constraints` under the same name).
+    invariant: describeExpr(d.invariant),
+    namedBy: [...new Set(namedBy.get(d.name) || [])],
+    status: STATUS.RUNTIME_CHECKED,
+  }));
 
   const searchNodes = searches.map((d) => {
     const objectives = (d.objectives || (d.objective ? [d.objective] : [])).map((o, i) => ({
@@ -391,7 +420,7 @@ export function buildEsir(ast, options = {}) {
   // `scope` is deliberately absent: the checker refuses a scope block, so it
   // cannot appear in a program that reaches this point.
   const inert = ast.decls
-    .filter((d) => ['Contract', 'Law', 'Capability', 'Store'].includes(d.kind))
+    .filter((d) => ['Contract', 'Capability', 'Store'].includes(d.kind))
     .map((d) => ({
       kind: d.kind.toLowerCase(),
       name: d.name || null,
@@ -465,7 +494,7 @@ export function buildEsir(ast, options = {}) {
   }));
 
   const obligations = buildObligations({
-    transforms, constraintNodes, searchNodes, inert,
+    transforms, constraintNodes, searchNodes, inert, laws: lawNodes,
     services: serviceNodes, quantities: quantityNodes, budgets: budgetNodes, checked,
   });
 
@@ -475,7 +504,7 @@ export function buildEsir(ast, options = {}) {
   for (const s of spaceNodes) status[`space:${s.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   for (const p of profileNodes) status[`profile:${p.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   for (const t of transforms) status[`transform:${t.name}`] = t.status;
-  for (const c of constraintNodes) status[`constraint:${c.name}`] = c.status;
+  for (const c of constraintNodes) status[`${c.origin === 'law' ? 'law' : 'constraint'}:${c.name}`] = c.status;
   for (const s of searchNodes) status[`search:${s.space}:${s.mode}`] = s.status;
   for (const s of serviceNodes) status[`service:${s.name}`] = s.status;
   for (const i of inert) status[`${i.kind}:${i.name ?? '?'}`] = i.status;
@@ -498,6 +527,7 @@ export function buildEsir(ast, options = {}) {
       transforms,
       services: serviceNodes,
       constraints: constraintNodes,
+      laws: lawNodes,
       searches: searchNodes,
       costModels,
       inert,
@@ -507,11 +537,11 @@ export function buildEsir(ast, options = {}) {
     support: {
       native: {
         refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
+        lowered: ['space', 'constraint', 'law', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
         // `quantity` is inert for *codegen* (a fact is a literal by the time a
         // body is emitted) but statically checked as a declaration; the status
         // record says which.
-        inert: ['contract', 'capability', 'law', 'quantity', 'cost'],
+        inert: ['contract', 'capability', 'quantity', 'cost'],
       },
     },
     dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
@@ -545,7 +575,7 @@ function foldLimit(node) {
   return foldConstant(node);
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -575,8 +605,19 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
       `names dimension ${q.dimension} in ${q.unit}; every use of real<${q.name}> is the same dimension and unit, and its ${q.facts.length} fact(s) are checked constants`);
   }
   for (const c of constraintNodes) {
+    // A law-derived predicate is discharged by the engines (both evaluate it),
+    // not by the search alone — and it carries a second, undischarged
+    // obligation: nothing proves it.
+    if (c.origin === 'law') continue;
     add('constraint_predicate', c.name, STATUS.RUNTIME_CHECKED, 'search',
       'evaluated per sampled configuration; a true result is evidence for that run, not a proof');
+  }
+  for (const l of laws) {
+    add('law_invariant', l.name, l.status, 'both_engines',
+      `'${l.invariant}' is evaluated for every configuration each search over [${l.namedBy.join(', ')}] visits, `
+      + 'in the interpreter and in the emitted binary; a true result covers those configurations and no others');
+    add('proof', l.name, STATUS.REGISTERED, 'none',
+      'no engine proves the invariant: it is checked per evaluated configuration, so it is evidence, not a universal statement');
   }
   for (const s of searchNodes) {
     add('finite_objective', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
@@ -627,7 +668,8 @@ export function describeEsir(ir) {
     `${m.profiles.length} profile(s), ${m.transforms.length} transform(s), ` +
     `${m.services.length} service(s), ${m.constraints.length} constraint(s), ` +
     `${m.searches.length} search(es)` +
-    (m.quantities.length ? `, ${m.quantities.length} quantit${m.quantities.length === 1 ? 'y' : 'ies'}` : ''));
+    (m.quantities.length ? `, ${m.quantities.length} quantit${m.quantities.length === 1 ? 'y' : 'ies'}` : '') +
+    (m.laws.length ? `, ${m.laws.length} law(s)` : ''));
   const withEffects = m.transforms.filter((t) => t.effects.length > 0);
   if (withEffects.length) {
     lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));

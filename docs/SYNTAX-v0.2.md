@@ -28,7 +28,9 @@ A v0.2 program is a sequence of declarations:
   checked constants of it (§3, *Named quantities*); usable as `real<q>`;
 - `budget` — a program-wide bound on configurations evaluated, counted by both
   engines with one sentence when crossed (§4.7);
-- `contract`, `law`, `store` —
+- `law` — a named predicate both engines evaluate for every configuration of a
+  search that names it (§4.8);
+- `contract`, `store` —
   registration-level declarations with no executable effect yet (§6);
 - `capability` — registered, with one load-bearing part: its name is the
   authority a `requires` clause names (§4.6b), checked at every gated call
@@ -430,12 +432,12 @@ claims that the count is a time.
 | Status | Meaning |
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
-| `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint` and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
-| `registered` | parsed and recorded, **not enforced** by either engine: `law`, `contract`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity` left this row: it is a checked type alias with checked constants (see below). |
+| `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint`, `law` (§4.8) and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
+| `registered` | parsed and recorded, **not enforced** by either engine: `contract`, `store`, `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity` left this row (a checked type alias with checked constants) and so did `law` (§4.8) — both are in the `runtime_checked` row above. |
 
-`registered` is a statement about the implementation, not a promise. A `law`
-in a program today documents intent; it does not constrain the search, and the
-CLI says so.
+`registered` is a statement about the implementation, not a promise. A
+`contract` or a `store` in a program today documents intent; it does not
+constrain anything, and the CLI says so.
 
 ### Non-finite objective values are refused (H0)
 
@@ -689,6 +691,48 @@ across every search in the program, in the order the searches run.
 What a budget is not: a timeout, a memory limit, or a heuristic that returns
 partial results. Crossing it is an error, not a smaller answer.
 
+### 4.8 Laws: a named predicate both engines evaluate
+
+```
+law payload_envelope {
+  invariant { cfg.payload <= 60.0 - 0.1 * (cfg.altitude - 200.0) }
+}
+
+eigenstate {
+  space envelope
+  subject to [payload_envelope]
+  maximize cfg.altitude
+  mode one
+}
+```
+
+A `law` is a **named predicate**: an invariant over a configuration. Any search
+that names it in `subject to [...]` only returns configurations where it holds,
+evaluated by the interpreter and by the emitted binary. That is the whole of its
+enforcement, and it is why a law costs no new code path — it is typed, checked
+and lowered exactly as a `constraint` is, and appears in `module.constraints[]`
+with `origin: "law"`.
+
+- **The predicate is a boolean over `cfg`** (and the profile fields of the
+  search that names it). Anything else is `ES0301`.
+- **A law must be named by a search.** A law no search names would be checked
+  nowhere, which is the "registered and ignored" state this kind left, so it is
+  refused (`ES0404`).
+- **A law and a constraint share one namespace**: both are named predicates a
+  search can name, so a duplicate name is `ES0205`.
+- **Nothing is proved.** The IR carries two obligations per law: `law_invariant`
+  (`runtime_checked`, discharged by `both_engines`) and `proof` (`registered`,
+  discharger `none`). A true result covers the configurations the search
+  visited — evidence, not a theorem about the space.
+- **The evidence says which declaration it came from.** `constraint_results[]`
+  entries carry `origin: "law"`, so a run's record cannot be read as if a
+  `constraint` had been checked.
+
+Refused rather than reinterpreted (`ES0404`): the older equation form
+(`law L { energy = mu tolerance 1e-9 }`), and the two-state form
+(`invariant over (s, s2) { … }`) — a statement about a stepper, which no engine
+here evaluates or proves.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -726,11 +770,12 @@ Limits, stated plainly:
 
 - Environments are function-flat (matching the interpreter): a `let`
   inside a branch is visible afterwards; use-before-`let` is an error.
-- `contract` clauses and `law` forms are checked in an opaque mode where free
-  identifiers are tolerated — they are declarations of intent, not yet enforced
-  obligations. `quantity` and `budget` are no longer in that list:
-  its dimension is validated against the unit table and its facts are checked
-  constants (§3).
+- `contract` clauses are checked in an opaque mode where free identifiers are
+  tolerated — they are declarations of intent, not yet enforced obligations.
+  `quantity`, `budget` and `law` are no longer in that list: a quantity's
+  dimension is validated against the unit table and its facts are checked
+  constants (§3), a budget is a counted bound (§4.7), and a law's invariant is
+  a typed boolean predicate (§4.8).
 - Fixed arrays are checked and lowered (§3); what is outside the typed core
   is everything *around* them: no printing, no `for x in array`, no `len`, no
   slicing, no dynamic length, no jagged arrays. Service method values remain
@@ -768,12 +813,13 @@ Refused by name at compile time (never silently dropped): `admit`,
 with no meaning (`named` types other than records/enums). Indexing is no longer
 refused; what the checker refuses instead is an array the backend cannot copy
 element-wise (§3).
-Inert declarations (`contract`, `capability`, `law`) are accepted and ignored —
-they register intent in the interpreter and have no executable effect in either
+Inert declarations (`contract`, `capability`) are accepted and ignored — they
+register intent in the interpreter and have no executable effect in either
 engine's main path. A `budget` is not inert: it lowers to a counter in the
-search loop (§4.7). `quantity` is inert **for codegen only**:
-the checker resolves it, and a fact is a literal by the time a body is
-emitted, so there is nothing left for a backend to lower.
+search loop (§4.7). A `law` is not inert either: its predicate lowers as a
+constraint of every search that names it (§4.8). `quantity` is inert **for
+codegen only**: the checker resolves it, and a fact is a literal by the time a
+body is emitted, so there is nothing left for a backend to lower.
 
 Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
 `@rustbin` npm packages under `node_modules` (which is why `npm install`

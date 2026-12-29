@@ -58,10 +58,12 @@ Rules that save you a wasted turn:
 
   * A construct the checker accepts may still be refused by the native backend.
     \`check --json\` reports \`native.lowers\` and the refused names.
-  * \`registered\` is not \`checked\`. \`law\`, \`contract\`, \`capability\`, \`store\`
-    are parsed and recorded, not enforced. \`quantity\` and \`budget\` are the
-    exceptions: a quantity is checked as a type alias, and a budget is counted
-    by both engines with one sentence when crossed.
+  * \`registered\` is not \`checked\`. \`contract\`, \`capability\`, \`store\` are
+    parsed and recorded, not enforced. \`quantity\`, \`budget\` and \`law\` are the
+    exceptions: a quantity is checked as a type alias, a budget is counted by
+    both engines with one sentence when crossed, and a law's invariant is
+    evaluated per configuration by both engines — never proved, and the IR
+    keeps a \`proof\` obligation open to say so.
   * Do not add syntax to satisfy an example. Add a test that fails without the
     change, then make it pass, then update the normative document that owns the
     behaviour.
@@ -76,8 +78,9 @@ Rules that save you a wasted turn:
 
 Declarations: space · constraint · eigenstate · record · profile · cost ·
 fn / task · service · capability · quantity (a checked dimension alias) · and
-the registered-but-unenforced contract · law · store · scope · and budget (a
-program-wide bound on configurations that both engines count and report).
+the registered-but-unenforced contract · store · scope · budget (a
+program-wide bound on configurations both engines count) · and law (a named
+predicate both engines evaluate for every configuration a search visits).
 \`@derive Memo\` prefixes a function.
 
 Statements: let (optionally annotated) · assignment · element assignment
@@ -198,6 +201,11 @@ Objectives must be finite: a NaN or infinite objective is refused.`,
   budget work = 64      a program-wide cap on configurations evaluated (both
                         engines count; crossing it stops the run with one
                         sentence). Refused beside certify, which counts boxes.
+
+  law margin { invariant { cfg.x <= 2.0 * cfg.y } }
+                        a named predicate: a search that lists it in
+                        subject to [margin] only returns configurations where
+                        it holds, in both engines. Never proved.
 
   certify <tol> [budget] interval branch and bound over the whole space
                         guarantee: certified_optimal_within_tolerance, or an
@@ -331,6 +339,10 @@ write, in a README, comment, commit message or report:
   * a \`budget\` described as a timeout, a deadline or a partial answer — it is a
     bound the author states on configurations evaluated, and crossing it is an
     error in both engines, never a truncated result;
+  * a \`law\` called proved. Its invariant is evaluated per configuration by
+    both engines; the IR records the proof it does not have, and a true result
+    says nothing about configurations the search never visited. \`fit\` (search
+    over law forms) does not exist;
   * a discovery that was inside the candidate generator the author wrote;
   * open-endedness from a finite run;
   * binary-size superiority across unequal functionality or linkage;

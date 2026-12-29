@@ -276,7 +276,8 @@ async function checkCmd(args) {
   }
   console.log(`OK: checked ${file} (${ast.decls.length} declaration(s), no errors)`);
   // Declaration status comes from ESIR (docs/ESIR-v0.2.md): a reader can see
-  // that `law`/`contract` are merely registered, not checked.
+  // which declarations are checked and which are merely registered
+  // (`contract`, `store`, `capability`).
   for (const d of statusRows(ir, ast)) {
     console.log(`  ${d.kind.padEnd(14)} ${(d.name || '').padEnd(28)} ${d.status}`);
   }

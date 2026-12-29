@@ -575,16 +575,59 @@ class Parser {
     return { name, expr, unit, line };
   }
 
+  // `law conservation { invariant { cfg.mass * cfg.dv <= mu_earth } }`
+  //
+  // A law is a *named predicate*. The enforceable form is one both engines can
+  // evaluate on a configuration — `invariant { <bool over cfg> }` — because
+  // that is the only form whose truth value an engine can actually compute.
+  // Two other shapes are parsed so they can be refused with an accurate reason
+  // instead of a parse error:
+  //
+  //   * `invariant over (s, s2) { <bool over two states> }` — a two-state
+  //     invariant is a statement about a stepper, and nothing in this
+  //     repository evaluates or proves one;
+  //   * `name = <expr> tolerance <t>` — the original "equation" form, which
+  //     recorded an intent and evaluated nothing.
   parseLaw() {
     this.expectKw('law');
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('{');
+    let invariant = null;
+    let over = null;
     let target = null;
     let form = null;
     let tolerance = null;
     while (!this.at(TT.PUNCT, '}')) {
       const t = this.cur();
-      if (t.type === TT.KEYWORD && t.value === 'tolerance') {
+      if (t.type === TT.KEYWORD && t.value === 'invariant') {
+        this.eat();
+        // `over` is deliberately *not* a reserved word: reserving it would
+        // break every program that uses it as an identifier, and the law body
+        // is the only place it means anything.
+        const ov = this.cur();
+        if ((ov.type === TT.KEYWORD || ov.type === TT.IDENT) && ov.value === 'over') {
+          this.eat();
+          if (this.at(TT.PUNCT, '(')) {
+            this.eat();
+            const names = [];
+            while (!this.at(TT.PUNCT, ')')) {
+              names.push(this.expect(TT.IDENT).value);
+              this.optPunct(',');
+            }
+            this.expectPunct(')');
+            over = { kind: 'pair', names };
+          } else {
+            over = { kind: 'target', name: this.expect(TT.IDENT).value };
+          }
+        }
+        if (this.at(TT.PUNCT, '{')) {
+          this.eat();
+          invariant = this.parseExpr();
+          this.expectPunct('}');
+        } else {
+          invariant = this.parseExpr();
+        }
+      } else if (t.type === TT.KEYWORD && t.value === 'tolerance') {
         this.eat();
         tolerance = this.parseExpr();
       } else if (target === null) {
@@ -596,7 +639,15 @@ class Parser {
       }
     }
     this.expectPunct('}');
-    return { kind: 'Law', name, target, form, tolerance };
+    // `body` is the constraint-shaped view of the invariant: a law with an
+    // invariant *is* a named bucket of boolean expressions, which is exactly
+    // what a constraint is. The engines register it under its own name, so the
+    // search machinery needs no new path — and the IR can still say the
+    // predicate came from a law (see src/esir.mjs).
+    return {
+      kind: 'Law', name, invariant, over, target, form, tolerance,
+      body: invariant ? [invariant] : [],
+    };
   }
 
   parseStore() {

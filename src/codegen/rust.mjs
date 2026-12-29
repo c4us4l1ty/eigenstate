@@ -12,9 +12,12 @@
 // Constructs with executable semantics that have no native lowering yet
 // (admit/refuse/observe/fit/replay/provide, race/par, services, stores,
 // indexing) are refused with an error naming the construct, instead of
-// being silently dropped. Inert declarations (contract, capability,
-// budget, law, quantity) are accepted and ignored, matching their
-// registration-only role in the interpreter's main path.
+// being silently dropped. Inert declarations (contract, capability, quantity)
+// are accepted and ignored, matching their registration-only role in the
+// interpreter's main path. `budget` and `law` are no longer among them: a
+// budget lowers to a counter check, and a law lowers as a constraint of every
+// search that names it (it appears in `module.constraints` with
+// `origin: "law"`).
 
 import { assertChecked } from '../check.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
@@ -707,7 +710,7 @@ export function compileRust(ast, options = {}) {
       const calls = c.predicates.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
       lines.push(`            let ${arr}: [bool; ${Math.max(1, calls.length)}] = [${calls.length ? calls.join(', ') : 'true'}];`);
       if (ci > 0) lines.push(`            js.push(',');`);
-      const head = `{"constraint":${JSON.stringify(cname)},"checks":[`;
+      const head = `{"constraint":${JSON.stringify(cname)},"origin":${JSON.stringify(c.origin || 'constraint')},"checks":[`;
       lines.push(`            js.push_str("${escString(head)}");`);
       c.predicates.forEach((e, k) => {
         if (k > 0) lines.push(`            js.push(',');`);

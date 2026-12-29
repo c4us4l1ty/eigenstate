@@ -135,6 +135,22 @@ Statements: `let` (optionally annotated) · assignment · element assignment
 Builtins: `abs min max floor ceil round sqrt pow sin cos exp log print`
 (interpreter-only: `len push`). `PI` is built in.
 
+**Laws** are named predicates both engines evaluate for every configuration a
+search visits. A search that names one only returns configurations where it
+holds:
+
+```
+law payload_envelope { invariant { cfg.payload <= 60.0 - 0.1 * (cfg.altitude - 200.0) } }
+eigenstate { space envelope subject to [payload_envelope] maximize cfg.altitude mode one }
+```
+
+The invariant is a boolean over `cfg` (and the search's profile fields). A law
+no search names is refused (`ES0404`), an equation form (`energy = mu tolerance
+1e-9`) and a two-state `invariant over (s, s2)` form are refused (`ES0404`), and
+a law shares its name namespace with constraints (`ES0205`). Nothing is proved:
+the IR carries `law_invariant` (`runtime_checked`, both engines) and `proof`
+(`registered`, no discharger).
+
 **Budgets** bound how many configurations a program evaluates, counted across
 all its searches by both engines:
 
@@ -183,8 +199,9 @@ print dv[1]
 **Not in the language:** printing an array (print elements in a loop),
 `for x in array` (use `for i in 0..N-1`), `len`, `push`, dynamic or jagged
 arrays, generics, modules, a standard library, native concurrency
-(`race`/`par` are interpreter-only), and enforcement of `law`, `contract`,
-`budget`, `quantity`, `store`, `scope`. Do not try to work around this with
+(`race`/`par` are interpreter-only), and enforcement of `contract`, `store`,
+`scope` (`quantity`, `budget` and `law` are enforced; a law is checked, never
+proved). Do not try to work around this with
 syntax; the checker will refuse it and the native backend refuses more (see
 below).
 
@@ -227,7 +244,8 @@ The declarations below are not refused — they are accepted and inert.
 `cost` are accepted and **inert** in both engines. `quantity` is checked as a
 declaration and inert for codegen (a fact is a literal before lowering);
 `budget` is neither inert nor refused — it lowers to a counter in the search
-loop and is `runtime_checked`. `scope` is refused at check time.
+loop — and `law` lowers as a constraint of the searches that name it; both are
+`runtime_checked`. `scope` is refused at check time.
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

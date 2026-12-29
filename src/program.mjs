@@ -60,7 +60,12 @@ export async function evaluateProgram(ast, options = {}) {
         bindQuantity(rt, decl);
         break;
       case 'Law':
+        // A law *is* a named predicate (src/parser.mjs): the invariant is its
+        // body, so it is registered where the search reads constraints. The
+        // decision to enforce it belongs to the search that names it, which is
+        // exactly the semantics a `constraint` has.
         rt.laws.set(decl.name, decl);
+        if ((decl.body || []).length > 0) rt.constraints.set(decl.name, decl);
         break;
       case 'Store':
         rt.stores.set(decl.name, await makeStore(rt, decl));

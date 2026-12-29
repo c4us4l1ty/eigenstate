@@ -77,13 +77,18 @@ engines cannot disagree about them
 `budget work = 64` is now a resource bound rather than a note: both engines
 count configurations evaluated across the program's searches, in the same loop
 order, and stop with one byte-identical sentence when the bound is crossed
-([`examples/budgeted_search.es`](examples/budgeted_search.es)). `law`,
-`contract`, `store` and `scope` are still registered-only, and the status table
-says so.
+([`examples/budgeted_search.es`](examples/budgeted_search.es)).
+
+`law payload_envelope { invariant { … } }` is a named predicate: a search that
+names it in `subject to [...]` only returns configurations where it holds, in
+both engines, and the IR records a `proof` obligation that stays open rather
+than pretending the invariant was proved
+([`examples/law_invariant.es`](examples/law_invariant.es)). `contract`, `store`
+and `scope` are still registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets (287 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws (303 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -160,8 +165,8 @@ the same data.
 esir` prints the semantic graph: transforms with their effects and
 dependencies, constraints with the `cfg`/`profile` fields they read, and each
 search's strategy, guarantee and cost model. Declarations the engine parses but
-does not enforce (`law`, `contract`, `budget`, `capability`, `quantity`,
-`store`, `scope`) print `registered`, not `checked` — see
+does not enforce (`contract`, `capability`, `store`, `scope`) print
+`registered`, not `checked` — see
 [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
 Capabilities the Rust-only workflow does not have, exercised by the example:
