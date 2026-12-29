@@ -117,7 +117,7 @@ against measured time or energy.
 
 ### 1.6 Differential testing in the repository
 
-`tests/generator.mjs` generates a legal program from a seed, in one of ten
+`tests/generator.mjs` generates a legal program from a seed, in one of twelve
 shapes:
 
 | Shape | What it exercises |
@@ -130,6 +130,8 @@ shapes:
 | `dims` | dimensions in signatures: `km/s`, `km^2`, `sqrt` of an area, comparisons |
 | `memo` | `@derive Memo` chains: values **and** the per-function hit/miss record must match |
 | `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
+| `enum_search` | enum dimensions with a variant named as a literal in a constraint |
+| `effects` | `admit`/`observe`/`fit`/`replay`/`store`: the interpreter executes them and the native backend must refuse by name |
 | `search` | design spaces with int/real/bool dimensions, profiles, constraints, one or two objectives, `one`/`all`/`pareto`, limits, cost models |
 | `refused` | programs the checker **must** refuse: dimension mismatch, void print, literal `% 0`, `main` with parameters, undeclared cost model, two objectives with `mode one` |
 
@@ -146,9 +148,14 @@ shapes:
   engines must agree that nothing was returned and why;
 - **refused shapes:** `compile` must fail, and must print the checker error
   verbatim. A disagreement about what is *legal* is as bad as a disagreement
-  about a value.
+  about a value;
+- **`effects` shape:** the contract is an *asymmetry* — the interpreter must run
+  the program, and the native backend must refuse to compile it, naming every
+  construct it cannot lower (`admit`, `observe`, `fit`, `replay`, `store`). A
+  compiler that starts accepting one of these silently, or a refusal that stops
+  naming the construct, is the defect this guards against.
 
-`npm test` runs 20 seeds (two per shape); `npm run fuzz N` runs N.
+`npm test` runs 24 seeds (two per shape); `npm run fuzz N` runs N.
 
 A failing seed reproduces without the test runner:
 
@@ -212,7 +219,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
 | 5. Search interface (S-1..S-3) | **Partial.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; two strategies exist (`grid`, `subsample k`). Still missing: any method with a *stronger* guarantee than the grid (branch-and-bound, interval arithmetic, adaptive refinement, gradient methods), and any strategy that does not materialise the enumerated space first — `subsample` draws from the full list, so its memory is still O(total). |
-| 6. Differential testing | **Done** across ten program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals. Not yet generated: enums as dimension types, services, effects (`admit`/`observe`/`fit`/`replay`), `scope` blocks. |
+| 6. Differential testing | **Done** across twelve program shapes (arithmetic, control flow, records, strings, recursion, dimensions, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `service` declarations and `scope` blocks. |
 
 Also still absent, unchanged from v0.1 and listed so it is not forgotten:
 unit conversion (`km` vs `m` share dimension `L`), a dependency-graph execution

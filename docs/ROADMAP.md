@@ -513,6 +513,26 @@ budget, not a cheaper enumeration. And no strategy yet offers a guarantee
 stronger than the grid's — there is no branch-and-bound, no interval arithmetic,
 no adaptive refinement.
 
+### 2026-12-29 — the effects region: a documented asymmetry, now an enforced contract
+
+The generator emitted no program containing `admit`, `observe`, `fit` or
+`replay`, so the one place where the two engines are *supposed* to disagree was
+only covered by two hand-written tests. Two shapes close that:
+
+- **`effects`** — programs using `admit`, `observe`, `fit`, `replay` (and the
+  `store` a replay needs). The contract is asymmetric on purpose: the
+  interpreter must execute the program, and the native backend must refuse to
+  compile it while naming **every** construct it cannot lower. A compiler that
+  starts accepting one silently is the H0b defect returning; a refusal that
+  stops naming the construct is how it would hide.
+- **`enum_search`** — enum dimensions with a variant named as a literal in a
+  constraint (`cfg.kind != slow`), previously exercised only by the orbital
+  example.
+
+Suite: 122/122 with both shapes in the default seed set. Fuzz seeds 1-200
+including the new shapes: 0 divergences, and the refusal messages named the
+expected construct in every case. Crucible PASS unchanged.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -520,12 +540,11 @@ no adaptive refinement.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) extend the generator to enums, services and
-effects (`admit`/`observe`/`fit`/`replay`) — the shapes still unexercised, and
-the region where a construct's *absence* in one engine is currently only
-documented; (b) make the Rust backend consume ESIR nodes rather than the AST,
-with byte-identical output as the exit condition (`ESIR-v0.1.md` §13 item 1);
-(c) a strategy that does not materialise the enumerated space, so `subsample`
-stops being O(total) in memory. MLIR/LLVM
+Next, in dependency order: (a) `service` and `scope` — the last two constructs
+the generator cannot emit, both interpreter-only, both currently refused by name
+with no test that says so; (b) make the Rust backend consume ESIR nodes rather
+than the AST, with byte-identical output as the exit condition (`ESIR-v0.1.md`
+§13 item 1); (c) a strategy that does not materialise the enumerated space, so
+`subsample` stops being O(total) in memory. MLIR/LLVM
 investigation comes after that, not before — a downstream backend cannot
 compensate for a missing semantic layer.

@@ -26,7 +26,7 @@ node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph +
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
-npm run fuzz          # 300 seeded random programs (10 shapes), interpreter vs native
+npm run fuzz          # 300 seeded random programs (12 shapes), interpreter vs native
 ```
 
 A search names its algorithm (`strategy grid`, the default, or `strategy
