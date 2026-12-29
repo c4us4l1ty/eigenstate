@@ -984,6 +984,11 @@ so the compiled binary's JSON carries what each result is a function of, not the
 interpreter alone. Next, in dependency order: (a) branch and bound outside the
 interpreter, so the one guarantee in the system is not interpreter-only, plus
 constraint propagation and enclosures for the rest of the builtin surface
-(`exp`, `sin`, `cos`, `log`); (b) a backend that is not Rust, now that the IR is
+(`exp`, `sin`, `cos`, `log`) — **the first two are done**: the emitted backend
+runs branch and bound and proves the same bound (`certified_parity.test.mjs`),
+and the interpreter encloses `exp`/`log`/`sin`/`cos` (the backend refuses those
+by name until one enclosure implementation is shared, because two libms would
+mean two different "proven" gaps); constraint propagation is still open; (b) a
+backend that is not Rust, now that the IR is
 actually sufficient — MLIR/LLVM investigation comes after that, not before, since
 a downstream backend cannot compensate for a missing semantic layer.

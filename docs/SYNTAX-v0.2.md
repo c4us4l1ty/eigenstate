@@ -639,12 +639,24 @@ eigenstate {
 A `certify` search is refused **by the checker** when it cannot see through the
 program: an objective or constraint that calls a user function, uses `%`, or
 uses a builtin outside `abs`/`min`/`max`/`sqrt`/`pow` (with a literal integer
-exponent) has no interval form, so the guarantee was never on offer and the
-program is rejected with the offending construct named. It also requires
-`mode one` and exactly one objective: a Pareto set has no single gap. And the
-native backend refuses it by name (`eigenstate compile --support` reports it) —
-branch and bound is a search algorithm, not a sampler the generated Rust can be
-pointed at.
+exponent)/`exp`/`log`/`sin`/`cos` has no interval form, so the guarantee was
+never on offer and the program is rejected with the offending construct named.
+It also requires `mode one` and exactly one objective: a Pareto set has no single
+gap.
+
+The **emitted backend** runs the same search and proves the same bound, so a
+`certify` program compiles and its binary reports the same certificate the
+interpreter does (`tests/certified_parity.test.mjs`). Its subset is smaller, and
+`eigenstate compile --support` names exactly what it cannot carry:
+
+```
+search strategy 'certify': dimension 'kind' of space 's' is enum (the emitted enclosure carries real and integer coordinates only)
+search strategy 'certify': 2 objectives (an enclosure bounds one objective; a second would need its own search)
+search strategy 'certify': exp(...) (the enclosure covers abs, min, max, sqrt and pow) in the objective
+```
+
+The refusal is a statement about the *emitted* engine, not about the language:
+run the program in the interpreter (`eigenstate run`) and it is proved.
 
 What the tolerance does and does not cover is stated in `ESIR-v0.2` §1.13: the
 enclosure bounds the *real-arithmetic* value of the objective, and the

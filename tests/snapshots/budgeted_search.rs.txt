@@ -45,6 +45,20 @@ fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
     }
 }
 fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }
+fn eig_json_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
 
 fn eig_splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E3779B97F4A7C15);
@@ -65,10 +79,23 @@ fn eig_subsample_indices(total: usize, k: usize) -> Vec<usize> {
     chosen.into_iter().collect()
 }
 
+struct EigCert {
+    method: &'static str,
+    tolerance: f64,
+    budget: usize,
+    gap: f64,
+    boxes: usize,
+    splits: usize,
+    evaluated: usize,
+    remaining: usize,
+    pruned_by_bound: usize,
+    pruned_infeasible: usize,
+    status: &'static str,
+}
 fn eig_check_0_stable_0(cfg: &EigSpace_sweep) -> bool { (cfg.damping >= 0.1f64) }
 fn eig_constraint_0_stable(cfg: &EigSpace_sweep) -> bool { eig_check_0_stable_0(cfg) }
 fn eig_objective_0_0(cfg: &EigSpace_sweep) -> f64 { (((cfg.damping * cfg.damping) + ((1.0f64 - cfg.gain) * (1.0f64 - cfg.gain)))) as f64 }
-fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_sweep, [f64; 1])>, Option<String>) {
+fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_sweep, [f64; 1])>, Option<String>, Option<EigCert>) {
     let grid = eig_grid_sweep();
     let total = eig_grid_len_sweep(&grid);
     let idx: Vec<usize> = eig_subsample_indices(total, 48);
@@ -77,7 +104,7 @@ fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_sweep, [f64; 1])>, Opti
     for &cfgi in idx.iter() {
         let __es_used = eig_budget_take();
         if __es_used > 64u64 {
-            return (total, considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)));
+            return (Some(total), considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)), None);
         }
         let cfg0 = &eig_grid_at_sweep(&grid, cfgi);
         if !eig_constraint_0_stable(cfg0) { continue; }
@@ -85,7 +112,7 @@ fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_sweep, [f64; 1])>, Opti
         for (j, v) in values.iter().enumerate() {
             if !v.is_finite() {
                 let names: [&str; 1] = ["objective"];
-                return (total, considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)));
+                return (Some(total), considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)), None);
             }
         }
         scored.push((cfg0.clone(), values));
@@ -93,20 +120,20 @@ fn eig_search_0() -> (usize, usize, usize, Vec<(EigSpace_sweep, [f64; 1])>, Opti
     let admissible = scored.len();
     scored.sort_by(|a, b| eig_cmp(a.1[0], b.1[0], false));
     scored.truncate(1);
-    (total, considered, admissible, scored, None)
+    (Some(total), considered, admissible, scored, None, None)
 }
 
 fn main() {
     eig_user_main();
     {
-        let (total, considered, admissible, result, search_error) = eig_search_0();
+        let (total, considered, admissible, result, search_error, _certified) = eig_search_0();
         if let Some(e) = search_error {
-            println!("{{\"space\":\"sweep\",\"profile\":null,\"mode\":\"one\",\"resolution\":16,\"error\":\"{}\"}}", e);
+            println!("{{\"space\":\"sweep\",\"profile\":null,\"mode\":\"one\",\"resolution\":16,\"error\":\"{}\"}}", eig_json_escape(&e));
             std::process::exit(1);
         }
         let mut js = String::new();
         js.push_str("{\"space\":\"sweep\",\"profile\":null,\"mode\":\"one\",\"resolution\":16,\"total\":");
-        js.push_str(&total.to_string());
+        match total { Some(t) => js.push_str(&t.to_string()), None => js.push_str("null") }
         js.push_str(",\"considered\":");
         js.push_str(&considered.to_string());
         js.push_str(",\"admissible\":");

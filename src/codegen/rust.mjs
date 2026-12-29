@@ -657,6 +657,22 @@ export function compileRust(ast, options = {}) {
     // -0.0 normalizes to 0.0 so the JSON number matches JSON.stringify in the
     // interpreter report (JSON.stringify(-0) is "0").
     lines.push('fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+  // A message can quote a configuration (`{"x":0}`), so the error record has
+  // to escape it: an unescaped one produced a record no JSON parser could read.
+  lines.push('fn eig_json_escape(s: &str) -> String {');
+  lines.push('    let mut out = String::new();');
+  lines.push('    for c in s.chars() {');
+  lines.push('        match c {');
+  lines.push('            \'"\' => out.push_str("\\\\\\""),');
+  lines.push('            \'\\\\\' => out.push_str("\\\\\\\\"),');
+  lines.push('            \'\\n\' => out.push_str("\\\\n"),');
+  lines.push('            \'\\r\' => out.push_str("\\\\r"),');
+  lines.push('            \'\\t\' => out.push_str("\\\\t"),');
+  lines.push('            _ => out.push(c),');
+  lines.push('        }');
+  lines.push('    }');
+  lines.push('    out');
+  lines.push('}');
 
     lines.push('');
   }
@@ -667,6 +683,16 @@ export function compileRust(ast, options = {}) {
   if (searches.some((d) => d.strategy === 'subsample')) {
     for (const line of subsampleHelpers()) lines.push(line);
   }
+  // Interval arithmetic and the branch-and-bound machinery, emitted only for
+  // programs that certify (docs/ESIR-v0.2.md §1.13).
+  if (searches.some((d) => d.strategy === 'certify')) {
+    for (const line of certifyPrelude()) lines.push(line);
+    for (const line of certifyHelpers()) lines.push(line);
+    lines.push('');
+  }
+  // The search signature carries an `Option<EigCert>` for every strategy (a
+  // sampler simply has none), so the type is always declared.
+  for (const line of certifyStruct()) lines.push(line);
   searches.forEach((decl, idx) => {
     const space = spaces.get(decl.space);
     if (!space) throw new Error(`codegen: unknown space '${decl.space}'`);
@@ -703,7 +729,26 @@ export function compileRust(ast, options = {}) {
     objectives.forEach((o, j) => {
       lines.push(`fn eig_objective_${idx}_${j}(cfg: &${structName}${profParam}) -> f64 { (${expr(o.expr)}) as f64 }`);
     });
-    lines.push(`fn eig_search_${idx}() -> (usize, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>) {`);
+    if (decl.strategy === 'certify') {
+      // Branch and bound over enclosures: a whole search algorithm, emitted in
+      // place of the sampler path rather than bolted onto it.
+      for (const line of certifyRecordJson(idx, objName(objectives[0], 0), objectives[0].direction)) lines.push(line);
+      emitCertifySearch({
+        lines,
+        idx,
+        decl,
+        space,
+        structName,
+        profileStructName: decl.profile ? profileStruct(decl.profile) : null,
+        profileDeclared: Boolean(decl.profile),
+        objectives,
+        constraints,
+      });
+      return;
+    }
+    // `total` is an Option because a certified search has no grid to count;
+    // `certified` carries the branch-and-bound report when there is one.
+    lines.push(`fn eig_search_${idx}() -> (Option<usize>, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>, Option<EigCert>) {`);
     lines.push(`    let grid = eig_grid_${escIdent(space.name)}();`);
     lines.push(`    let total = eig_grid_len_${escIdent(space.name)}(&grid);`);
     const strat = { name: decl.strategy, k: decl.sampleBudget };
@@ -720,7 +765,7 @@ export function compileRust(ast, options = {}) {
       // Before the configuration is read, exactly where the interpreter counts.
       lines.push('        let __es_used = eig_budget_take();');
       lines.push(`        if __es_used > ${budget.limit}u64 {`);
-      lines.push('            return (total, considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)));');
+      lines.push('            return (Some(total), considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)), None);');
       lines.push('        }');
     }
     lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(&grid, cfgi);`);
@@ -735,7 +780,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`        for (j, v) in values.iter().enumerate() {`);
       lines.push(`            if !v.is_finite() {`);
       lines.push(`                let names: [&str; ${objNames.length}] = [${objNames.map((n) => `"${escString(n)}"`).join(', ')}];`);
-      lines.push(`                return (total, considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)));`);
+      lines.push(`                return (Some(total), considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)), None);`);
       lines.push(`            }`);
       lines.push(`        }`);
     }
@@ -769,7 +814,7 @@ export function compileRust(ast, options = {}) {
     if (decl.limit !== null && decl.limit !== undefined) {
       lines.push(`    scored.truncate(${decl.limit}usize);`);
     }
-    lines.push(`    (total, considered, admissible, scored, None)`);
+    lines.push(`    (Some(total), considered, admissible, scored, None, None)`);
     lines.push('}');
     lines.push('');
   });
@@ -789,7 +834,9 @@ export function compileRust(ast, options = {}) {
     const structName = `EigSpace_${escIdent(space.name)}`;
     const irSearch = ir.module.searches[idx];
     lines.push(`    {`);
-    lines.push(`        let (total, considered, admissible, result, search_error) = eig_search_${idx}();`);
+    // `certified` is bound only where it is used: a sampler has none, and an
+    // unused binding in generated code is a warning the project does not ship.
+    lines.push(`        let (total, considered, admissible, result, search_error${decl.strategy === 'certify' ? ', certified' : ', _certified'}) = eig_search_${idx}();`);
     if (decl.profile) lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
     // A refused search emits one JSON record carrying the error and exits
     // nonzero: no winner is reported for a selection that cannot be ranked.
@@ -797,12 +844,14 @@ export function compileRust(ast, options = {}) {
     // and single quotes (built by codegen above), so it needs no JSON
     // escaping; keeping it interpolation-only avoids a fragile replace chain.
     lines.push(`        if let Some(e) = search_error {`);
-    lines.push(`            println!("{{\\\"space\\\":\\\"${escString(decl.space)}\\\",\\\"profile\\\":${decl.profile ? `\\\"${escString(decl.profile)}\\\"` : 'null'},\\\"mode\\\":\\\"${escString(decl.mode)}\\\",\\\"resolution\\\":${resolution},\\\"error\\\":\\\"{}\\\"}}", e);`);
+    lines.push(`            println!("{{\\\"space\\\":\\\"${escString(decl.space)}\\\",\\\"profile\\\":${decl.profile ? `\\\"${escString(decl.profile)}\\\"` : 'null'},\\\"mode\\\":\\\"${escString(decl.mode)}\\\",\\\"resolution\\\":${resolution},\\\"error\\\":\\\"{}\\\"}}", eig_json_escape(&e));`);
     lines.push(`            std::process::exit(1);`);
     lines.push(`        }`);
     lines.push(`        let mut js = String::new();`);
     lines.push(`        js.push_str("{\\"space\\":\\"${escString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${escString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${escString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":");`);
-    lines.push(`        js.push_str(&total.to_string());`);
+    // A certified search has no grid total: it partitioned a continuum, so the
+    // record says `null` there rather than inventing a sample count.
+    lines.push(`        match total { Some(t) => js.push_str(&t.to_string()), None => js.push_str("null") }`);
     lines.push(`        js.push_str(",\\"considered\\":");`);
     lines.push(`        js.push_str(&considered.to_string());`);
     lines.push(`        js.push_str(",\\"admissible\\":");`);
@@ -837,8 +886,37 @@ export function compileRust(ast, options = {}) {
       // (the differential suite compares it with the rest of the evidence).
       lineage: evidenceLineage(decl.lineage, { resolution }),
     }).slice(1, -1); // drop the outer braces: the record already has one open
-    lines.push(`        js.push(',');`);
-    lines.push(`        js.push_str("${escString(metaJson)}");`);
+    // The part of the metadata that does not depend on the run. A certified
+    // search pushes its strategy/guarantee/sample block from the certificate
+    // (the guarantee follows from the status the search proved), then this.
+    const metaJsonTail = JSON.stringify({
+      cost_model: irSearch.objectives.length > 0 && irSearch.objectives[0].costModel
+        ? {
+          name: irSearch.objectives[0].costModel,
+          unit: irSearch.objectives[0].unit,
+          calibration: irSearch.objectives[0].calibration,
+        }
+        : null,
+      provenance: {
+        backend: 'native',
+        esir: ESIR_VERSION,
+        resolution,
+        profile: decl.profile || null,
+        source: options.source || null,
+      },
+      lineage: evidenceLineage(decl.lineage, { resolution }),
+    }).slice(1, -1);
+    if (decl.strategy === 'certify') {
+      // The strategy, guarantee and sample size of a certified run are decided
+      // by the *result* (a budget-limited run proves a gap, not optimality), so
+      // this block is assembled at run time from the certificate.
+      lines.push(`        js.push_str(&eig_cert_json_${idx}(certified.as_ref().unwrap()));`);
+      lines.push(`        js.push(',');`);
+      lines.push(`        js.push_str("${escString(metaJsonTail)}");`);
+    } else {
+      lines.push(`        js.push(',');`);
+      lines.push(`        js.push_str("${escString(metaJson)}");`);
+    }
     lines.push(`        js.push_str(",\\"eigenstates\\":[");`);
     lines.push(`        for (i, (cfg, values)) in result.iter().enumerate() {`);
     lines.push(`            if i > 0 { js.push(','); }`);
@@ -965,4 +1043,656 @@ function dimValues(dim, resolution) {
     return `vec![${out.map((v) => `${v}i64`).join(', ')}]`;
   }
   throw new Error(`codegen: unsupported dimension type '${t.base}' for '${dim.name}'`);
+}
+
+// ---------------------------------------------------------------------------
+// Branch and bound: the interval prelude and the search it runs
+// (docs/ESIR-v0.2.md §1.13, src/certify.mjs)
+// ---------------------------------------------------------------------------
+//
+// `certify` was the one guarantee only the interpreter could produce: the
+// emitted binary refused the strategy by name. That made the strongest claim in
+// the language a property of the reference engine, which is exactly the
+// asymmetry this project keeps closing (it is how `store` finally left
+// `registered`). What follows is the same algorithm, spelled in Rust: the same
+// box splittings, the same sample points, the same heap order, the same
+// stopping rule — because two engines that prove *different* bounds and both
+// call them proven are worse than one engine that proves anything.
+//
+// The enclosure is outward-rounded by one representable float per operation, as
+// src/interval.mjs is. Both languages do IEEE-754 double arithmetic in the same
+// order, so the numbers agree bit for bit; `tests/certified_parity.test.mjs`
+// compares the whole record rather than a rounded summary.
+
+/** Interval arithmetic, coordinates, three-valued logic, heap — emitted once. */
+function certifyPrelude() {
+  const L = [];
+  L.push('#[derive(Clone, Copy, Debug)]');
+  L.push('struct EigIv { lo: f64, hi: f64 }');
+  L.push('impl EigIv {');
+  L.push('    fn new(lo: f64, hi: f64) -> EigIv { if lo <= hi { EigIv { lo, hi } } else { EigIv { lo: hi, hi: lo } } }');
+  L.push('    fn point(x: f64) -> EigIv { EigIv { lo: x, hi: x } }');
+  L.push('    fn whole() -> EigIv { EigIv { lo: f64::NEG_INFINITY, hi: f64::INFINITY } }');
+  L.push('}');
+  L.push('fn eig_iv_add(a: EigIv, b: EigIv) -> EigIv { EigIv::new((a.lo + b.lo).next_down(), (a.hi + b.hi).next_up()) }');
+  L.push('fn eig_iv_sub(a: EigIv, b: EigIv) -> EigIv { EigIv::new((a.lo - b.hi).next_down(), (a.hi - b.lo).next_up()) }');
+  L.push('fn eig_iv_neg(a: EigIv) -> EigIv { EigIv::new(-a.hi, -a.lo) }');
+  L.push('fn eig_iv_scale(a: EigIv, k: f64) -> EigIv {');
+  L.push('    let p = a.lo * k; let q = a.hi * k;');
+  L.push('    if p.is_nan() || q.is_nan() { return EigIv::whole(); }');
+  L.push('    if k >= 0.0 { EigIv::new(p.next_down(), q.next_up()) } else { EigIv::new(q.next_down(), p.next_up()) }');
+  L.push('}');
+  L.push('fn eig_iv_mul(a: EigIv, b: EigIv) -> EigIv {');
+  L.push('    let p = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi];');
+  L.push('    let mut lo = f64::INFINITY; let mut hi = f64::NEG_INFINITY;');
+  L.push('    for v in p.iter() { if v.is_nan() { return EigIv::whole(); } if *v < lo { lo = *v; } if *v > hi { hi = *v; } }');
+  L.push('    EigIv::new(lo.next_down(), hi.next_up())');
+  L.push('}');
+  L.push('fn eig_iv_div(a: EigIv, b: EigIv) -> EigIv {');
+  L.push('    if b.lo <= 0.0 && b.hi >= 0.0 { return EigIv::whole(); }');
+  L.push('    let p = [a.lo / b.lo, a.lo / b.hi, a.hi / b.lo, a.hi / b.hi];');
+  L.push('    let mut lo = f64::INFINITY; let mut hi = f64::NEG_INFINITY;');
+  L.push('    for v in p.iter() { if v.is_nan() { return EigIv::whole(); } if *v < lo { lo = *v; } if *v > hi { hi = *v; } }');
+  L.push('    EigIv::new(lo.next_down(), hi.next_up())');
+  L.push('}');
+  L.push('fn eig_iv_abs(a: EigIv) -> EigIv {');
+  L.push('    if a.lo >= 0.0 { return a; }');
+  L.push('    if a.hi <= 0.0 { return eig_iv_neg(a); }');
+  L.push('    EigIv::new(0.0, if -a.lo > a.hi { -a.lo } else { a.hi })');
+  L.push('}');
+  L.push('fn eig_iv_min(a: EigIv, b: EigIv) -> EigIv { EigIv::new(a.lo.min(b.lo), a.hi.min(b.hi)) }');
+  L.push('fn eig_iv_max(a: EigIv, b: EigIv) -> EigIv { EigIv::new(a.lo.max(b.lo), a.hi.max(b.hi)) }');
+  L.push('fn eig_iv_sqrt(a: EigIv) -> EigIv {');
+  L.push('    if a.lo < 0.0 { return EigIv::whole(); }');
+  L.push('    if a.hi < 0.0 { return EigIv::whole(); }');
+  L.push('    EigIv::new(a.lo.sqrt().next_down(), a.hi.sqrt().next_up())');
+  L.push('}');
+  // `x * x` is a square, not two independent factors: the dependency problem
+  // costs pruning power (and a negative lower bound) exactly as it does in
+  // src/certify.mjs, which has the same case.
+  L.push('fn eig_iv_square(a: EigIv) -> EigIv {');
+  L.push('    if a.lo <= 0.0 && a.hi >= 0.0 {');
+  L.push('        let m = if a.lo * a.lo > a.hi * a.hi { a.lo * a.lo } else { a.hi * a.hi };');
+  L.push('        return EigIv::new(0.0, m.next_up());');
+  L.push('    }');
+  L.push('    let al = a.lo.abs(); let ah = a.hi.abs();');
+  L.push('    let lo = if al < ah { al } else { ah };');
+  L.push('    let hi = if al > ah { al } else { ah };');
+  L.push('    EigIv::new((lo * lo).next_down(), (hi * hi).next_up())');
+  L.push('}');
+  L.push('fn eig_iv_pow_int(a: EigIv, n: i64) -> EigIv {');
+  L.push('    if n == 0 { return EigIv::point(1.0); }');
+  L.push('    if n < 0 { return eig_iv_div(EigIv::point(1.0), eig_iv_pow_int(a, -n)); }');
+  L.push('    let mut acc = EigIv::point(1.0);');
+  L.push('    for _ in 0..n { acc = eig_iv_mul(acc, a); }');
+  L.push('    if n % 2 == 0 && acc.lo < 0.0 { acc = EigIv::new(0.0, acc.hi); }');
+  L.push('    acc');
+  L.push('}');
+  // Three-valued comparison over enclosures: 1 definitely true, 0 definitely
+  // false, -1 undecided. Opcodes: 0 `<`, 1 `<=`, 2 `>`, 3 `>=`.
+  L.push('fn eig_iv_cmp(a: EigIv, b: EigIv, op: i32) -> i8 {');
+  L.push('    let lower_wins = op == 0 || op == 1;');
+  L.push('    let strict = op == 0 || op == 2;');
+  L.push('    if lower_wins {');
+  L.push('        if if strict { a.hi < b.lo } else { a.hi <= b.lo } { return 1; }');
+  L.push('    } else if if strict { a.lo > b.hi } else { a.lo >= b.hi } { return 1; }');
+  L.push('    if lower_wins {');
+  L.push('        if if strict { b.hi <= a.lo } else { b.hi < a.lo } { return 0; }');
+  L.push('    } else if if strict { b.lo >= a.hi } else { b.lo > a.hi } { return 0; }');
+  L.push('    -1');
+  L.push('}');
+  L.push('fn eig_iv_eq(a: EigIv, b: EigIv) -> i8 {');
+  L.push('    if a.lo == a.hi && b.lo == b.hi { return if a.lo == b.lo { 1 } else { 0 }; }');
+  L.push('    if !(a.lo <= b.hi && b.lo <= a.hi) { return 0; }');
+  L.push('    -1');
+  L.push('}');
+  L.push('fn eig_tri_and(a: i8, b: i8) -> i8 { if a == 0 || b == 0 { 0 } else if a == 1 && b == 1 { 1 } else { -1 } }');
+  L.push('fn eig_tri_or(a: i8, b: i8) -> i8 { if a == 1 || b == 1 { 1 } else if a == 0 && b == 0 { 0 } else { -1 } }');
+  L.push('fn eig_tri_not(a: i8) -> i8 { if a < 0 { -1 } else if a == 1 { 0 } else { 1 } }');
+  // A box coordinate: a real interval or an inclusive integer range. Enum
+  // dimensions are refused by the backend before this point (no variant sets).
+  L.push('#[derive(Clone, Copy, Debug)]');
+  L.push('enum EigCoord { Real { lo: f64, hi: f64 }, Int { lo: i64, hi: i64 } }');
+  L.push('fn eig_settled(c: EigCoord) -> bool {');
+  L.push('    match c { EigCoord::Real { lo, hi } => lo == hi, EigCoord::Int { lo, hi } => lo == hi }');
+  L.push('}');
+  L.push('fn eig_coord_width(c: EigCoord) -> f64 {');
+  L.push('    match c {');
+  L.push('        EigCoord::Real { lo, hi } => if (hi - lo).is_finite() { hi - lo } else { f64::INFINITY },');
+  L.push('        EigCoord::Int { lo, hi } => (hi - lo) as f64,');
+  L.push('    }');
+  L.push('}');
+  L.push('fn eig_iv_coord(c: EigCoord) -> EigIv {');
+  L.push('    match c {');
+  L.push('        EigCoord::Real { lo, hi } => EigIv::new(lo, hi),');
+  L.push('        EigCoord::Int { lo, hi } => EigIv::new(lo as f64, hi as f64),');
+  L.push('    }');
+  L.push('}');
+  // Split along the widest unsettled coordinate, halving it (src/certify.mjs).
+  L.push('fn eig_split_box(b: &Vec<EigCoord>) -> Option<(Vec<EigCoord>, Vec<EigCoord>)> {');
+  L.push('    let mut best: i64 = -1; let mut best_width = 0.0f64;');
+  L.push('    for (i, c) in b.iter().enumerate() {');
+  L.push('        if eig_settled(*c) { continue; }');
+  L.push('        let w = eig_coord_width(*c);');
+  L.push('        if w > best_width { best_width = w; best = i as i64; }');
+  L.push('    }');
+  L.push('    if best < 0 { return None; }');
+  L.push('    let idx = best as usize;');
+  L.push('    match b[idx] {');
+  L.push('        EigCoord::Real { lo, hi } => {');
+  L.push('            let m = if lo.is_finite() && hi.is_finite() { lo + (hi - lo) / 2.0 } else { lo };');
+  L.push('            if !(m > lo && m < hi) { return None; }');
+  L.push('            let mut left = b.clone(); left[idx] = EigCoord::Real { lo, hi: m };');
+  L.push('            let mut right = b.clone(); right[idx] = EigCoord::Real { lo: m, hi };');
+  L.push('            Some((left, right))');
+  L.push('        }');
+  L.push('        EigCoord::Int { lo, hi } => {');
+  L.push('            if hi - lo < 1 { return None; }');
+  L.push('            let m = lo + (hi - lo) / 2;');
+  L.push('            let mut left = b.clone(); left[idx] = EigCoord::Int { lo, hi: m };');
+  L.push('            let mut right = b.clone(); right[idx] = EigCoord::Int { lo: m + 1, hi };');
+  L.push('            Some((left, right))');
+  L.push('        }');
+  L.push('    }');
+  L.push('}');
+  // `Math.round`: half **up**, not half away from zero. Rust's `f64::round` is
+  // half-away-from-zero, which differs exactly on the values a split produces.
+  L.push('fn eig_js_round(x: f64) -> f64 {');
+  L.push('    if !x.is_finite() { return x; }');
+  L.push('    let f = x.floor();');
+  L.push('    if x - f >= 0.5 { f + 1.0 } else { f }');
+  L.push('}');
+  L.push('fn eig_axis_values(b: &Vec<EigCoord>, fracs: &Vec<f64>) -> Vec<f64> {');
+  L.push('    let mut out = Vec::new();');
+  L.push('    for i in 0..b.len() {');
+  L.push('        let f = fracs[i];');
+  L.push('        out.push(match b[i] {');
+  L.push('            EigCoord::Real { lo, hi } => lo + (hi - lo) * f,');
+  L.push('            EigCoord::Int { lo, hi } => eig_js_round(lo as f64 + ((hi - lo) as f64) * f),');
+  L.push('        });');
+  L.push('    }');
+  L.push('    out');
+  L.push('}');
+  L.push('fn eig_push_sample(vals: Vec<f64>, out: &mut Vec<Vec<f64>>, seen: &mut Vec<Vec<f64>>, limit: usize) {');
+  L.push('    if out.len() >= limit { return; }');
+  L.push('    if seen.iter().any(|s| *s == vals) { return; }');
+  L.push('    seen.push(vals.clone());');
+  L.push('    out.push(vals);');
+  L.push('}');
+  // The same points the interpreter samples, in the same order: the midpoint,
+  // both corners, then each axis at 0, 1, 0.25 and 0.75.
+  L.push('fn eig_sample_values(b: &Vec<EigCoord>, limit: usize) -> Vec<Vec<f64>> {');
+  L.push('    let d = b.len();');
+  L.push('    let mut out: Vec<Vec<f64>> = Vec::new();');
+  L.push('    let mut seen: Vec<Vec<f64>> = Vec::new();');
+  L.push('    let mut start = vec![0.0f64; d];');
+  L.push('    for v in start.iter_mut() { *v = 0.5; }');
+  L.push('    eig_push_sample(eig_axis_values(b, &start), &mut out, &mut seen, limit);');
+  L.push('    let zeros = vec![0.0f64; d];');
+  L.push('    eig_push_sample(eig_axis_values(b, &zeros), &mut out, &mut seen, limit);');
+  L.push('    let ones = vec![1.0f64; d];');
+  L.push('    eig_push_sample(eig_axis_values(b, &ones), &mut out, &mut seen, limit);');
+  L.push('    let fracs = [0.5f64, 0.0, 1.0, 0.25, 0.75];');
+  L.push('    for i in 0..d {');
+  L.push('        for f in fracs.iter() {');
+  L.push('            let mut picked = vec![0.5f64; d];');
+  L.push('            picked[i] = *f;');
+  L.push('            eig_push_sample(eig_axis_values(b, &picked), &mut out, &mut seen, limit);');
+  L.push('        }');
+  L.push('    }');
+  L.push('    out');
+  L.push('}');
+  // Best-first over box lower bounds: the same binary heap, with the same sift
+  // rules, so ties pop in the same order the interpreter pops them.
+  L.push('struct EigHeap { items: Vec<(f64, usize)> }');
+  L.push('impl EigHeap {');
+  L.push('    fn new() -> EigHeap { EigHeap { items: Vec::new() } }');
+  L.push('    fn size(&self) -> usize { self.items.len() }');
+  L.push('    fn peek_key(&self) -> f64 { self.items[0].0 }');
+  L.push('    fn push(&mut self, key: f64, value: usize) {');
+  L.push('        let a = &mut self.items;');
+  L.push('        a.push((key, value));');
+  L.push('        let mut i = a.len() - 1;');
+  L.push('        while i > 0 {');
+  L.push('            let p = (i - 1) >> 1;');
+  L.push('            if a[p].0 <= a[i].0 { break; }');
+  L.push('            a.swap(p, i);');
+  L.push('            i = p;');
+  L.push('        }');
+  L.push('    }');
+  L.push('    fn pop(&mut self) -> Option<(f64, usize)> {');
+  L.push('        let a = &mut self.items;');
+  L.push('        if a.is_empty() { return None; }');
+  L.push('        let top = a[0];');
+  L.push('        let last = a.pop().unwrap();');
+  L.push('        if !a.is_empty() {');
+  L.push('            a[0] = last;');
+  L.push('            let mut i = 0usize;');
+  L.push('            loop {');
+  L.push('                let l = 2 * i + 1; let r = l + 1;');
+  L.push('                let mut m = i;');
+  L.push('                if l < a.len() && a[l].0 < a[m].0 { m = l; }');
+  L.push('                if r < a.len() && a[r].0 < a[m].0 { m = r; }');
+  L.push('                if m == i { break; }');
+  L.push('                a.swap(i, m);');
+  L.push('                i = m;');
+  L.push('            }');
+  L.push('        }');
+  L.push('        Some(top)');
+  L.push('    }');
+  L.push('}');
+  // `Number::toString`, which JSON.stringify also uses: positional between
+  // 1e-6 and 1e21, exponent notation outside that. Rust's `{}` is positional
+  // everywhere and its `{:?}` switches at other magnitudes, so neither matches
+  // the interpreter's claim sentence or its configuration JSON on its own.
+  L.push('fn eig_num_text(v: f64) -> String {');
+  L.push('    if v == 0.0 { return "0".to_string(); }');
+  L.push('    if !v.is_finite() { return if v.is_nan() { "NaN".to_string() } else if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() }; }');
+  L.push('    let sci = format!("{:e}", v);');
+  L.push('    let (mant, exp) = match sci.split_once(\'e\') { Some((m, e)) => (m.to_string(), e.parse::<i32>().unwrap()), None => (sci, 0) };');
+  L.push('    let neg = mant.starts_with(\'-\');');
+  L.push('    let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();');
+  L.push('    let out = if exp >= -6 && exp <= 20 {');
+  L.push('        if exp < 0 {');
+  L.push('            let mut s = String::from("0.");');
+  L.push('            for _ in 0..(-exp - 1) { s.push(\'0\'); }');
+  L.push('            s.push_str(&digits);');
+  L.push('            s');
+  L.push('        } else if (exp as usize) + 1 >= digits.len() {');
+  L.push('            let mut s = digits.clone();');
+  L.push('            for _ in 0..((exp as usize) + 1 - digits.len()) { s.push(\'0\'); }');
+  L.push('            s');
+  L.push('        } else {');
+  L.push('            let cut = (exp as usize) + 1;');
+  L.push('            format!("{}.{}", &digits[..cut], &digits[cut..])');
+  L.push('        }');
+  L.push('    } else if digits.len() == 1 {');
+  L.push('        format!("{}e{}{}", digits, if exp < 0 { "-" } else { "+" }, exp.abs())');
+  L.push('    } else {');
+  L.push('        format!("{}.{}e{}{}", &digits[..1], &digits[1..], if exp < 0 { "-" } else { "+" }, exp.abs())');
+  L.push('    };');
+  L.push('    if neg { format!("-{}", out) } else { out }');
+  L.push('}');
+  L.push('');
+  return L;
+}
+
+/** The `certified` block a search result carries (src/certify.mjs). */
+function certifyStruct() {
+  return [
+    'struct EigCert {',
+    '    method: &\'static str,',
+    '    tolerance: f64,',
+    '    budget: usize,',
+    '    gap: f64,',
+    '    boxes: usize,',
+    '    splits: usize,',
+    '    evaluated: usize,',
+    '    remaining: usize,',
+    '    pruned_by_bound: usize,',
+    '    pruned_infeasible: usize,',
+    '    status: &\'static str,',
+    '}',
+  ];
+}
+
+/** The opcode `eig_iv_cmp` takes, from the IR operator. */
+const CMP_OPCODE = { '<': 0, '<=': 1, '>': 2, '>=': 3 };
+
+/**
+ * Enclosure of an IR expression over a box, as Rust source of type `EigIv`.
+ *
+ * This is the second lowering of the same expressions: `expr()` above emits the
+ * exact evaluation, this emits the interval image. Keeping them separate is the
+ * point — an enclosure that quietly reused the exact path would be a number, not
+ * a bound.
+ */
+function ivExprGen(where) {
+  const fail = (node) => {
+    throw new Error(`codegen: '${node.k}' has no interval form in ${where} — the strategy refusal should have caught it`);
+  };
+  const gen = (node) => {
+    switch (node.k) {
+      case 'num': return `EigIv::point(${Number.isInteger(node.v) && node.t?.base !== 'real' ? `${BigInt(node.v)} as f64` : f64lit(node.v)})`;
+      case 'const': return 'EigIv::point(std::f64::consts::PI)';
+      case 'cast': return gen(node.e);
+      case 'convert': return `eig_iv_scale(${gen(node.e)}, ${f64lit(node.factor)})`;
+      case 'unary':
+        if (node.op === '-') return `eig_iv_neg(${gen(node.e)})`;
+        return fail(node);
+      case 'binary': {
+        const op = node.op;
+        if (op === '+' || op === '-' || op === '*' || op === '/') {
+          const l = gen(node.l);
+          const r = gen(node.r);
+          // The dependency problem: `x * x` is a square, not two factors.
+          if (op === '*' && sameIrExpr(node.l, node.r)) return `eig_iv_square(${l})`;
+          const fn = { '+': 'eig_iv_add', '-': 'eig_iv_sub', '*': 'eig_iv_mul', '/': 'eig_iv_div' }[op];
+          return `${fn}(${l}, ${r})`;
+        }
+        return fail(node);
+      }
+      case 'field': {
+        const obj = node.obj;
+        if (obj && obj.k === 'ident' && obj.name === 'cfg') {
+          const i = where.dimIndex.get(node.name);
+          if (i === undefined) throw new Error(`codegen: certify objective reads cfg.${node.name}, which is not a dimension of '${where.space}'`);
+          return `eig_iv_coord(b[${i}])`;
+        }
+        if (obj && obj.k === 'ident' && obj.name === 'profile') {
+          if (!where.profile) throw new Error(`codegen: certify enclosure reads profile.${node.name} but the search declares no profile`);
+          return `EigIv::point((profile.${escIdent(node.name)}) as f64)`;
+        }
+        return fail(node);
+      }
+      case 'builtin': {
+        const name = node.name;
+        if (name === 'abs') return `eig_iv_abs(${gen(node.args[0])})`;
+        if (name === 'min') return `eig_iv_min(${gen(node.args[0])}, ${gen(node.args[1])})`;
+        if (name === 'max') return `eig_iv_max(${gen(node.args[0])}, ${gen(node.args[1])})`;
+        if (name === 'sqrt') return `eig_iv_sqrt(${gen(node.args[0])})`;
+        if (name === 'pow') {
+          const k = foldedIrNumber(node.args[1]);
+          if (k === null || !Number.isInteger(k)) throw new Error('codegen: certify enclosure needs a literal integer exponent for pow');
+          return `eig_iv_pow_int(${gen(node.args[0])}, ${k}i64)`;
+        }
+        return fail(node);
+      }
+      default: return fail(node);
+    }
+  };
+  return gen;
+}
+
+/** Enclosure of a boolean IR expression, as Rust source of type `i8` (3-valued). */
+function triExprGen(where) {
+  const iv = ivExprGen(where);
+  const fail = (node) => {
+    throw new Error(`codegen: '${node.k}' has no three-valued form in ${where.where} — the strategy refusal should have caught it`);
+  };
+  const gen = (node) => {
+    switch (node.k) {
+      case 'bool': return node.v ? '1i8' : '0i8';
+      case 'unary':
+        if (node.op === '!') return `eig_tri_not(${gen(node.e)})`;
+        return fail(node);
+      case 'binary': {
+        const op = node.op;
+        if (op in CMP_OPCODE) return `eig_iv_cmp(${iv(node.l)}, ${iv(node.r)}, ${CMP_OPCODE[op]})`;
+        if (op === '==') return `eig_iv_eq(${iv(node.l)}, ${iv(node.r)})`;
+        if (op === '!=') return `eig_tri_not(eig_iv_eq(${iv(node.l)}, ${iv(node.r)}))`;
+        if (op === '&&') return `eig_tri_and(${gen(node.l)}, ${gen(node.r)})`;
+        if (op === '||') return `eig_tri_or(${gen(node.l)}, ${gen(node.r)})`;
+        return fail(node);
+      }
+      default: return fail(node);
+    }
+  };
+  return gen;
+}
+
+/** A folded numeric constant from an IR node (`pow`'s exponent). */
+function foldedIrNumber(node) {
+  if (!node) return null;
+  if (node.k === 'num') return node.v;
+  if (node.k === 'unary' && node.op === '-') {
+    const v = foldedIrNumber(node.e);
+    return v === null ? null : -v;
+  }
+  if (node.k === 'binary' && node.l && node.r) {
+    const l = foldedIrNumber(node.l);
+    const r = foldedIrNumber(node.r);
+    if (l === null || r === null) return null;
+    switch (node.op) {
+      case '+': return l + r;
+      case '-': return l - r;
+      case '*': return l * r;
+      case '/': return r === 0 ? null : l / r;
+      default: return null;
+    }
+  }
+  return null;
+}
+
+/** Structural equality over IR expressions, ignoring types and check text. */
+function sameIrExpr(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => sameIrExpr(x, b[i]));
+  const keysA = Object.keys(a).filter((k) => k !== 't' && k !== 'lt' && k !== 'rt' && k !== 'text');
+  const keysB = Object.keys(b).filter((k) => k !== 't' && k !== 'lt' && k !== 'rt' && k !== 'text');
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => keysB.includes(k) && sameIrExpr(a[k], b[k]));
+}
+
+/** The guarantee a run reports, from the status it proved (src/solver.mjs). */
+const CERTIFY_GUARANTEE = {
+  certified_optimal: 'certified_optimal_within_tolerance',
+  proven_infeasible: 'proven_infeasible_over_the_whole_space',
+  no_feasible_point_found: 'no_feasible_point_found',
+};
+
+/**
+ * One certified search, as Rust: the enclosure functions, the exact evaluation
+ * at sampled points, and the branch-and-bound loop from src/certify.mjs.
+ *
+ * Every ordering decision here is deliberate and is copied, not invented: the
+ * sample fractions, the split rule (widest unsettled axis, strict `>`), the
+ * strictness of the incumbent update, the heap's sift comparisons, the
+ * stopping rule, and the point at which the box budget is consulted. Two
+ * engines that disagree about *which* boxes they visited would report different
+ * `boxes`/`evaluated` counts and different gaps while both calling them proven,
+ * which is the one outcome a certified search may not produce.
+ */
+function emitCertifySearch(ctx) {
+  const { lines, idx, decl, space, structName, profileStructName, profileDeclared, objectives } = ctx;
+  const L = lines;
+  const dims = space.dimensions;
+  const dimIndex = new Map(dims.map((d, i) => [d.name, i]));
+  const profParam = profileDeclared ? `, profile: &${profileStructName}` : '';
+  const profArg = profileDeclared ? ', &profile' : '';
+  const where = { space: space.name, dimIndex, profile: profileDeclared, label: `certify search ${idx}` };
+  const iv = ivExprGen(where);
+  const tri = triExprGen(where);
+
+  // Enclosures: the objective, and each constraint check (three-valued).
+  L.push(`fn eig_iv_obj_${idx}(b: &Vec<EigCoord>${profParam}) -> EigIv { ${iv(objectives[0].expr)} }`);
+  decl.constraints.forEach((cname, ci) => {
+    const c = ctx.constraints.get(cname);
+    if (!c) throw new Error(`codegen: unknown constraint '${cname}'`);
+    c.predicates.forEach((e, k) => {
+      L.push(`fn eig_iv_ck_${idx}_${ci}_${k}(b: &Vec<EigCoord>${profParam}) -> i8 { ${tri(e)} }`);
+    });
+  });
+  const refutableParts = [];
+  decl.constraints.forEach((cname, ci) => {
+    const c = ctx.constraints.get(cname);
+    c.predicates.forEach((_, k) => refutableParts.push(`eig_iv_ck_${idx}_${ci}_${k}(b${profArg}) == 0`));
+  });
+  L.push(`fn eig_refutable_${idx}(b: &Vec<EigCoord>${profParam}) -> bool { ${refutableParts.length ? refutableParts.join(' || ') : 'false'} }`);
+
+  // Exact evaluation at a sampled point: the same predicate functions the grid
+  // path uses, so a feasible-point answer cannot differ between strategies.
+  const admParts = decl.constraints.map((cname) => `eig_constraint_${idx}_${escIdent(cname)}(cfg${profArg})`);
+  L.push(`fn eig_admissible_${idx}(cfg: &${structName}${profParam}) -> bool { ${admParts.length ? admParts.join(' && ') : 'true'} }`);
+
+  // A sampled point, exactly as the interpreter builds it from its own sample.
+  const cfgFields = dims.map((d, i) => `${escIdent(d.name)}: ${d.type.base === 'int' ? `vals[${i}] as i64` : `vals[${i}]`}`);
+  L.push(`fn eig_cfg_${idx}(vals: &Vec<f64>) -> ${structName} { ${structName} { ${cfgFields.join(', ')} } }`);
+
+  // The configuration as JSON, for the one message a non-finite objective
+  // produces. `eig_num_text` is `Number::toString`, which JSON.stringify uses.
+  L.push(`fn eig_cfg_json_${idx}(cfg: &${structName}) -> String {`);
+  L.push('    let mut s = String::from("{");');
+  dims.forEach((d, i) => {
+    if (i > 0) L.push('    s.push_str(",");');
+    L.push(`    s.push_str(&format!("\\"${escString(d.name)}\\":{}", eig_num_text(cfg.${escIdent(d.name)} as f64)));`);
+  });
+  L.push("    s.push('}');");
+  L.push('    s');
+  L.push('}');
+
+  L.push(`fn eig_consider_${idx}(cfg: &${structName}${profParam}, evaluated: &mut usize, incumbent: &mut Option<(${structName}, f64)>, sign: f64) -> Result<(), String> {`);
+  L.push('    *evaluated += 1;');
+  L.push(`    if !eig_admissible_${idx}(cfg${profArg}) { return Ok(()); }`);
+  L.push(`    let v = eig_objective_${idx}_0(cfg${profArg});`);
+  L.push(`    if !v.is_finite() { return Err(format!("non-finite objective value at configuration {}; search refused", eig_cfg_json_${idx}(cfg))); }`);
+  L.push('    let better = match incumbent { None => true, Some((_, best)) => sign * v < sign * *best };');
+  L.push(`    if better { *incumbent = Some((cfg.clone(), v)); }`);
+  L.push('    Ok(())');
+  L.push('}');
+
+  // The root box: the declared bounds, integers clamped the way the sampler
+  // clamps them (the integer image of a real-valued bound is its interior).
+  const coord = (d) => {
+    const [lo, hi] = d.bounds;
+    if (d.kind === 'int') return `EigCoord::Int { lo: ${Math.ceil(lo)}i64, hi: ${Math.floor(hi)}i64 }`;
+    return `EigCoord::Real { lo: ${f64lit(lo)}, hi: ${f64lit(hi)} }`;
+  };
+  L.push(`fn eig_initial_box_${idx}() -> Vec<EigCoord> { vec![${dims.map(coord).join(', ')}] }`);
+  L.push(`fn eig_bounds_${idx}(b: &Vec<EigCoord>${profParam}, sign: f64) -> (f64, f64) {`);
+  L.push(`    let enc = eig_iv_obj_${idx}(b${profArg});`);
+  L.push('    if sign == 1.0 { (enc.hi, enc.lo) } else { (-enc.lo, -enc.hi) }');
+  L.push('}');
+
+  const tolerance = decl.tolerance;
+  // The IR carries the author's budget; the interpreter's default applies when
+  // the source did not name one (src/certify.mjs DEFAULT_CERTIFY_BUDGET).
+  const budget = decl.boxBudget ?? 20000;
+  const maximize = objectives[0].direction === 'maximize';
+  const N = objectives.length;
+
+  L.push(`fn eig_search_${idx}() -> (Option<usize>, usize, usize, Vec<(${structName}, [f64; ${N}])>, Option<String>, Option<EigCert>) {`);
+  if (profileDeclared) L.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
+  L.push(`    let sign: f64 = if ${maximize} { -1.0 } else { 1.0 };`);
+  L.push('    let mut evaluated: usize = 0;');
+  L.push('    let mut boxes: usize = 1;');
+  L.push('    let mut splits: usize = 0;');
+  L.push('    let mut pruned_by_bound: usize = 0;');
+  L.push('    let mut pruned_infeasible: usize = 0;');
+  L.push('    let mut exhausted = false;');
+  L.push(`    let mut incumbent: Option<(${structName}, f64)> = None;`);
+  L.push(`    let root = eig_initial_box_${idx}();`);
+  L.push('    for vals in eig_sample_values(&root, 12) {');
+  L.push(`        let cfg = eig_cfg_${idx}(&vals);`);
+  L.push(`        if let Err(e) = eig_consider_${idx}(&cfg${profArg}, &mut evaluated, &mut incumbent, sign) {`);
+  L.push('            return (None, evaluated, 0, Vec::new(), Some(e), None);');
+  L.push('        }');
+  L.push('    }');
+  L.push('    let mut heap = EigHeap::new();');
+  L.push('    let mut arena: Vec<(Vec<EigCoord>, f64)> = Vec::new();');
+  L.push('    if !root.iter().all(|c| eig_settled(*c)) {');
+  L.push(`        let (upper, floor) = eig_bounds_${idx}(&root${profArg}, sign);`);
+  L.push('        arena.push((root.clone(), upper));');
+  L.push('        heap.push(floor, 0);');
+  L.push('    }');
+  L.push('    while heap.size() > 0 {');
+  L.push('        let inc_value = incumbent.as_ref().map(|(_, v)| *v);');
+  L.push('        if inc_value.is_some() && eig_proven_gap(&heap, inc_value, sign) <= ' + f64lit(tolerance) + ' { break; }');
+  L.push('        let node = match heap.pop() { Some(n) => n, None => break };');
+  L.push('        let node_idx = node.1;');
+  L.push('        let upper = arena[node_idx].1;');
+  L.push('        if eig_cannot_beat(upper, inc_value, sign, ' + f64lit(tolerance) + ') { pruned_by_bound += 1; continue; }');
+  L.push(`        if eig_refutable_${idx}(&arena[node_idx].0${profArg}) { pruned_infeasible += 1; continue; }`);
+  L.push(`        if boxes >= ${budget}usize {`);
+  L.push('            exhausted = true;');
+  L.push(`            let (_, floor) = eig_bounds_${idx}(&arena[node_idx].0${profArg}, sign);`);
+  L.push('            heap.push(floor, node_idx);');
+  L.push('            break;');
+  L.push('        }');
+  L.push('        let children = match eig_split_box(&arena[node_idx].0) { Some(c) => c, None => continue };');
+  L.push('        for child in [children.0, children.1] {');
+  L.push('            boxes += 1;');
+  L.push('            splits += 1;');
+  L.push('            for vals in eig_sample_values(&child, 3) {');
+  L.push(`                let cfg = eig_cfg_${idx}(&vals);`);
+  L.push(`                if let Err(e) = eig_consider_${idx}(&cfg${profArg}, &mut evaluated, &mut incumbent, sign) {`);
+  L.push('                    return (None, evaluated, 0, Vec::new(), Some(e), None);');
+  L.push('                }');
+  L.push('            }');
+  L.push(`            let (upper_c, floor_c) = eig_bounds_${idx}(&child${profArg}, sign);`);
+  L.push('            if eig_cannot_beat(upper_c, incumbent.as_ref().map(|(_, v)| *v), sign, ' + f64lit(tolerance) + ') { pruned_by_bound += 1; continue; }');
+  L.push(`            if eig_refutable_${idx}(&child${profArg}) { pruned_infeasible += 1; continue; }`);
+  L.push('            arena.push((child.clone(), upper_c));');
+  L.push('            heap.push(floor_c, arena.len() - 1);');
+  L.push('        }');
+  L.push('    }');
+  L.push('    let gap = eig_proven_gap(&heap, incumbent.as_ref().map(|(_, v)| *v), sign);');
+  L.push('    let status = if incumbent.is_none() { if exhausted { "no_feasible_point_found" } else { "proven_infeasible" } }');
+  L.push(`        else if gap <= ${f64lit(tolerance)} { "certified_optimal" } else { "certified_gap" };`);
+  L.push('    let cert = EigCert {');
+  L.push('        method: "branch_and_bound_over_intervals",');
+  L.push(`        tolerance: ${f64lit(tolerance)},`);
+  L.push(`        budget: ${budget}usize,`);
+  L.push('        gap, boxes, splits, evaluated,');
+  L.push('        remaining: heap.size(),');
+  L.push('        pruned_by_bound, pruned_infeasible, status,');
+  L.push('    };');
+  L.push('    let mut scored: Vec<(' + structName + ', [f64; ' + N + '])> = Vec::new();');
+  L.push('    if let Some((cfg, v)) = incumbent { scored.push((cfg, [v])); }');
+  L.push('    let returned = scored.len();');
+  if (decl.limit !== null && decl.limit !== undefined) L.push(`    scored.truncate(${decl.limit}usize);`);
+  L.push('    (None, evaluated, returned, scored, None, Some(cert))');
+  L.push('}');
+  L.push('');
+}
+
+/** Free helpers the certified search above needs, emitted once. */
+function certifyHelpers() {
+  return [
+    'fn eig_proven_gap(heap: &EigHeap, inc: Option<f64>, sign: f64) -> f64 {',
+    '    if heap.size() == 0 { return 0.0; }',
+    '    let inc = match inc { Some(v) => v, None => return f64::INFINITY };',
+    '    let best = heap.peek_key();',
+    '    if !best.is_finite() { return f64::INFINITY; }',
+    '    let g = sign * inc - best;',
+    '    if g > 0.0 { g } else { 0.0 }',
+    '}',
+    'fn eig_cannot_beat(upper: f64, inc: Option<f64>, sign: f64, tol: f64) -> bool {',
+    '    match inc { None => false, Some(v) => upper.is_finite() && upper <= sign * v + tol }',
+    '}',
+  ];
+}
+
+/** The `certified` block of the record, plus the claim sentence (src/solver.mjs). */
+function certifyRecordJson(idx, objectiveName, direction) {
+  const L = [];
+  L.push(`fn eig_cert_json_${idx}(c: &EigCert) -> String {`);
+  L.push('    let guarantee = match c.status {');
+  L.push(`        "certified_optimal" => "${CERTIFY_GUARANTEE.certified_optimal}",`);
+  L.push(`        "proven_infeasible" => "${CERTIFY_GUARANTEE.proven_infeasible}",`);
+  L.push(`        "no_feasible_point_found" => "${CERTIFY_GUARANTEE.no_feasible_point_found}",`);
+  L.push('        _ => "certified_gap",');
+  L.push('    };');
+  L.push('    let mut s = String::new();');
+  L.push('    s.push_str(&format!(",\\"strategy\\":\\"certify\\",\\"guarantee\\":\\"{}\\"", guarantee));');
+  L.push('    s.push_str(&format!(",\\"sample\\":{{\\"tolerance\\":{},\\"budget\\":{}}}", eig_json_f64(c.tolerance), c.budget));');
+  L.push('    s.push_str(",\\"certified\\":{");');
+  L.push('    s.push_str(&format!("\\"method\\":\\"{}\\",", c.method));');
+  L.push('    s.push_str(&format!("\\"tolerance\\":{},", eig_json_f64(c.tolerance)));');
+  L.push('    s.push_str(&format!("\\"budget\\":{},", c.budget));');
+  L.push('    s.push_str(&format!("\\"gap\\":{},", eig_json_f64(c.gap)));');
+  L.push('    s.push_str(&format!("\\"boxes\\":{},", c.boxes));');
+  L.push('    s.push_str(&format!("\\"splits\\":{},", c.splits));');
+  L.push('    s.push_str(&format!("\\"evaluated\\":{},", c.evaluated));');
+  L.push('    s.push_str(&format!("\\"remaining\\":{},", c.remaining));');
+  L.push('    s.push_str(&format!("\\"pruned_by_bound\\":{},", c.pruned_by_bound));');
+  L.push('    s.push_str(&format!("\\"pruned_infeasible\\":{},", c.pruned_infeasible));');
+  L.push('    s.push_str(&format!("\\"status\\":\\"{}\\",", c.status));');
+  L.push(`    s.push_str("\\"objective\\":\\"${escString(objectiveName)}\\",");`);
+  L.push(`    s.push_str("\\"direction\\":\\"${direction}\\",");`);
+  L.push('    let dir = if c.status == "certified_optimal" {');
+  L.push(`        format!("no configuration in the space is ${direction === 'maximize' ? 'larger' : 'smaller'} than the reported value by more than the {} tolerance", eig_num_text(c.tolerance))`);
+  L.push('    } else if c.status == "certified_gap" {');
+  L.push(`        format!("no configuration in the space is ${direction === 'maximize' ? 'larger' : 'smaller'} than the reported value by more than {} (proven bound, budget exhausted before the {} tolerance)", eig_num_text(c.gap), eig_num_text(c.tolerance))`);
+  L.push('    } else if c.status == "proven_infeasible" {');
+  L.push('        "the constraints admit no configuration anywhere in the space".to_string()');
+  L.push('    } else {');
+  L.push('        "no configuration satisfying the constraints was found, and the budget ran out before infeasibility was proven".to_string()');
+  L.push('    };');
+  L.push('    s.push_str(&format!("\\"claim\\":\\"{}\\"}}", dir));');
+  L.push('    s');
+  L.push('}');
+  return L;
 }

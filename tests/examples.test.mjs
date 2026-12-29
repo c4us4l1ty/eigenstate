@@ -43,7 +43,9 @@ const EXPECTED = {
   // A store: a chained log both engines keep, in the same file, with the same
   // rule (I2). `replay` is a value here, so the head is observable.
   'store_chain.es': { ok: true, lowers: true },
-  'certified_beam.es': { ok: true, lowers: false, refuses: /certify/ },
+  // Certified search: interval branch and bound, emitted natively as of §1.13's
+  // native slice (the certificate is compared in tests/certified_parity.test.mjs).
+  'certified_beam.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect is a different grammar, and says so.

@@ -111,7 +111,10 @@ test('agent: doctor --json answers the environment question in one shot', () => 
   assert.ok(typeof doc.native.available === 'boolean');
   assert.ok(doc.native.lowers.includes('space'));
   assert.ok(doc.native.refuses.includes('service'));
-  assert.ok(doc.native.refuses.includes('search strategy \'certify\' (branch and bound)'));
+  // `certify` is lowered now; what the backend still refuses is the part of it
+  // it cannot enclose, and the doctor output names that part rather than the
+  // strategy (docs/ESIR-v0.2.md §1.13).
+  assert.ok(!doc.native.refuses.some((r) => /strategy 'certify'/.test(r)), 'certify lowers now');
   assert.ok(doc.loops.fast.includes('test:fast'));
   assert.ok(doc.examples.includes('orbital_design.es'));
 });
@@ -122,10 +125,24 @@ test('agent: compile --support --json refuses from the IR without a toolchain', 
   assert.equal(ok.doc.lowers, true);
   assert.deepEqual(ok.doc.refused, []);
 
+  // The certified example lowers: interval branch and bound is emitted, not
+  // refused, as of this slice.
   const certified = runJson(['compile', 'examples/certified_beam.es', '--support', '--json']);
   assert.equal(certified.status, 0);
-  assert.equal(certified.doc.lowers, false);
-  assert.ok(certified.doc.refused.some((r) => /certify/.test(r)));
+  assert.equal(certified.doc.lowers, true);
+  assert.deepEqual(certified.doc.refused, []);
+
+  // A certified search over an enum dimension is still refused, by name and
+  // with the reason, before any toolchain is involved.
+  const dir = mkdtempSync(join(tmpdir(), 'es-support-'));
+  const file = join(dir, 'enum_certify.es');
+  writeFileSync(file, `
+    space s { kind: enum { fast, exact } x: real in [0.0, 2.0] }
+    eigenstate { space s minimize cfg.x as err strategy certify 0.0001 mode one }`);
+  const refused = runJson(['compile', file, '--support', '--json']);
+  assert.equal(refused.status, 0);
+  assert.equal(refused.doc.lowers, false);
+  assert.match(refused.doc.refused.join('\n'), /strategy 'certify': dimension 'kind' of space 's' is enum/);
 });
 
 test('agent: guide is offline and every advertised topic resolves', () => {

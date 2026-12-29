@@ -34,6 +34,7 @@
 
 import {
   iv, singleton, add, sub, mul, divi, neg, absI, minI, maxI, sqrtI, powInt,
+  expI, logI, sinI, cosI,
   isPoint, width, mid, WHOLE, overlaps, nextDown, nextUp, scale,
 } from './interval.mjs';
 import { foldConstant } from './fold.mjs';
@@ -49,7 +50,7 @@ export const DEFAULT_CERTIFY_BUDGET = 20000;
 
 // Interval-evaluable builtins. Anything absent is refused by name, so the
 // refusal lists what the language has that this search cannot see through.
-const INTERVAL_BUILTINS = new Set(['abs', 'min', 'max', 'sqrt', 'pow']);
+const INTERVAL_BUILTINS = new Set(['abs', 'min', 'max', 'sqrt', 'pow', 'exp', 'log', 'sin', 'cos']);
 
 const ARITHMETIC = new Set(['+', '-', '*', '/']);
 const COMPARISON = new Set(['<', '<=', '>', '>=']);
@@ -233,6 +234,12 @@ export function evalEnclosure(node, env) {
         case 'max': return ivv(maxI(args[0], args[1]));
         case 'sqrt': return ivv(sqrtI(args[0]));
         case 'pow': return ivv(powInt(args[0], node.args[1].value));
+        // Monotone and periodic: see src/interval.mjs for the enclosure and why
+        // it is outward-rounded.
+        case 'exp': return ivv(expI(args[0]));
+        case 'log': return ivv(logI(args[0]));
+        case 'sin': return ivv(sinI(args[0]));
+        case 'cos': return ivv(cosI(args[0]));
         default:
           throw new CertifyError(`certify: call to '${name}' is not interval-evaluable`);
       }
@@ -295,12 +302,17 @@ function sameExpr(a, b) {
     return a.length === b.length && a.every((x, i) => sameExpr(x, b[i]));
   }
   if (a.kind !== b.kind) return false;
-  for (const k of Object.keys(a)) {
-    if (k.startsWith('_') || k === 'pos') continue;
+  // Positions are not part of the expression: `cfg.x * cfg.x` written on one
+  // line is the same square as the same product written across two, and an
+  // enclosure must not depend on how the source is wrapped. (It did: `line` was
+  // compared, so a two-line square got the loose product enclosure while the
+  // one-line version was tightened — and the emitted backend, whose IR carries
+  // no positions, tightened both. Caught by tests/certified_parity.test.mjs.)
+  const keys = (o) => Object.keys(o).filter((k) => !k.startsWith('_') && k !== 'pos' && k !== 'line' && k !== 'col');
+  for (const k of keys(a)) {
     if (!sameExpr(a[k], b[k])) return false;
   }
-  return Object.keys(a).filter((k) => !k.startsWith('_') && k !== 'pos').length ===
-    Object.keys(b).filter((k) => !k.startsWith('_') && k !== 'pos').length;
+  return keys(a).length === keys(b).length;
 }
 
 function compare3(a, b, op) {
