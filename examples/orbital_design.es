@@ -53,6 +53,23 @@ space orbital {
     steps: int in [100, 4000]
 }
 
+// Target profiles: the same search declared once, evaluated under different
+// fidelity contracts. Bounds are declared constants, readable in
+// constraints as profile.<field>. `workstation` is the profile this file
+// searches under; `phone` is a looser contract for a resource-constrained
+// target (energy bound 100x looser, agreement bound 10x looser — chosen so
+// the coarsest RK4 grid, measured energy drift 2.8e-8 and agreement
+// 1.7e-3 km at 100 steps, is admissible there but not on workstation).
+profile workstation {
+    energy_bound: real = 0.000000001
+    agreement_bound_km: real<km> = 0.001
+}
+
+profile phone {
+    energy_bound: real = 0.0000001
+    agreement_bound_km: real<km> = 0.01
+}
+
 fn mu_earth() -> real<km^3/s^2> {
     return 398600.4418
 }
@@ -210,15 +227,16 @@ fn work(solver: solver, steps: int) -> int {
 }
 
 constraint energy_fidelity {
-    energy_drift_relative(cfg.solver, cfg.steps) <= 0.000000001
+    energy_drift_relative(cfg.solver, cfg.steps) <= profile.energy_bound
 }
 
 constraint trajectory_fidelity {
-    position_agreement_km(cfg.solver, cfg.steps) <= 0.001
+    position_agreement_km(cfg.solver, cfg.steps) <= profile.agreement_bound_km
 }
 
 eigenstate {
     space orbital
+    profile workstation
     subject to [energy_fidelity, trajectory_fidelity]
     minimize work(cfg.solver, cfg.steps)
     mode one

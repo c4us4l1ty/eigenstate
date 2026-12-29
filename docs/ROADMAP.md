@@ -248,11 +248,46 @@ covers the dominant redundancy in *pure search workloads* (the shape of
 every design-space evaluation we have). General incremental state remains
 future work behind its own gate.
 
+### 2026-12-29 (later still) — Profiles + multi-objective Pareto gate (v0.2 track)
+
+The M6-adjacent `P` and `O` components of the bounded-design-space model
+now have a first implementation: searches can run under a named **target
+profile** (declared finite constants, optionally dimensioned, read in
+constraints/objectives as `profile.<field>`), and declare **multiple named
+objectives** compared by Pareto dominance instead of a scalarized score.
+
+**Built (both engines, interpreter ≡ native):**
+
+- `profile` declarations; checker requires finite compile-time constants,
+  refuses `profile.<field>` reads a search's declared profile cannot
+  satisfy, and refuses `mode one` with more than one objective.
+- Multi-objective search: vector scoring, non-dominated front selection,
+  full named objective vectors in evidence; legacy scalar `objective`
+  kept as the first objective for compatibility.
+- `examples/pareto_thermal.es`: resistance vs material tradeoff — a
+  nine-point front at resolution 8 where no scalarization is honest.
+- The flagship orbital example now carries `workstation` and `phone`
+  profiles. Phone bounds were sized from measured probe values (RK4 at
+  100 steps: energy drift 2.8e-8, agreement 1.7e-3 km), landing between
+  the two profiles' admissible counts (workstation 33/34, phone 34/34).
+
+**Measured evidence** (2026-12-29, same sandbox): full suite **66/66**
+(incl. 8 checker tests, 3 interpreter Pareto/profile tests, 2 native
+parity tests); Crucible **PASS** with the profile-carrying orbital
+example; interpreter/native fronts byte-identical on the thermal case.
+
+**Honest boundary:** profile fields are compile-time constants only (no
+target detection, no resource measurement); Pareto selection is exact
+over the enumerated set — no stochastic or surrogate-guided search; the
+front is reported in enumeration order, not pruned incrementally.
+
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
-**v0.2 track (2026-12-29):** checker + native compile gate passed, and the
-incremental gate followed the same day (see progress journal above). Next:
-profiles/multi-objective Pareto search tied to comparable measurements —
-behind its own evidence gate, not by syntax first.
+**v0.2 track (2026-12-29):** checker + native compile gate, the
+incremental (memo) gate, and the profiles/Pareto gate all passed the same
+day (see progress journal above). Next: investigate the MLIR/LLVM
+downstream path for the semantic IR Eigenstate owns — behind its own
+evidence gate, not by backend announcement.

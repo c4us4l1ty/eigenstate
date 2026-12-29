@@ -35,6 +35,14 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Record':
         rt.records.set(decl.name, decl);
         break;
+      case 'Profile': {
+        const values = {};
+        for (const f of decl.fields) {
+          values[f.name] = await evalExpr(f.expr, {}, rt.services, rt);
+        }
+        rt.profiles.set(decl.name, { name: decl.name, values });
+        break;
+      }
       case 'Constraint':
         rt.constraints.set(decl.name, decl);
         break;

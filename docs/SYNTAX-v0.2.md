@@ -173,6 +173,48 @@ identical search results, and cuts interpreter time on this machine from
 in `bench/crucible_orbital.mjs`; native wall time is process-startup-bound
 at this scale, so the claim is execution counts, not native speedup.
 
+### 4.2 Profiles and multi-objective (Pareto) search
+
+A search may run under a named **target profile** — a set of declared
+constants that constraints and objectives read as `profile.<field>`:
+
+```
+profile phone { energy_bound: real = 0.0000001, agreement_bound_km: real<km> = 0.01 }
+```
+
+Profile fields must be finite compile-time constants (int/real/bool,
+optionally dimensioned); a profile is a contract about the target, not a
+computation. The checker refuses a search that reads `profile.<field>`
+without declaring a profile, or whose declared profile lacks the field.
+The same search declared once can be evaluated under different profiles
+by naming a different one (the flagship `examples/orbital_design.es`
+carries `workstation` and `phone` profiles; its bounds were sized from
+measured probe values, not assertions).
+
+A search may also declare **multiple named objectives**:
+
+```
+minimize cfg.thickness / (cfg.conductivity * cfg.area) as resistance
+minimize cfg.area as material
+mode pareto
+```
+
+With more than one objective, `mode one` is a checker error — collapsing
+incomparable criteria into a single winner would fabricate an ordering
+the declaration does not contain. `mode pareto` returns the
+non-dominated front: candidates no other admissible candidate is at
+least as good on every objective (per that objective's direction) and
+strictly better on one. Evidence carries the full named objective
+vector per returned candidate (`values` in the interpreter report,
+`objectives` in the native record); the legacy scalar `objective` field
+is the first declared objective, kept for compatibility.
+
+In both directions, if nothing is admissible the search returns nothing:
+hard constraints are never silently weakened to manufacture a winner.
+
+Worked example: `examples/pareto_thermal.es` (resistance vs material
+tradeoff; nine-point front at resolution 8).
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -245,14 +287,16 @@ interpreter's order — then prints one JSON object per line per
 `eigenstate` search:
 
 ```json
-{"space":"orbital","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"proofs":[{"constraint":"energy_fidelity","satisfied":true}]}]}
+{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"work":5.0},"proofs":[{"constraint":"energy_fidelity","satisfied":true}]}]}
 ```
 
 When the program uses `@derive Memo`, one further line follows the search
 records: `{"memo":{"kepler_solve":{"hits":17,"misses":1}, ...}}` with
 per-function counts sorted by name.
 
-`objective` is always an f64 (`5.0`); `config` field types follow the
+`objective` is always an f64 (`5.0`, the first declared objective);
+`objectives` carries the full named vector; `profile` is the profile name
+or `null`. `config` field types follow the
 space declaration (enum fields are strings). These records are the
 evidence a compiled program produces about its own search; comparing
 them with the interpreter's report is exactly what

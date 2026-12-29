@@ -102,6 +102,101 @@ test('checker: shipped design_space example passes with no errors', () => {
   assert.deepEqual(errorsOf(src), []);
 });
 
+// ---- Profiles ----
+
+function profileDecls() {
+  return parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0, energy_bound: real = 0.000000001 }
+    profile desk { max_x: real = 4.0, energy_bound: real = 0.0000001 }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x as distance mode one limit 4 evidence full }
+    fn main { print "x" }
+  `).decls;
+}
+
+test('profile: valid profile declaration and search passes', () => {
+  const { errors } = checkProgram({kind:'Program',decls:profileDecls()});
+  assert.deepEqual(errors, []);
+});
+
+test('profile: search reading profile field without declaring a profile is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0 }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /profile\./);
+});
+
+test('profile: search reading a field its declared profile does not have is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0 }
+    constraint small { cfg.x <= profile.energy_bound }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /energy_bound/);
+});
+
+test('profile: non-constant field value is refused (profiles hold declared constants)', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    fn some_value { return 2.0 }
+    profile phone { max_x: real = some_value() }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /finite compile-time constant/);
+});
+
+test('profile: duplicate field is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile phone { max_x: real = 2.0, max_x: real = 3.0 }
+    constraint small { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /duplicate field/);
+});
+
+// ---- Multi-objective (Pareto) ----
+
+test('pareto: mode one with two objectives is refused (a scalarized winner would be a lie)', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint any { cfg.x >= 0 }
+    eigenstate { space s subject to [any] minimize cfg.x as a minimize cfg.x as b mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /mode 'one'/);
+});
+
+test('pareto: duplicate objective names are refused', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint any { cfg.x >= 0 }
+    eigenstate { space s subject to [any] minimize cfg.x as same minimize cfg.x as same mode pareto evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /duplicate objective name/);
+});
+
+test('pareto: maximized objectives are type-checked like minimized ones', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint any { cfg.x >= 0 }
+    eigenstate { space s subject to [any] minimize cfg.x as a maximize "text" as b mode pareto evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /must be numeric/);
+});
+
 // ---- @derive Memo purity ----
 
 test('checker: @derive Memo on a pure function is accepted', () => {

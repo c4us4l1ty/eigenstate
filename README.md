@@ -19,7 +19,7 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # interpreter + checker + native parity suites (47 tests)
+npm test             # interpreter + checker + native parity suites (66 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
@@ -34,7 +34,13 @@ dimensionally inconsistent arithmetic that untyped f64 code accepts
 silently, and `@derive Memo` pure-function memoization collapses repeated
 propagator evaluations across constraints/objective (120 → 18 propagator
 executions on this workload, identical results, hit/miss evidence in both
-engines — see `docs/SYNTAX-v0.2.md` §4.1). What is *not* claimed: speedups over optimized Rust (both native
+engines — see `docs/SYNTAX-v0.2.md` §4.1). Searches can also run under a
+named target **profile** (declared constants read as `profile.<field>` in
+constraints — the orbital example carries `workstation` and `phone`
+profiles with different fidelity bounds) and declare **multiple named
+objectives** compared by Pareto dominance rather than a collapsed score
+(`examples/pareto_thermal.es`; `mode one` with two objectives is a checker
+error — SYNTAX §4.2). What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
 local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,

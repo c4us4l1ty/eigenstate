@@ -157,3 +157,63 @@ test('codegen: dimensionally wrong programs never reach rustc', () => {
   `;
   assert.throws(() => compileRust(parse(src), {}), /check failed.*dimension mismatch/s);
 });
+
+// ---- Profiles + multi-objective Pareto ----
+
+const PARETO_SRC = `
+space thermal {
+    conductivity: real in [0.1, 2.0]
+    thickness: real in [0.01, 0.5]
+    area: real in [0.5, 4.0]
+}
+profile phone { max_resistance: real = 2.0 }
+constraint reasonable { cfg.thickness / (cfg.conductivity * cfg.area) <= profile.max_resistance }
+constraint positive { cfg.conductivity > 0 && cfg.thickness > 0 && cfg.area > 0 }
+eigenstate {
+    space thermal
+    profile phone
+    subject to [reasonable, positive]
+    minimize cfg.thickness / (cfg.conductivity * cfg.area) as resistance
+    minimize cfg.area as material
+    mode pareto
+    limit 32
+    evidence full
+}
+fn main { print "x" }
+`;
+
+test('native+profile: profile bounds change which configurations are admissible, identically on both engines', async () => {
+  const mk = (bound) => PARETO_SRC.replace('max_resistance: real = 2.0', `max_resistance: real = ${bound}`);
+  // tight bound 0.002: only near-minimal-resistance configurations survive
+  const srcTight = mk('0.002');
+  const interpTight = (await evaluateProgram(parse(srcTight), { resolution: 8 })).eigenstates[0];
+  const interpLoose = (await evaluateProgram(parse(mk('2.0')), { resolution: 8 })).eigenstates[0];
+  assert.ok(interpTight.admissible < interpLoose.admissible, 'tighter profile bound must shrink the admissible set');
+  const result = compileEs(srcTight, { resolution: 8, name: 'profile_tight' });
+  const parsed = jsonLine(runBinary(result.binary));
+  assert.equal(parsed.profile, 'phone');
+  assert.equal(parsed.admissible, interpTight.admissible);
+  assert.equal(parsed.returned, interpTight.returned);
+});
+
+test('native+pareto: interpreter and native produce the identical front', async () => {
+  const interp = (await evaluateProgram(parse(PARETO_SRC), { resolution: 8 })).eigenstates[0];
+  const result = compileEs(PARETO_SRC, { resolution: 8, name: 'pareto_thermal' });
+  const parsed = jsonLine(runBinary(result.binary));
+  assert.equal(parsed.mode, 'pareto');
+  assert.equal(parsed.total, interp.total);
+  assert.equal(parsed.admissible, interp.admissible);
+  assert.equal(parsed.returned, interp.returned);
+  const key = (cfg, objs) => JSON.stringify(cfg) + '|' + JSON.stringify(objs);
+  const a = interp.eigenstates.map((e) => key(e.config, e.objectives)).sort();
+  const b = parsed.eigenstates.map((e) => key(e.config, e.objectives)).sort();
+  assert.deepEqual(a, b);
+  // every returned point carries the full named objective vector on both engines
+  for (const e of parsed.eigenstates) {
+    assert.deepEqual(Object.keys(e.objectives).sort(), ['material', 'resistance']);
+    assert.equal(e.objectives.material, e.config.area);
+  }
+  const interpFront = interp.eigenstates.map((e) => e.objectives);
+  for (const objs of interpFront) assert.deepEqual(Object.keys(objs).sort(), ['material', 'resistance']);
+});
+

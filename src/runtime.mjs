@@ -365,6 +365,7 @@ export class Runtime {
     this.stores = new Map();       // store declarations (chained logs)
     this.capabilities = new Map(); // capability declarations
     this.records = new Map();      // record type declarations
+    this.profiles = new Map();     // profile name -> { name, values }
     this.enumLiterals = new Set(); // enum variant names usable as literals
     this.memoCache = new Map();    // @derive Memo: key -> Promise<value> (in-flight dedup)
     this.memoStats = new Map();    // @derive Memo: fn name -> { hits, misses }

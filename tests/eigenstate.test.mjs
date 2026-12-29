@@ -315,6 +315,87 @@ test('regression: service with fn methods', async () => {
   assert.equal(report.errors.length, 0);
 });
 
+// ---- profiles + multi-objective Pareto ----
+
+test('pareto: multi-objective search returns the non-dominated front and no dominated point', async () => {
+  const rep = await evaluateProgram(parse(`
+    space thermal {
+        conductivity: real in [0.1, 2.0]
+        thickness: real in [0.01, 0.5]
+        area: real in [0.5, 4.0]
+    }
+    profile phone { max_resistance: real = 2.0 }
+    constraint reasonable { cfg.thickness / (cfg.conductivity * cfg.area) <= profile.max_resistance }
+    constraint positive { cfg.conductivity > 0 && cfg.thickness > 0 && cfg.area > 0 }
+    eigenstate {
+        space thermal
+        profile phone
+        subject to [reasonable, positive]
+        minimize cfg.thickness / (cfg.conductivity * cfg.area) as resistance
+        minimize cfg.area as material
+        mode pareto
+        limit 32
+        evidence full
+    }
+    fn main { print "x" }
+  `), { resolution: 8 });
+  assert.deepEqual(rep.errors, []);
+  const es = rep.eigenstates[0];
+  assert.equal(es.total, 729);
+  assert.equal(es.admissible, 705);
+  assert.equal(es.returned, 9);
+  assert.equal(es.profile, 'phone');
+  assert.deepEqual(es.eigenstates[0].evidence.objectives.map((o) => ({ name: o.name, dir: o.dir })), [{ name: 'resistance', dir: 'minimize' }, { name: 'material', dir: 'minimize' }]);
+  // the front: one point per sampled area, all at max conductivity / min thickness,
+  // resistance rising strictly as area falls — a genuine tradeoff curve
+  const areas = es.eigenstates.map((e) => e.config.area);
+  assert.deepEqual(areas, [4, 3.5625, 3.125, 2.6875, 2.25, 1.8125, 1.375, 0.9375, 0.5]);
+  for (const e of es.eigenstates) {
+    assert.equal(e.config.conductivity, 2);
+    assert.equal(e.config.thickness, 0.01);
+    assert.equal(e.objectives.resistance, e.config.thickness / (2 * e.config.area));
+    assert.equal(e.objectives.material, e.config.area);
+  }
+  // non-domination: no front point beats another on both axes
+  for (let i = 0; i < es.eigenstates.length; i++) {
+    for (let j = 0; j < es.eigenstates.length; j++) {
+      if (i === j) continue;
+      const a = es.eigenstates[i].objectives, b = es.eigenstates[j].objectives;
+      assert.ok(!(a.resistance <= b.resistance && a.material <= b.material && (a.resistance < b.resistance || a.material < b.material)),
+        `point ${i} dominates point ${j}`);
+    }
+  }
+});
+
+test('profile: a profile bound excludes configurations regardless of their objective rank', async () => {
+  // maximize x over [0,4] with profile max_x = 2.0 — the bound must
+  // exclude every configuration with x > 2.0, so the winner is 2.0.
+  const rep = await evaluateProgram(parse(`
+    space s { x: real in [0.0, 4.0], y: real in [0.0, 1.0] }
+    profile phone { max_x: real = 2.0 }
+    constraint fits { cfg.x <= profile.max_x }
+    eigenstate { space s profile phone subject to [fits] maximize cfg.x as x mode one limit 4 evidence full }
+    fn main { print "x" }
+  `), { resolution: 4 });
+  assert.deepEqual(rep.errors, []);
+  const es = rep.eigenstates[0];
+  assert.equal(es.profile, 'phone');
+  assert.equal(es.eigenstates[0].config.x, 2.0);
+  assert.equal(es.eigenstates[0].objectives.x, 2.0);
+});
+
+test('profile: no admissible candidate is returned as-is, never by weakening a constraint', async () => {
+  const rep = await evaluateProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    constraint impossible { cfg.x <= -1.0 }
+    eigenstate { space s subject to [impossible] minimize cfg.x as x mode one evidence full }
+    fn main { print "x" }
+  `), { resolution: 4 });
+  const es = rep.eigenstates[0];
+  assert.equal(es.admissible, 0);
+  assert.equal(es.returned, 0);
+});
+
 // ---- regression: native compile round-trip ----
 test('regression: native compile produces a runnable binary', async () => {
   const { compileRust } = await import('../src/codegen/rust.mjs');

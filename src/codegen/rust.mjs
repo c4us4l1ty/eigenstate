@@ -333,6 +333,27 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
+  // ---- profiles ----
+  const profileDecls = ast.decls.filter((d) => d.kind === 'Profile');
+  const profileStruct = (name) => `EigProfile_${escIdent(name)}`;
+  for (const prof of profileDecls) {
+    const fields = prof.fields.map((f) => `${escIdent(f.name)}: ${rustTypeOf(f._type, `profile '${prof.name}' field '${f.name}'`)}`);
+    lines.push('#[derive(Debug, Clone)]');
+    if (fields.length === 0) {
+      lines.push(`struct ${profileStruct(prof.name)} { _empty: u8 }`);
+      lines.push(`fn eig_profile_${escIdent(prof.name)}() -> ${profileStruct(prof.name)} { ${profileStruct(prof.name)} { _empty: 0 } }`);
+    } else {
+      lines.push(`struct ${profileStruct(prof.name)} { ${fields.join(', ')} }`);
+      const inits = prof.fields.map((f) => {
+        const v = f._value;
+        const lit = f._type.base === 'bool' ? String(v) : f._type.base === 'int' ? `${v}i64` : f64lit(v);
+        return `${escIdent(f.name)}: ${lit}`;
+      }).join(', ');
+      lines.push(`fn eig_profile_${escIdent(prof.name)}() -> ${profileStruct(prof.name)} { ${profileStruct(prof.name)} { ${inits} } }`);
+    }
+    lines.push('');
+  }
+
   // ---- space samplers (mirror solver.mjs enumerateSpace/sampleDim) ----
   for (const space of spaces.values()) {
     const sname = escIdent(space.name);
@@ -357,6 +378,8 @@ export function compileRust(ast, options = {}) {
     const space = spaces.get(decl.space);
     if (!space) throw new Error(`codegen: unknown space '${decl.space}'`);
     const structName = `EigSpace_${escIdent(space.name)}`;
+    const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
+    const objName = (o, j) => o._name || o.name || (j === 0 ? 'objective' : `objective_${j + 1}`);
     const dimNames = new Set(space.dims.map((d) => d.name));
     decl.subjectTo.forEach((cname) => {
       const c = constraints.get(cname);
@@ -368,41 +391,50 @@ export function compileRust(ast, options = {}) {
       }
     });
 
+    const profParam = decl.profile ? `, profile: &${profileStruct(decl.profile)}` : '';
+    const profArg = decl.profile ? ', &profile' : '';
     decl.subjectTo.forEach((cname) => {
       const c = constraints.get(cname);
       const body = c.body.map((e) => expr(e)).join(' && ');
-      lines.push(`fn eig_constraint_${idx}_${escIdent(cname)}(cfg: &${structName}) -> bool { ${body} }`);
+      lines.push(`fn eig_constraint_${idx}_${escIdent(cname)}(cfg: &${structName}${profParam}) -> bool { ${body} }`);
     });
-    if (decl.objective) {
-      lines.push(`fn eig_objective_${idx}(cfg: &${structName}) -> f64 { (${expr(decl.objective.expr)}) as f64 }`);
-    }
-    lines.push(`fn eig_search_${idx}() -> (usize, usize, Vec<(${structName}, f64)>) {`);
+    objectives.forEach((o, j) => {
+      lines.push(`fn eig_objective_${idx}_${j}(cfg: &${structName}${profParam}) -> f64 { (${expr(o.expr)}) as f64 }`);
+    });
+    lines.push(`fn eig_search_${idx}() -> (usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>) {`);
     lines.push(`    let all = eig_sample_${escIdent(space.name)}();`);
     lines.push(`    let total = all.len();`);
-    lines.push(`    let mut scored: Vec<(${structName}, f64)> = Vec::new();`);
+    if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
+    lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
     lines.push(`    for cfg0 in &all {`);
     for (const cname of decl.subjectTo) {
-      lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0) { continue; }`);
+      lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
     }
-    lines.push(`        scored.push((cfg0.clone(), ${decl.objective ? `eig_objective_${idx}(cfg0)` : '0.0f64'}));`);
+    lines.push(`        scored.push((cfg0.clone(), [${objectives.map((o, j) => `eig_objective_${idx}_${j}(cfg0${profArg})`).join(', ')}]));`);
     lines.push(`    }`);
     lines.push(`    let admissible = scored.len();`);
     if (decl.mode === 'one') {
-      const rev = decl.objective?.dir === 'maximize' ? 'b.1.partial_cmp(&a.1)' : 'a.1.partial_cmp(&b.1)';
-      lines.push(`    scored.sort_by(|a, b| ${rev}.unwrap_or(std::cmp::Ordering::Equal));`);
-      lines.push(`    scored.truncate(1);`);
-    } else if (decl.mode === 'pareto' && decl.objective) {
-      lines.push(`    let mut front: Vec<(${structName}, f64)> = Vec::new();`);
-      lines.push(`    for c in &scored {`);
-      if (decl.objective.dir === 'maximize') {
-        lines.push(`        let dominated = scored.iter().any(|o| o.1 >= c.1 && o.1 > c.1);`);
-      } else {
-        lines.push(`        let dominated = scored.iter().any(|o| o.1 <= c.1 && o.1 < c.1);`);
+      if (objectives.length > 0) {
+        const rev = objectives[0].dir === 'maximize' ? 'b.1[0].partial_cmp(&a.1[0])' : 'a.1[0].partial_cmp(&b.1[0])';
+        lines.push(`    scored.sort_by(|a, b| ${rev}.unwrap_or(std::cmp::Ordering::Equal));`);
       }
+      lines.push(`    scored.truncate(1);`);
+    } else if (decl.mode === 'pareto' && objectives.length > 0) {
+      const ve = objectives.map((o, j) => o.dir === 'maximize' ? `o.1[${j}] >= c.1[${j}]` : `o.1[${j}] <= c.1[${j}]`).join(' && ');
+      const strict = objectives.map((o, j) => o.dir === 'maximize' ? `o.1[${j}] > c.1[${j}]` : `o.1[${j}] < c.1[${j}]`).join(' || ');
+      lines.push(`    let mut front: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
+      lines.push(`    for c in &scored {`);
+      lines.push(`        let dominated = scored.iter().any(|o| (${ve}) && (${strict}));`);
       lines.push(`        if !dominated { front.push(c.clone()); }`);
       lines.push(`    }`);
-      const rev = decl.objective.dir === 'maximize' ? 'b.1.partial_cmp(&a.1)' : 'a.1.partial_cmp(&b.1)';
-      lines.push(`    front.sort_by(|a, b| ${rev}.unwrap_or(std::cmp::Ordering::Equal));`);
+      lines.push(`    front.sort_by(|a, b| {`);
+      lines.push(`        let mut ord = std::cmp::Ordering::Equal;`);
+      objectives.forEach((o, j) => {
+        const cmp = o.dir === 'maximize' ? `b.1[${j}].partial_cmp(&a.1[${j}])` : `a.1[${j}].partial_cmp(&b.1[${j}])`;
+        lines.push(`        if ord == std::cmp::Ordering::Equal { ord = ${cmp}.unwrap_or(std::cmp::Ordering::Equal); }`);
+      });
+      lines.push(`        ord`);
+      lines.push(`    });`);
       lines.push(`    scored = front;`);
     }
     if (decl.limit !== null && decl.limit !== undefined) {
@@ -412,6 +444,7 @@ export function compileRust(ast, options = {}) {
     lines.push(`    (total, admissible, scored)`);
     lines.push('}');
     lines.push('');
+    void objName;
   });
 
   // ---- main ----
@@ -423,15 +456,16 @@ export function compileRust(ast, options = {}) {
     const structName = `EigSpace_${escIdent(space.name)}`;
     lines.push(`    {`);
     lines.push(`        let (total, admissible, result) = eig_search_${idx}();`);
+    if (decl.profile) lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
     lines.push(`        let mut js = String::new();`);
-    lines.push(`        js.push_str("{\\"space\\":\\"${escString(decl.space)}\\",\\"mode\\":\\"${escString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":");`);
+    lines.push(`        js.push_str("{\\"space\\":\\"${escString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${escString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${escString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":");`);
     lines.push(`        js.push_str(&total.to_string());`);
     lines.push(`        js.push_str(",\\"admissible\\":");`);
     lines.push(`        js.push_str(&admissible.to_string());`);
     lines.push(`        js.push_str(",\\"returned\\":");`);
     lines.push(`        js.push_str(&result.len().to_string());`);
     lines.push(`        js.push_str(",\\"eigenstates\\":[");`);
-    lines.push(`        for (i, (cfg, objective)) in result.iter().enumerate() {`);
+    lines.push(`        for (i, (cfg, values)) in result.iter().enumerate() {`);
     lines.push(`            if i > 0 { js.push(','); }`);
     lines.push(`            js.push_str("{\\"config\\":{");`);
     space.dims.forEach((dim, di) => {
@@ -445,13 +479,21 @@ export function compileRust(ast, options = {}) {
         lines.push(`            js.push_str("\\"${escString(dim.name)}\\":"); js.push_str(&${access}.to_string());`);
       }
     });
+    const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
+    const objName = (o, j) => o._name || o.name || (j === 0 ? 'objective' : `objective_${j + 1}`);
     lines.push(`            js.push_str("},\\"objective\\":");`);
-    lines.push(`            js.push_str(&format!("{:?}", objective));`);
-    lines.push(`            js.push_str(",\\"proofs\\":[");`);
+    lines.push(`            js.push_str(&format!("{:?}", values.first().copied().unwrap_or(0.0)));`);
+    lines.push(`            js.push_str(",\\"objectives\\":{");`);
+    objectives.forEach((o, j) => {
+      if (j > 0) lines.push(`            js.push(',');`);
+      lines.push(`            js.push_str("\\"${escString(objName(o, j))}\\":");`);
+      lines.push(`            js.push_str(&format!("{:?}", values[${j}]));`);
+    });
+    lines.push(`            js.push_str("},\\"proofs\\":[");`);
     decl.subjectTo.forEach((cname, ci) => {
       if (ci > 0) lines.push(`            js.push(',');`);
       lines.push(`            js.push_str("{\\"constraint\\":\\"${escString(cname)}\\",\\"satisfied\\":");`);
-      lines.push(`            js.push_str(&eig_constraint_${idx}_${escIdent(cname)}(cfg).to_string()); js.push('}');`);
+      lines.push(`            js.push_str(&eig_constraint_${idx}_${escIdent(cname)}(cfg${decl.profile ? ', &profile' : ''}).to_string()); js.push('}');`);
     });
     lines.push(`            js.push_str("]}");`);
     lines.push(`        }`);

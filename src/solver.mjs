@@ -133,22 +133,63 @@ export async function evaluateObjective(cfg, objective, env, rt) {
   return Number(await evalExpr(objective.expr, e, rt.services, rt));
 }
 
+export async function evaluateObjectives(cfg, objectives, env, rt) {
+  const out = [];
+  for (const objective of objectives) {
+    out.push(await evaluateObjective(cfg, objective, env, rt));
+  }
+  return out;
+}
+
+export function objectiveName(objective, index) {
+  return objective.name || (index === 0 ? 'objective' : `objective_${index + 1}`);
+}
+
 // ---------------------------------------------------------------------------
-// Pareto dominance
+// Pareto dominance (multi-objective)
 // ---------------------------------------------------------------------------
 
-function paretoFront(candidates, dir) {
+// a dominates b iff a is at least as good as b on every objective
+// (respecting each objective's direction) and strictly better on one.
+// With a single objective this reduces to the previous semantics.
+function dominates(aValues, bValues, objectives) {
+  let strict = false;
+  for (let i = 0; i < objectives.length; i++) {
+    const a = aValues[i];
+    const b = bValues[i];
+    if (objectives[i].dir === 'maximize') {
+      if (a < b) return false;
+      if (a > b) strict = true;
+    } else {
+      if (a > b) return false;
+      if (a < b) strict = true;
+    }
+  }
+  return strict;
+}
+
+function compareValues(aValues, bValues, objectives) {
+  for (let i = 0; i < objectives.length; i++) {
+    const a = aValues[i];
+    const b = bValues[i];
+    if (a === b) continue;
+    const less = objectives[i].dir === 'maximize' ? a > b : a < b;
+    return less ? -1 : 1;
+  }
+  return 0;
+}
+
+function paretoFront(candidates, objectives) {
   const out = [];
   for (const c of candidates) {
     let dominated = false;
     for (const other of candidates) {
       if (other === c) continue;
-      if (dir === 'minimize' && other.value <= c.value && other.value < c.value) { dominated = true; break; }
-      if (dir === 'maximize' && other.value >= c.value && other.value > c.value) { dominated = true; break; }
+      if (dominates(other.values, c.values, objectives)) { dominated = true; break; }
     }
     if (!dominated) out.push(c);
   }
-  out.sort((a, b) => (dir === 'minimize' ? a.value - b.value : b.value - a.value));
+  out.sort((a, b) => compareValues(a.values, b.values, objectives));
   return out;
 }
 
@@ -160,6 +201,16 @@ export async function solveEigenstate(decl, rt, options = {}) {
   const space = rt.spaces.get(decl.space);
   if (!space) throw new RuntimeError(`Unknown space '${decl.space}'`);
   const resolution = options.resolution ?? 16;
+  const objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
+
+  // Profile (P): a named bundle of constants readable as `profile.<field>`
+  // inside constraints and objectives for this search.
+  let profileValues = null;
+  if (decl.profile) {
+    const prof = rt.profiles.get(decl.profile);
+    if (!prof) throw new RuntimeError(`Unknown profile '${decl.profile}'`);
+    profileValues = prof.values;
+  }
 
   // 1. enumerate the design space
   const all = enumerateSpace(space, resolution);
@@ -172,6 +223,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
       for (const v of dim.type.enum) env[v] = v;
     }
   }
+  if (profileValues) env.profile = profileValues;
 
   // 2. filter by constraints -> admissible set
   const admissible = [];
@@ -179,15 +231,13 @@ export async function solveEigenstate(decl, rt, options = {}) {
     if (await isAdmissible(cfg, decl.subjectTo, env, rt)) admissible.push(cfg);
   }
 
-  // 3. compute objective values
-  let scored;
-  if (decl.objective) {
-    scored = await Promise.all(admissible.map(async (cfg) => ({
-      cfg,
-      value: await evaluateObjective(cfg, decl.objective, env, rt),
-    })));
-  } else {
-    scored = admissible.map((cfg) => ({ cfg, value: 0 }));
+  // 3. compute objective values (vector per configuration)
+  const scored = [];
+  for (const cfg of admissible) {
+    const values = objectives.length > 0
+      ? await evaluateObjectives(cfg, objectives, env, rt)
+      : [];
+    scored.push({ cfg, values });
   }
 
   // 4. reduce by mode
@@ -196,14 +246,20 @@ export async function solveEigenstate(decl, rt, options = {}) {
     case 'all':
       result = scored;
       break;
-    case 'one':
-      scored.sort((a, b) =>
-        decl.objective?.dir === 'maximize' ? b.value - a.value : a.value - b.value
-      );
-      result = scored.slice(0, 1);
+    case 'one': {
+      const first = objectives[0];
+      const sorted = [...scored].sort((a, b) => {
+        if (!first) return 0;
+        const av = a.values[0];
+        const bv = b.values[0];
+        if (av === bv) return 0;
+        return first.dir === 'maximize' ? (av > bv ? -1 : 1) : (av < bv ? -1 : 1);
+      });
+      result = sorted.slice(0, 1);
       break;
+    }
     case 'pareto':
-      result = decl.objective ? paretoFront(scored, decl.objective.dir) : scored;
+      result = objectives.length > 0 ? paretoFront(scored, objectives) : scored;
       break;
     default:
       throw new RuntimeError(`Unknown eigenstate mode '${decl.mode}'`);
@@ -219,12 +275,15 @@ export async function solveEigenstate(decl, rt, options = {}) {
   const eigenstates = await Promise.all(result.map(async (e, i) => ({
     index: i,
     config: e.cfg,
-    objective: e.value,
-    evidence: await buildEvidence(e, decl, rt, env, i, all.length, admissible.length),
+    objective: e.values.length > 0 ? e.values[0] : 0,
+    objectives: Object.fromEntries(
+      objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
+    evidence: await buildEvidence(e, decl, objectives, rt, env, i, all.length, admissible.length),
   })));
 
   return {
     space: decl.space,
+    profile: decl.profile || null,
     mode: decl.mode,
     total: all.length,
     admissible: admissible.length,
@@ -233,7 +292,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
   };
 }
 
-async function buildEvidence(e, decl, rt, env, index, total, admissibleCount) {
+async function buildEvidence(e, decl, objectives, rt, env, index, total, admissibleCount) {
   const proofs = [];
   for (const name of decl.subjectTo) {
     const c = rt.constraints.get(name);
@@ -250,7 +309,8 @@ async function buildEvidence(e, decl, rt, env, index, total, admissibleCount) {
     spaceSize: total,
     admissibleCount,
     rank: index,
-    objective: decl.objective ? { dir: decl.objective.dir, value: e.value } : null,
+    objective: objectives.length > 0 ? { dir: objectives[0].dir, value: e.values[0] } : null,
+    objectives: objectives.map((o, j) => ({ name: objectiveName(o, j), dir: o.dir, value: e.values[j] })),
     proofs,
     granularity: decl.evidence,
   };

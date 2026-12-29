@@ -52,6 +52,7 @@ export function typeToString(t) {
     case 'named': return t.name;
     case 'service': return `service ${t.name}`;
     case 'cfg': return 'cfg';
+    case 'profile': return 'profile';
     default: return t.base;
   }
 }
@@ -80,6 +81,8 @@ export function checkProgram(ast) {
     enumLit: new Map(),    // variant -> enumType (dim name)
     enumTypes: new Map(),  // dim name -> { space, dim, variants }
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
+    profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
+    profileFields: new Map(), // field name -> type (union across profiles, first wins)
   };
 
   // ---------- pre-pass: registry ----------
@@ -188,6 +191,39 @@ export function checkProgram(ast) {
         dupTop('store', decl.name);
         ctx.stores.set(decl.name, decl);
         break;
+      case 'Profile': {
+        dupTop('profile', decl.name);
+        const fields = new Map();
+        const values = new Map();
+        for (const f of decl.fields) {
+          if (fields.has(f.name)) err(`profile '${decl.name}': duplicate field '${f.name}'`);
+          const type = resolveTypeRef(f.type, ctx, err, `profile '${decl.name}' field '${f.name}'`);
+          let value = null;
+          if (f.expr && f.expr.kind === 'Bool') {
+            if (type.base !== 'bool') err(`profile '${decl.name}': field '${f.name}' declares ${typeToString(type)} but has a bool value`);
+            value = f.expr.value;
+          } else {
+            value = foldConstant(f.expr);
+            if (value === null || !Number.isFinite(value)) {
+              err(`profile '${decl.name}': field '${f.name}' must be a finite compile-time constant`);
+              continue;
+            }
+            if (type.base === 'bool') err(`profile '${decl.name}': field '${f.name}' declares bool but has a numeric value`);
+            else if (type.base === 'int' && !Number.isInteger(value)) err(`profile '${decl.name}': field '${f.name}' declares int but value ${value} is not an integer`);
+            else if (!isNumeric(type)) err(`profile '${decl.name}': field '${f.name}' has unsupported type ${typeToString(type)} (profiles hold int/real/bool constants)`);
+          }
+          f._type = type;
+          f._value = value;
+          fields.set(f.name, type);
+          values.set(f.name, value);
+          if (!ctx.profileFields.has(f.name)) ctx.profileFields.set(f.name, type);
+          else if (typeToString(ctx.profileFields.get(f.name)) !== typeToString(type)) {
+            warnings.push(`profile field '${f.name}' has conflicting types across profiles; first declaration wins in constraints`);
+          }
+        }
+        ctx.profiles.set(decl.name, { fields, values, decl });
+        break;
+      }
       default:
         break;
     }
@@ -404,6 +440,18 @@ export function checkProgram(ast) {
             : ctx.cfgFields;
           if (!pool.has(node.field)) {
             err(`cfg has no dimension '${node.field}'`);
+            node._type = T_ANY_DIFF();
+            return node;
+          }
+          node._type = pool.get(node.field);
+          return node;
+        }
+        if (t?.base === 'profile') {
+          const pool = t.profileName
+            ? ctx.profiles.get(t.profileName)?.fields
+            : ctx.profileFields;
+          if (!pool || !pool.has(node.field)) {
+            err(`profile has no field '${node.field}'`);
             node._type = T_ANY_DIFF();
             return node;
           }
@@ -885,12 +933,41 @@ export function checkProgram(ast) {
     for (const name of decl.subjectTo || []) {
       if (!ctx.constraints.has(name)) err(`eigenstate search references unknown constraint '${name}'`);
     }
-    if (decl.objective) {
-      const env = cfgEnv(space ? decl.space : null, outerEnv);
-      decl.objective.expr = checkExpr(decl.objective.expr, env, opaque);
-      const t = decl.objective.expr._type;
+    let profile = null;
+    if (decl.profile) {
+      profile = ctx.profiles.get(decl.profile) || null;
+      if (!profile) err(`eigenstate search references unknown profile '${decl.profile}'`);
+    }
+    const objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
+    const env = cfgEnv(space ? decl.space : null, decl.profile || null, outerEnv);
+    const seenNames = new Set();
+    objectives.forEach((o, idx) => {
+      o.expr = checkExpr(o.expr, env, opaque);
+      const t = o.expr._type;
       if (t && !(isNumeric(t) || t.base === 'any')) {
-        err(`objective of eigenstate search must be numeric, got ${typeToString(t)}`);
+        err(`objective ${idx + 1} of eigenstate search must be numeric, got ${typeToString(t)}`);
+      }
+      const nm = o.name || (idx === 0 ? 'objective' : `objective_${idx + 1}`);
+      if (seenNames.has(nm)) err(`duplicate objective name '${nm}' in eigenstate search`);
+      seenNames.add(nm);
+      o._name = nm;
+    });
+    if (decl.mode === 'one' && objectives.length > 1) {
+      err(`eigenstate search mode 'one' needs a single total order, but ${objectives.length} objectives are declared; use mode pareto`);
+    }
+    // profile.* reads in constraints/objectives must be satisfiable by the
+    // profile this search actually runs under.
+    const profileReads = new Set();
+    for (const cname of decl.subjectTo || []) {
+      const c = ctx.constraints.get(cname);
+      if (c) collectRootFields(c.body, 'profile', profileReads);
+    }
+    for (const o of objectives) collectRootFields(o.expr, 'profile', profileReads);
+    if (profileReads.size > 0 && !decl.profile) {
+      err(`eigenstate search reads profile.${[...profileReads][0]} but declares no profile`);
+    } else if (profile) {
+      for (const f of profileReads) {
+        if (!profile.fields.has(f)) err(`profile '${decl.profile}' has no field '${f}' read by this search`);
       }
     }
     if (decl.limit !== null && decl.limit !== undefined) {
@@ -901,13 +978,28 @@ export function checkProgram(ast) {
     if (!['all', 'one', 'pareto'].includes(decl.mode)) {
       err(`eigenstate search mode '${decl.mode}' is not one of all/one/pareto`);
     }
+    decl._objectives = objectives;
     return decl;
   }
 
-  function cfgEnv(spaceName, outerEnv) {
+  function cfgEnv(spaceName, profileName, outerEnv) {
     const env = new Map(outerEnv || []);
     env.set('cfg', { base: 'cfg', space: spaceName });
+    if (profileName !== undefined) env.set('profile', { base: 'profile', profileName });
     return env;
+  }
+
+  function collectRootFields(node, rootName, out = new Set()) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { node.forEach((n) => collectRootFields(n, rootName, out)); return out; }
+    if (node.kind === 'Field' && node.object?.kind === 'Ident' && node.object.name === rootName) {
+      out.add(node.field);
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === '_type' || k === '_sig') continue;
+      collectRootFields(v, rootName, out);
+    }
+    return out;
   }
 
   // ---------- main pass ----------
@@ -939,7 +1031,7 @@ export function checkProgram(ast) {
         break;
       }
       case 'Constraint': {
-        const env = cfgEnv(null, null);
+        const env = cfgEnv(null, null, null);
         decl.body = decl.body.map((expr) => expect(expr, T_BOOL(), `constraint '${decl.name}'`, env));
         break;
       }

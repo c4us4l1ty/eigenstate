@@ -88,6 +88,7 @@ class Parser {
       case 'scope': return this.parseScope();
       case 'budget': return this.parseBudget();
       case 'record': return this.parseRecord();
+      case 'profile': return this.parseProfile();
       case 'fn': return this.parseFn(false);
       case 'task': return this.parseFn(true);
       default:
@@ -163,12 +164,32 @@ class Parser {
     return { kind: 'Constraint', name, body };
   }
 
+  // profile phone { energy_bound: real = 0.0000001, agreement_bound_km: real<km> = 0.01 }
+  parseProfile() {
+    this.expectKw('profile');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const fields = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      const fname = this.expect(TT.IDENT).value;
+      this.expectPunct(':');
+      const type = this.parseTypeRef();
+      this.expectPunct('=');
+      const expr = this.parseExpr();
+      fields.push({ name: fname, type, expr });
+      this.optPunct(',');
+    }
+    this.expectPunct('}');
+    return { kind: 'Profile', name, fields };
+  }
+
   parseEigenstate() {
     this.expectKw('eigenstate');
     this.expectPunct('{');
     let space = null;
+    let profile = null;
     const subjectTo = [];
-    let objective = null;
+    const objectives = [];
     let mode = 'pareto';
     let limit = null;
     let evidence = 'full';
@@ -178,6 +199,9 @@ class Parser {
       if (t.type === TT.KEYWORD && t.value === 'space') {
         this.eat();
         space = this.expect(TT.IDENT).value;
+      } else if (t.type === TT.KEYWORD && t.value === 'profile') {
+        this.eat();
+        profile = this.expect(TT.IDENT).value;
       } else if (t.type === TT.KEYWORD && t.value === 'subject') {
         this.eat();
         this.expectKw('to');
@@ -189,7 +213,14 @@ class Parser {
         this.expectPunct(']');
       } else if (t.type === TT.KEYWORD && (t.value === 'minimize' || t.value === 'maximize')) {
         const dir = this.eat().value;
-        objective = { dir, expr: this.parseExpr() };
+        const expr = this.parseExpr();
+        // Optional objective name: minimize <expr> as <name>
+        let name = null;
+        if (this.at(TT.KEYWORD, 'as')) {
+          this.eat();
+          name = this.expect(TT.IDENT).value;
+        }
+        objectives.push({ dir, expr, name });
       } else if (t.type === TT.KEYWORD && t.value === 'mode') {
         this.eat();
         mode = this.expectAnyKw().value;
@@ -204,7 +235,13 @@ class Parser {
       }
     }
     this.expectPunct('}');
-    return { kind: 'Eigenstate', space, subjectTo, objective, mode, limit, evidence };
+    // `objective` (first) is retained for backward compatibility with
+    // single-objective consumers; `objectives` is the full list.
+    return {
+      kind: 'Eigenstate', space, profile, subjectTo,
+      objective: objectives[0] || null, objectives,
+      mode, limit, evidence,
+    };
   }
 
   // ---- contract / service ----
@@ -816,6 +853,12 @@ class Parser {
     if (t.type === TT.KEYWORD && t.value === 'false') {
       this.eat();
       return { kind: 'Bool', value: false };
+    }
+    // `profile` is a keyword (declaration head) but a value root in
+    // expressions: profile.<field> inside constraints/objectives.
+    if (t.type === TT.KEYWORD && t.value === 'profile') {
+      this.eat();
+      return { kind: 'Ident', name: 'profile' };
     }
     if (t.type === TT.PUNCT && t.value === '(') {
       this.eat();
