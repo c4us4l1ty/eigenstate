@@ -504,7 +504,7 @@ fn parse_design_text(source: &str) -> Result<Design, String> {
                 let value = parse_dimensionless(raw_value, line_no)?;
                 if !value.is_finite() || !(0.0..1.0).contains(&value) {
                     return Err(format!(
-                       e_no}: the initial v0 orbit must be elliptic: 0 <= e < 1"
+                        "line {line_no}: the initial v0 orbit must be elliptic: 0 <= e < 1"
                     ));
                 }
                 design.eccentricity = Some(value);
