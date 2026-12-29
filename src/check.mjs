@@ -20,6 +20,8 @@
 
 import { parseUnit, sameUnit, addUnit, subUnit, unitToString, UNIT_DIMS } from './units.mjs';
 import { foldConstant } from './solver.mjs';
+import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './certify.mjs';
+import { describeExpr } from './exprtext.mjs';
 
 const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
 const BUILTIN_NAMES = new Set([
@@ -1108,9 +1110,14 @@ export function checkProgram(ast) {
   }
 
   // ---------------------------------------------------------------- strategy
+  // `need` names what the strategy's number slot means, because the slot is
+  // shared: a sample count, or a tolerance. They are validated differently
+  // (`subsample 64` is an integer, `certify 0.01` must not be) and a shared
+  // message would be wrong for one of them.
   const STRATEGIES = new Map([
-    ['grid', { k: false }],
-    ['subsample', { k: true }],
+    ['grid', { need: null }],
+    ['subsample', { need: 'count' }],
+    ['certify', { need: 'tolerance', budget: true }],
   ]);
 
   function resolveStrategy(decl) {
@@ -1120,15 +1127,18 @@ export function checkProgram(ast) {
       err(`unknown search strategy '${name}'; available: ${[...STRATEGIES.keys()].join(', ')}`);
       return { name, k: null };
     }
-    if (spec.k && !decl.strategyCount) {
-      err(`search strategy '${name}' needs a sample count, e.g. 'strategy ${name} 64'`);
+    if (spec.need && !decl.strategyCount) {
+      err(name === 'certify'
+        ? `search strategy 'certify' needs a tolerance, e.g. 'strategy certify 0.01'`
+        : `search strategy '${name}' needs a sample count, e.g. 'strategy ${name} 64'`);
       return { name, k: null };
     }
-    if (!spec.k && decl.strategyCount) {
+    if (!spec.need && decl.strategyCount) {
       err(`search strategy 'grid' takes no sample count: it evaluates every enumerated point`);
       return { name, k: null };
     }
-    if (!spec.k) return { name, k: null };
+    if (!spec.need) return { name, k: null };
+    if (name === 'certify') return resolveCertify(decl);
     let k = null;
     try {
       k = foldCount(decl.strategyCount);
@@ -1141,6 +1151,43 @@ export function checkProgram(ast) {
       return { name, k: null };
     }
     return { name, k };
+  }
+
+  // `certify` is validated as a *guarantee*, not as a knob: the tolerance is
+  // the number the search promises to be within, and a tolerance that is not a
+  // positive compile-time constant is a promise that cannot be kept or checked.
+  // The mode/objective restrictions are here because the proof below is
+  // single-objective by construction — a Pareto set has no "gap".
+  function resolveCertify(decl) {
+    let tol = null;
+    try {
+      tol = foldCount(decl.strategyCount);
+    } catch {
+      err(`search strategy 'certify': the tolerance must be a compile-time numeric literal`);
+      return { name: 'certify', tolerance: null, budget: null };
+    }
+    if (!Number.isFinite(tol) || !(tol > 0)) {
+      err(`search strategy 'certify': the tolerance must be a positive finite number, got '${describeExpr(decl.strategyCount)}'`);
+      return { name: 'certify', tolerance: null, budget: null };
+    }
+    let budget = DEFAULT_CERTIFY_BUDGET;
+    if (decl.strategyBudget) {
+      const b = foldCount(decl.strategyBudget);
+      if (!Number.isInteger(b) || b < 1) {
+        err(`search strategy 'certify': the box budget must be a positive integer, got '${describeExpr(decl.strategyBudget)}'`);
+        return { name: 'certify', tolerance: tol, budget: null };
+      }
+      budget = b;
+    }
+    if (decl.mode !== 'one') {
+      err(`search strategy 'certify' proves a gap for a single objective, so it needs mode 'one', not '${decl.mode}'`);
+      return { name: 'certify', tolerance: tol, budget };
+    }
+    if ((decl.objectives || []).length !== 1) {
+      err(`search strategy 'certify' needs exactly one objective, got ${(decl.objectives || []).length}`);
+      return { name: 'certify', tolerance: tol, budget };
+    }
+    return { name: 'certify', tolerance: tol, budget };
   }
 
   // Compile-time folding for the sample count: literals and arithmetic on
@@ -1233,6 +1280,29 @@ export function checkProgram(ast) {
     }
     if (!['all', 'one', 'pareto'].includes(decl.mode)) {
       err(`eigenstate search mode '${decl.mode}' is not one of all/one/pareto`);
+    }
+    // A certified search refuses *at check time* what it could not enclose. The
+    // alternative — discovering mid-search that the guarantee was never on
+    // offer — is the failure mode this feature exists to end.
+    if (decl.strategy && decl.strategy.name === 'certify') {
+      const cctx = {
+        dims: new Set((space ? space.dims : []).map((d) => d.name)),
+        functions: new Set(ctx.fns.keys()),
+        enumLiterals: new Set(ctx.enumLit.keys()),
+        profileFields: profile ? profile.fields : null,
+      };
+      for (const o of objectives) {
+        const why = certifyBlocker(o.expr, cctx);
+        if (why) err(`search strategy 'certify': cannot enclose the objective '${o._name}': ${why}`);
+      }
+      for (const cname of decl.subjectTo || []) {
+        const c = ctx.constraints.get(cname);
+        if (!c) continue;
+        for (const line of c.body) {
+          const why = certifyBlocker(line, cctx);
+          if (why) err(`search strategy 'certify': cannot enclose constraint '${cname}': ${why}`);
+        }
+      }
     }
     decl._objectives = objectives;
     return decl;

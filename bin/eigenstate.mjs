@@ -220,7 +220,16 @@ async function solveCmd(args) {
   } else {
     for (const es of report.eigenstates) {
       console.log(`\neigenstate search: ${es.space} (${es.mode})`);
-      console.log(`  space: ${es.total} configs, admissible: ${es.admissible}, returned: ${es.returned}`);
+      console.log(es.total === null
+        ? `  space: continuous or uncounted (strategy ${es.strategy}), evaluated: ${es.considered}, feasible: ${es.admissible}, returned: ${es.returned}`
+        : `  space: ${es.total} configs, admissible: ${es.admissible}, returned: ${es.returned}`);
+      if (es.guarantee) console.log(`  guarantee: ${es.guarantee}`);
+      if (es.certified) {
+        const c = es.certified;
+        console.log(`  certified: ${c.status}, proven gap ${c.gap} (tolerance ${c.tolerance}), ` +
+          `${c.boxes} box(es), ${c.splits} split(s), ${c.evaluated} exact evaluation(s)`);
+        console.log(`  claim: ${c.claim}`);
+      }
       for (const e of es.eigenstates) {
         const cfg = JSON.stringify(e.config);
         const obj = e.objective !== undefined ? ` objective=${e.objective}` : '';
@@ -290,7 +299,14 @@ function printReport(report) {
   if (report.eigenstates.length) {
     console.log(`\nEigenstates: ${report.eigenstates.length} search(es)`);
     for (const es of report.eigenstates) {
-      console.log(`  ${es.space} [${es.mode}]: ${es.admissible}/${es.total} admissible, ${es.returned} returned`);
+      // A certified search has no configuration count to report: the space may
+      // be continuous. What it does have is a proof, so print that instead.
+      const size = es.total === null
+        ? `${es.admissible} feasible, ${es.returned} returned, ${es.considered} evaluated`
+        : `${es.admissible}/${es.total} admissible, ${es.returned} returned`;
+      console.log(`  ${es.space} [${es.mode}]: ${size}`);
+      if (es.guarantee) console.log(`    guarantee: ${es.guarantee} (${es.strategy})`);
+      if (es.certified) console.log(`    proof: ${es.certified.claim}`);
     }
   }
   if (report.memo && report.memo.entries > 0) {

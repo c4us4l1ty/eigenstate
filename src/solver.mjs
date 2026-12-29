@@ -8,6 +8,9 @@
 
 import { evalExpr, RuntimeError, truthy } from './runtime.mjs';
 import { describeExpr } from './exprtext.mjs';
+import {
+  branchAndBound, evalEnclosure, boxEnv, CertifyError, DEFAULT_CERTIFY_BUDGET,
+} from './certify.mjs';
 import { ESIR_VERSION } from './esir.mjs';
 import { foldConstant } from './fold.mjs';
 
@@ -145,8 +148,26 @@ function splitmix64(state) {
 export function strategyOf(decl) {
   if (decl.strategy && decl.strategy.name) return decl.strategy;
   const name = decl.strategyName || 'grid';
-  if (name !== 'grid' && name !== 'subsample') {
-    throw new RuntimeError(`unknown search strategy '${name}'; available: grid, subsample`);
+  if (name !== 'grid' && name !== 'subsample' && name !== 'certify') {
+    throw new RuntimeError(`unknown search strategy '${name}'; available: grid, subsample, certify`);
+  }
+  if (name === 'certify') {
+    if (!decl.strategyCount) {
+      throw new RuntimeError("search strategy 'certify' needs a tolerance, e.g. 'strategy certify 0.01'");
+    }
+    const tol = foldConstant(decl.strategyCount);
+    if (tol === null || !Number.isFinite(tol) || !(tol > 0)) {
+      throw new RuntimeError(`search strategy 'certify': the tolerance must be a positive compile-time constant, got '${describeExpr(decl.strategyCount)}'`);
+    }
+    let budget = DEFAULT_CERTIFY_BUDGET;
+    if (decl.strategyBudget) {
+      const b = foldConstant(decl.strategyBudget);
+      if (b === null || !Number.isInteger(b) || b < 1) {
+        throw new RuntimeError(`search strategy 'certify': the box budget must be a positive integer, got '${describeExpr(decl.strategyBudget)}'`);
+      }
+      budget = b;
+    }
+    return { name, tolerance: tol, budget };
   }
   if (name === 'grid') {
     if (decl.strategyCount) throw new RuntimeError("search strategy 'grid' takes no sample count: it evaluates every enumerated point");
@@ -315,6 +336,103 @@ function paretoFront(candidates, objectives) {
 }
 
 // ---------------------------------------------------------------------------
+// Certified search (strategy certify)
+// ---------------------------------------------------------------------------
+
+/**
+ * Run branch and bound for `strategy certify` and return the incumbent plus the
+ * proof status (ESIR-v0.2 §1.13).
+ *
+ * The two halves of the contract are deliberately separate functions: the
+ * *sampling* half evaluates the program exactly (so an incumbent is a point the
+ * interpreter really ran), the *enclosure* half never runs the program at all
+ * (so a proof is a statement about the whole box, not about sampled points).
+ * Conflating them is how a search ends up reporting a number no execution
+ * produced.
+ */
+async function runCertified(space, decl, objectives, env, rt, strategy) {
+  const dims = space.dims;
+  const objective = objectives[0];
+  const constraintNames = decl.subjectTo || [];
+
+  // Enum variants are values in constraints (`cfg.kind == fast`), and an
+  // enclosure needs them too, as one-element variant sets.
+  const literals = new Map();
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') literals.set(k, { t: 'enum', v: new Set([v]) });
+  }
+  const withLiterals = (map) => {
+    const e = new Map(literals);
+    for (const [k, v] of map) e.set(k, v);
+    if (env.profile) e.set('profile', env.profile);
+    return e;
+  };
+
+  const encloseObjective = (map) => {
+    const v = evalEnclosure(objective.expr, withLiterals(map));
+    if (v.t !== 'iv') {
+      throw new CertifyError(`search strategy 'certify': objective '${objectiveName(objective, 0)}' does not enclose to a number`);
+    }
+    return v.v;
+  };
+
+  // A constraint is refuted only when one of its body lines is *definitely*
+  // false over the whole box. `unknown` keeps the box alive: an enclosure that
+  // cannot decide is not evidence against feasibility.
+  const refutable = (box) => {
+    const map = boxEnv(dims, box);
+    for (const name of constraintNames) {
+      const c = rt.constraints.get(name);
+      if (!c) continue;
+      for (const line of c.body) {
+        const v = evalEnclosure(line, withLiterals(map));
+        if (v.t === 'bool' && v.v === false) return true;
+      }
+    }
+    return false;
+  };
+
+  const outcome = await branchAndBound(dims, {
+    tolerance: strategy.tolerance,
+    budget: strategy.budget,
+    maximize: objective.dir === 'maximize',
+    feasible: (cfg) => isAdmissible(cfg, constraintNames, env, rt),
+    value: (cfg) => evaluateObjective(cfg, objective, env, rt),
+    enclose: encloseObjective,
+    refutable,
+  });
+
+  return {
+    incumbent: outcome.incumbent
+      ? { cfg: outcome.incumbent.cfg, value: outcome.incumbent.value }
+      : null,
+    certified: {
+      ...outcome.certified,
+      objective: objectiveName(objective, 0),
+      direction: objective.dir,
+      // The claim, in one sentence, so the report cannot be read as stronger
+      // than it is. See docs/ESIR-v0.2.md §1.13 for the non-claims.
+      claim: claimText(objective, outcome),
+    },
+  };
+}
+
+function claimText(objective, outcome) {
+  const { status, gap, tolerance } = outcome.certified;
+  const dir = objective.dir === 'maximize' ? 'larger' : 'smaller';
+  if (status === 'certified_optimal') {
+    return `no configuration in the space is ${dir} than the reported value by more than the ${tolerance} tolerance`;
+  }
+  if (status === 'certified_gap') {
+    return `no configuration in the space is ${dir} than the reported value by more than ${gap} (proven bound, budget exhausted before the ${tolerance} tolerance)`;
+  }
+  if (status === 'proven_infeasible') {
+    return 'the constraints admit no configuration anywhere in the space';
+  }
+  return 'no configuration satisfying the constraints was found, and the budget ran out before infeasibility was proven';
+}
+
+// ---------------------------------------------------------------------------
 // The eigenstate search
 // ---------------------------------------------------------------------------
 
@@ -341,10 +459,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
   //    The view decodes a configuration from its position, so nothing of size
   //    `total` is allocated: `subsample k` is O(k) in memory, and a space too
   //    large to enumerate can still be sampled.
-  const grid = indexSpace(space, resolution);
   const strategy = strategyOf(decl);
-  const sampleIndices = strategy.name === 'subsample' ? subsampleIndices(grid.total, strategy.k) : null;
-  const consideredCount = sampleIndices ? sampleIndices.length : grid.total;
 
   // Collect enum variant names so constraints can reference them as literals
   // (e.g. `cfg.kind == fast`).
@@ -356,26 +471,73 @@ export async function solveEigenstate(decl, rt, options = {}) {
   }
   if (profileValues) env.profile = profileValues;
 
-  // 2. filter by constraints -> admissible set (with enumeration indices, so
-  //    diagnostics can name the exact configuration that failed)
+  let grid = null;
+  let consideredCount = 0;
   const admissible = [];
-  for (let pos = 0; pos < consideredCount; pos++) {
-    // `index` is always the position in the *enumerated space*, not in the
-    // sample, so diagnostics name the configuration rather than the draw.
-    const i = sampleIndices ? sampleIndices[pos] : pos;
-    const cfg = grid.configAt(i);
-    if (await isAdmissible(cfg, decl.subjectTo, env, rt)) {
-      admissible.push({ cfg, index: i });
-    }
-  }
-
-  // 3. compute objective values (vector per configuration)
   const scored = [];
-  for (const a of admissible) {
-    const values = objectives.length > 0
-      ? await evaluateObjectives(a.cfg, objectives, env, rt)
-      : [];
-    scored.push({ cfg: a.cfg, values, index: a.index });
+  let guarantee = null;
+  let sample = null;
+  let certified = null;
+
+  if (strategy.name === 'certify') {
+    // ---------------------------------------------------------------- certify
+    // Branch and bound over interval enclosures (src/certify.mjs). The
+    // difference from every other strategy is what happens to the points
+    // nobody evaluated: here they are *bounded*, and the search reports the
+    // bound instead of silently ranking a sample.
+    const outcome = await runCertified(space, decl, objectives, env, rt, strategy);
+    certified = outcome.certified;
+    guarantee = {
+      certified_optimal: 'certified_optimal_within_tolerance',
+      proven_infeasible: 'proven_infeasible_over_the_whole_space',
+      no_feasible_point_found: 'no_feasible_point_found',
+    }[outcome.certified.status] || 'certified_gap';
+    sample = { tolerance: strategy.tolerance, budget: strategy.budget };
+    // `total` is not a count for a possibly-continuous space, and inventing one
+    // would be exactly the kind of claim this strategy exists to stop.
+    consideredCount = outcome.certified.evaluated;
+    if (outcome.incumbent) {
+      admissible.push({ cfg: outcome.incumbent.cfg, index: 0 });
+      scored.push({ cfg: outcome.incumbent.cfg, values: [outcome.incumbent.value], index: 0 });
+    }
+  } else {
+    // 1. Build an *indexable* view of the design space, then decide which
+    //    points this strategy actually evaluates. `total` is always the size of
+    //    the enumerated space; `considered` is what the strategy looked at, and
+    //    the two differ exactly when the strategy is not exhaustive.
+    //
+    //    The view decodes a configuration from its position, so nothing of size
+    //    `total` is allocated: `subsample k` is O(k) in memory, and a space too
+    //    large to enumerate can still be sampled.
+    grid = indexSpace(space, resolution);
+    const sampleIndices = strategy.name === 'subsample' ? subsampleIndices(grid.total, strategy.k) : null;
+    consideredCount = sampleIndices ? sampleIndices.length : grid.total;
+
+    // 2. filter by constraints -> admissible set (with enumeration indices, so
+    //    diagnostics can name the exact configuration that failed)
+    for (let pos = 0; pos < consideredCount; pos++) {
+      // `index` is always the position in the *enumerated space*, not in the
+      // sample, so diagnostics name the configuration rather than the draw.
+      const i = sampleIndices ? sampleIndices[pos] : pos;
+      const cfg = grid.configAt(i);
+      if (await isAdmissible(cfg, decl.subjectTo, env, rt)) {
+        admissible.push({ cfg, index: i });
+      }
+    }
+
+    // 3. compute objective values (vector per configuration)
+    for (const a of admissible) {
+      const values = objectives.length > 0
+        ? await evaluateObjectives(a.cfg, objectives, env, rt)
+        : [];
+      scored.push({ cfg: a.cfg, values, index: a.index });
+    }
+
+    // S-1 (§8): name the strategy and the guarantee it actually provides.
+    // `grid` evaluates the whole enumerated space: optimal over it.
+    // `subsample` evaluates k points: best of those k, and no claim beyond.
+    guarantee = strategy.name === 'subsample' ? 'best_of_k_sampled_points' : 'optimal_over_sampled_points';
+    sample = strategy.name === 'subsample' ? { k: strategy.k } : null;
   }
 
   // 3b. Non-finite objective values are refused, not ranked.
@@ -433,7 +595,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
     objectives: Object.fromEntries(
       objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
     evidence: await buildEvidence(e, decl, objectives, rt, env, i,
-      { total: grid.total, considered: consideredCount, admissible: admissible.length, strategy }),
+      { total: grid ? grid.total : null, considered: consideredCount, admissible: admissible.length, strategy }),
     // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
     // returned true here is a runtime result for this run. Never "proven".
     classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
@@ -443,16 +605,22 @@ export async function solveEigenstate(decl, rt, options = {}) {
     space: decl.space,
     profile: decl.profile || null,
     mode: decl.mode,
-    total: grid.total,
+    // `grid`/`subsample` enumerate a finite space, so `total` is its size.
+    // `certify` bounds a space that may be continuous: there is no count, and
+    // the certification block says what is known instead.
+    total: grid ? grid.total : null,
     considered: consideredCount,
     admissible: admissible.length,
     returned: eigenstates.length,
     // S-1 (§8): name the strategy and the guarantee it actually provides.
     // `grid` evaluates the whole enumerated space: optimal over it.
     // `subsample` evaluates k points: best of those k, and no claim beyond.
+    // `certify` proves a bound over the *whole* space, or reports the proven
+    // gap when its budget runs out (src/certify.mjs).
     strategy: strategy.name,
-    guarantee: strategy.name === 'subsample' ? 'best_of_k_sampled_points' : 'optimal_over_sampled_points',
-    sample: strategy.name === 'subsample' ? { k: strategy.k } : null,
+    guarantee,
+    sample,
+    certified,
     // C-3 (§9): the objective is a declared cost model, and its calibration
     // is stated rather than implied. The checker resolves `decl.cost`; fall
     // back to the runtime registry so an unchecked AST reports the same record

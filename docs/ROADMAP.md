@@ -752,6 +752,56 @@ declared but never constructed.
 
 Suite: 154/154 (was 148). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
+### 2026-12-29 — a search that proves something about the points it skipped
+
+Every strategy so far returned a selection over evaluated configurations and
+said so: `optimal_over_sampled_points`, `best_of_k_sampled_points`. For a space
+with real dimensions that is a statement about finitely many points out of
+uncountably many, and no amount of resolution changes the kind of claim.
+
+`strategy certify <tolerance> [<box budget>]` changes the kind. It is branch and
+bound over interval enclosures: partition the space into boxes, enclose the
+objective over each box with outward-rounded interval arithmetic, and discard a
+box only when the enclosure proves nothing inside it can beat the best
+exactly-evaluated feasible point found. When no box survives, the reported point
+is optimal within the tolerance over the **whole space**. When the budget runs
+out first, the surviving boxes still bound the truth from below and the report
+carries that proven gap — `certified_gap` — rather than the optimism of a
+finished search.
+
+- **`src/interval.mjs`** — interval arithmetic, outward-rounded one float per
+  operation, with a tight square (the dependency problem is what decides whether
+  this converges or merely runs).
+- **`src/certify.mjs`** — the enclosure evaluator (three-valued logic for
+  constraints: an undecided line is not evidence against feasibility), box
+  splitting, a min-heap best-first queue, and the claim text the report carries.
+- **`src/solver.mjs`** — `certify` as a third strategy, with the sampling half
+  and the enclosing half kept separate: an incumbent is always a point the
+  interpreter really ran, and a proof is always a statement about a box.
+- **Refusals, at check time.** A user function call, `%`, or a builtin outside
+  `abs`/`min`/`max`/`sqrt`/`pow` has no interval form, so a certified search over
+  it is refused with the construct quoted. `mode one` and one objective only: a
+  Pareto front has no single gap. The native backend refuses the strategy by
+  name (`compile --support` lists it) rather than emitting a grid search the
+  source did not ask for.
+
+**Measured.** `examples/certified_beam.es` — minimise the section area `h·w`
+subject to `h³w ≥ 2e-4` — certifies area `0.0043105` at `h = 0.21553, w = 0.02`
+with a **proven gap ≤ 1e-5**, in 109 boxes and 335 exact evaluations. The
+analytic optimum is `h = 0.01^(1/3) = 0.215443`, `area = 0.0043088`; the
+certified value sits above it by less than the tolerance, which is the claim. The
+same space at resolution 16 is 289 grid points returning the best of 289 with no
+statement about the rest; at resolution 100 it is 10 201 and still cannot say how
+far from optimal it is.
+
+A dense-feasible-disk bowl certifies a zero objective at exactly `(0.5, -0.25)`
+in **21 boxes**. A `budget 4` run on the same space reports `certified_gap`
+0.005 with incumbent 0.005, and the true optimum 0 satisfies `inc - gap ≤ 0` —
+the bound is honest even when the search is not finished. `x > 2` over `[0, 1]`
+is `proven_infeasible` in one box.
+
+Suite: 169/169 (was 154). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -759,12 +809,12 @@ Suite: 154/154 (was 148). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) a strategy whose guarantee does not come from
-sampling grid positions at all (interval arithmetic or branch-and-bound), which
-is the only way a search can claim more than "best of the points I looked at";
-(b) unit conversion and lineage, the two v0.1 gaps that no gate has touched:
-`km` and `m` share dimension `L` with no factor between them, and nothing records
-which measurement a candidate's evidence descends from; (c) a backend that is
-not Rust, now that the IR is actually sufficient — MLIR/LLVM belongs here, after
-the semantic layer rather than before it. MLIR/LLVM investigation comes after that, not
+Next, in dependency order: (a) unit conversion and lineage, the two v0.1 gaps that
+no gate has touched — `km` and `m` share dimension `L` with no factor between
+them, and nothing records which measurement a candidate's evidence descends from;
+(b) branch and bound outside the interpreter, so the one guarantee in the system
+is not interpreter-only, plus constraint propagation and enclosures for the rest
+of the builtin surface (`exp`, `sin`, `cos`, `log`); (c) a backend that is not
+Rust, now that the IR is actually sufficient — MLIR/LLVM belongs here, after the
+semantic layer rather than before it. MLIR/LLVM investigation comes after that, not
 before — a downstream backend cannot compensate for a missing semantic layer.

@@ -550,11 +550,13 @@ repository may describe it as present.
 > gate 5 is partial: the Rust backend now consumes ESIR alone — structure,
 > metadata, types, dimension bounds, and expression/statement bodies — and a test
 > compiles from the IR while the AST's declarations are emptied, so item 1's
-> exit condition is met rather than approached. Gate 5 still has only two
-> strategies, neither of which gives a guarantee stronger than "best of the
-> points sampled". The authoritative table, with what is *not* claimed, is
-> `docs/ESIR-v0.2.md` §3. This section remains the ambition and is deliberately
-> not edited to match the implementation.
+> exit condition is met rather than approached. Gate 5 has three strategies, and
+> one of them (`certify`, interval branch and bound) no longer attaches its
+> guarantee to a sample: it reports a proven gap over the whole space, or an
+> honest bound on how much is still missing. It runs in the interpreter only. The
+> authoritative table, with what is *not* claimed, is `docs/ESIR-v0.2.md` §3.
+> This section remains the ambition and is deliberately not edited to match the
+> implementation.
 
 In order, each with an exit condition:
 
