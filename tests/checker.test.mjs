@@ -456,13 +456,78 @@ test('capabilities: a repeated name in one requires list is refused', () => {
   assert.ok(errors.some((e) => /service 'db': capability 'net' is listed twice/.test(e)), errors.join(' | '));
 });
 
-test('scope: refused at check time rather than failing at runtime', () => {
+test('scope: authority is narrowed, and a call beyond the grant is refused at check time', () => {
   const ast = parse(`
     capability net { io }
+    capability io { emit(x) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
     scope sandbox { capability io print "inside" }
     fn main { print "outside" }
   `);
+  // A scope now *narrows* authority instead of being refused: this one grants
+  // `io`, so it cannot reach a service that requires `net`.
   const { errors } = checkProgram(ast);
-  assert.ok(errors.some((e) => /scope 'sandbox': no engine executes a scope block/.test(e)),
-    errors.join(' | '));
+  assert.deepEqual(errors, [], errors.join(' | '));
+
+  const refused = checkProgram(parse(`
+    capability net { io }
+    capability io { emit(x) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    scope sandbox { capability io print db.get(2) }
+  `));
+  assert.ok(refused.errors.some((e) => /requires capability 'net', which scope 'sandbox' does not hold/.test(e)),
+    refused.errors.join(' | '));
+});
+
+test('scope: the interpreter runs the body with narrowed authority', async () => {
+  const { evaluateProgram } = await import('../src/program.mjs');
+  const src = `
+    capability net { connect(url) }
+    capability disk { read(path) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    scope narrow {
+      capability net
+      print db.get(2)
+    }
+    fn main { print db.get(3) }`;
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const report = await evaluateProgram(ast, { resolution: 8 });
+  assert.deepEqual(report.errors, [], report.errors.join(' | '));
+
+  // The same program with the grant removed is refused by the checker, and an
+  // unchecked AST gets the runtime refusal instead of silently holding more
+  // authority than the source says: the scope's registry does not contain the
+  // service at all.
+  const narrower = parse(`
+    capability net { connect(url) }
+    capability disk { read(path) }
+    service db requires [net] { get(k: int) -> int { return k * 2 } }
+    scope narrow {
+      capability disk
+      print db.get(2)
+    }`);
+  assert.ok(checkProgram(narrower).errors.some((e) => /which scope 'narrow' does not hold/.test(e)));
+  const unchecked = await evaluateProgram(narrower, { resolution: 8 });
+  assert.ok(unchecked.errors.some((e) => /Unbound identifier 'db'/.test(e)), unchecked.errors.join(' | '));
+
+  // Narrowing is by capability, not by deleting every service: an ungated
+  // service stays callable inside a scope that grants nothing, and a service
+  // needing two capabilities is out of reach when the grant covers one of them.
+  const partial = parse(`
+    capability net { connect(url) }
+    capability disk { read(path) }
+    service util { double(k: int) -> int { return k * 2 } }
+    service vault requires [net, disk] { open(k: int) -> int { return k + 1 } }
+    scope narrow {
+      capability net
+      print util.double(5)
+      print vault.open(1)
+    }`);
+  const partialCheck = checkProgram(partial);
+  assert.ok(partialCheck.errors.some((e) => /service 'vault' method 'open' requires \[net, disk\]/.test(e)
+    || /requires capability 'disk'/.test(e)), partialCheck.errors.join(' | '));
+  const partialRun = await evaluateProgram(partial, { resolution: 8 });
+  assert.ok(partialRun.errors.some((e) => /Unbound identifier 'vault'/.test(e)), partialRun.errors.join(' | '));
+  assert.ok(!partialRun.errors.some((e) => /Unbound identifier 'util'/.test(e)), partialRun.errors.join(' | '));
 });

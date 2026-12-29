@@ -57,18 +57,21 @@ interpreter's.
 | Pareto, profiles, cost models with `calibration` | `src/solver.mjs`, `examples/pareto_thermal.es` | 17-point front; `calibration: "none"` emitted |
 | Content digests + exact-equality cache | `src/lineage.mjs`, `src/cache.mjs` | miss names what changed ("resolution changed (16 → 8)") |
 | `@derive Memo`, purity-checked, both engines | `src/check.mjs`, `src/codegen/rust.mjs` | 120 → 18 propagator executions; hit/miss parity |
-| Capability gating that is checked | `src/check.mjs`, `tests/checker.test.mjs` | gated call without the capability refused; `scope` refused |
+| Capability gating that is checked | `src/check.mjs`, `tests/checker.test.mjs` | gated call without the capability refused; `scope` narrows authority and runs |
 | Differential + fuzz harness | `tests/generator.mjs`, `tests/differential.test.mjs` | 14 program shapes (arrays included), 200 seeds, 0 divergences |
 | Native backend via rustc 1.88 (`@rustbin`) | `src/codegen/rust.mjs`, `src/codegen/native.mjs` | 3,797,464-byte binary; `opt-level=2`, `debuginfo=0`, no strip, no LTO |
 
 What does **not** exist, and must not be described as existing: an independent
 machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
 dynamic or jagged arrays, generics, modules, or a standard library;
-concurrency (`race`/`par` are interpreter-only); enforcement of `store` and
-`scope` (`quantity`, `budget`, `law` and `contract` are enforced — a checked type
-alias, a counted configuration bound, an invariant both engines evaluate, and
-requires/ensures checked at the function); candidate promotion or rollback; branch-and-bound outside the interpreter; calibrated
-energy or time cost models; proof discharge.
+concurrency (`race`/`par` are interpreter-only); capability grants, delegation
+by value or revocation (`scope` narrows what a body may call and the interpreter
+runs it, but a grant is not a value and cannot be handed on); candidate
+promotion or rollback; branch-and-bound outside the interpreter; calibrated
+energy or time cost models; proof discharge. `quantity`, `budget`, `law`,
+`contract` and `store` are enforced — a checked type alias, a counted
+configuration bound, an invariant both engines evaluate, requires/ensures checked
+at the function, and a chained log both engines keep.
 
 ---
 
@@ -371,13 +374,19 @@ its status cannot honestly become `runtime_checked` until the persistence layer
 What I2 still does not carry: concurrency control, compaction, and migration of
 an existing log to a new format.
 
-`scope` is the remaining kind, and it is blocked by a layer rather than by
-effort — which is exactly what this section's ordering rationale predicted.
-`scope` is refused by the checker because no engine executes one; it needs the
-isolation layer (I5). Until then it stays `registered`/refused in ESIR, which is
-the truthful record. Five of the six kinds have now flipped the same way `store`
-did: a runtime check in the interpreter, the same check in the binary, a parity
-test, then the status.
+`scope` was the remaining kind, and it was blocked by a layer rather than by
+effort — which is what this section's ordering rationale predicted, and the
+prediction was half right. It did not need the isolation layer (I5) to become
+honest: what it needed was for its grant to be load-bearing, and that is a
+checker rule plus a narrowed interpreter registry, not a sandbox. A scope now
+runs with exactly the capabilities its grant names — the checker refuses a gated
+call the grant does not cover, the interpreter builds the body's registry from the
+grant and refuses the same call at runtime when the checker was skipped, and ESIR
+reports `statically_checked` (`docs/ESIR-v0.2.md` §3). What is still missing is
+at I5: a grant cannot be delegated by value or revoked, and neither native
+backend emits the body, so isolation remains the next layer rather than a
+prerequisite for the status flip. Six of the six kinds have now flipped the way
+`store` did.
 
 ### The record says what it is a function of
 

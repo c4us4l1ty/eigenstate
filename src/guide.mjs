@@ -58,13 +58,16 @@ Rules that save you a wasted turn:
 
   * A construct the checker accepts may still be refused by the native backend.
     \`check --json\` reports \`native.lowers\` and the refused names.
-  * \`registered\` is not \`checked\`. \`capability\` and \`store\` are parsed and
-    recorded, not enforced. \`quantity\`, \`budget\`, \`law\` and \`contract\` are the
-    exceptions: a quantity is checked as a type alias, a budget is counted by
-    both engines with one sentence when crossed, a law's invariant is evaluated
-    per configuration by both engines, and a contract's requires/ensures are
-    checked at every call and return. Neither a law nor a contract is *proved*,
-    and the IR keeps a \`proof\` obligation open to say so.
+  * \`registered\` is not \`checked\`. A \`capability\` declaration is parsed and
+    recorded (its *name* still gates calls; its grants are not enforced). The
+    exceptions have all left that row: \`quantity\` is checked as a type alias, a
+    \`budget\` is counted by both engines with one sentence when crossed, a
+    \`law\`'s invariant is evaluated per configuration by both engines, a
+    \`contract\`'s requires/ensures are checked at every call and return, a
+    \`store\` keeps one chain both engines write, and a \`scope\` runs its body
+    with the grant it names as its authority (the checker refuses a gated call
+    the grant does not cover). Neither a law nor a contract is *proved*, and the
+    IR keeps a \`proof\` obligation open to say so.
   * Do not add syntax to satisfy an example. Add a test that fails without the
     change, then make it pass, then update the normative document that owns the
     behaviour.
@@ -274,9 +277,14 @@ the fix in the message. Declared grants inside a \`capability\` block are
 recorded, never enforced. A \`store\` is enforced by both engines — the same chain
 rule, the same file, the same sentences (\`docs/SYNTAX-v0.2.md\` §4.10) — with
 \`--store <dir>\` for durability. A
-\`scope\` block is refused at check time: no engine executes one, and running a
-body while ignoring its capabilities would imply enforcement that does not
-exist.`,
+\`scope\` block runs, and its grant is the authority its body has. The
+interpreter executes the body with a service registry narrowed to the grant,
+and the checker refuses a gated call from inside the body that the grant does
+not cover — the body is statically checked, not merely registered. Authority
+narrows, never widens: a scope cannot grant what the program does not declare.
+Delegation by value and revocation are not implemented, and are named as absent
+in \`docs/ESIR-v0.2.md\` §3. Both native backends still refuse a \`scope\` by
+name, and say so per construct.`,
   },
 
   memo: {

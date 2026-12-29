@@ -658,12 +658,19 @@ export class Runtime {
   }
 
   async runScope(node, env, services) {
-    const granted = new Set(node.capabilities);
+    // Authority narrows; it never widens. The body runs against a registry
+    // holding only the services whose required capabilities are all granted by
+    // the scope, so a call the checker refused cannot secretly succeed here
+    // (an unchecked AST reaches this path) and a call it allowed does not
+    // depend on the outer registry still having what the scope did not grant.
+    const granted = new Set(node.capabilities || []);
     const scopedServices = new ServiceRegistry();
+    for (const [name, impl] of services.services) {
+      const required = (impl && impl.__capabilities) || [];
+      if (required.every((cap) => granted.has(cap))) scopedServices.register(name, impl);
+    }
     for (const cap of granted) {
-      if (this.capabilities.has(cap)) {
-        scopedServices.register(cap, this.capabilities.get(cap));
-      }
+      if (this.capabilities.has(cap)) scopedServices.register(cap, this.capabilities.get(cap));
     }
     const scopeEnv = { ...env };
     for (const s of node.body) {

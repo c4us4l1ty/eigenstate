@@ -51,6 +51,10 @@ const EXPECTED = {
   // output, and tests/backend_conformance.test.mjs runs both backends against
   // the interpreter).
   'portable_search.es': { ok: true, lowers: true },
+  // A scope: the body runs with the authority its grant names, and the checker
+  // type-checks it with that narrowed grant. Both native backends refuse a
+  // `scope` by name, so the interpreter is the engine that runs it.
+  'capability_scope.es': { ok: true, lowers: false, refuses: /scope/ },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect is a different grammar, and says so.

@@ -971,6 +971,55 @@ test that keeps it found:
 
 Suite: 368 → 375, fuzz re-run at 400 seeds with 0 divergences.
 
+### 2026-12-29 — `scope` runs, and authority narrows instead of being written down
+
+`capability` gave the language a static property of the call graph, and `scope`
+was the construct that could have made it a *runtime* one. It was refused
+because running a body while ignoring its capabilities would have implied an
+enforcement that did not exist. The fix was not a sandbox: it was to make the
+grant load-bearing.
+
+**What the checker does now.** A `scope` holds exactly the capabilities its
+grant names — never more, even when the program holds more — so a gated call
+inside it is refused unless the grant covers what the callee requires, with the
+scope named in the message and the fix spelled out:
+
+```
+service 'db' method 'get' requires capability 'net', which scope 'narrow' does
+not hold; add 'requires [net]' or widen the enclosing 'requires' list
+```
+
+The body is type-checked with `held` narrowed to the grant; the surrounding
+authority is restored afterwards. Structure closes the widening holes: a scope
+cannot nest inside a scope or a function body, so there is no inner grant to
+widen outward, and a grant may only name a capability the program declares, so
+there is no authority to manufacture.
+
+**What the interpreter does now.** `evaluateProgram` runs top-level scope bodies
+in source order after every declaration is registered, against a service
+registry built from the grant: a service is present iff all of its required
+capabilities are granted. An unchecked AST therefore gets
+`Unbound identifier 'db'` where the checker would have reported the same call —
+skipping the checker may change whether a program runs, never what it means.
+
+**What the report says.** `module.scopes` carries the grant and the body's size,
+and the declaration prints `statically_checked` rather than `registered` — the
+old status would have described a body that was checked as one that was parsed
+and ignored. `examples/capability_scope.es` is the program the docs point at, and
+`tests/examples.test.mjs` pins it as *not* lowerable, because both native
+backends refuse `scope` by name.
+
+**Found while writing the tests:** `codeFor` mapped the new attenuation message
+to `ES0601` ("no engine executes it") only because the old refusal text matched
+first; with the refusal gone the same sentence is `ES0502`, the authority family
+it always belonged to. The test now asserts that equality instead of a literal
+code, so the two gate messages cannot drift apart again.
+
+Still absent, and named in ESIR-v0.2 §3 and SYNTAX §4.6b: delegation by value, a
+grant passed as an argument, revocation, and any backend that emits a scope body.
+
+Suite: 408/408, fuzz 5/5, Crucible PASS (native 4.07 ms vs interpreter 2.10 s).
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -994,6 +1043,11 @@ inverse propagation is the next step on that axis, not a gap in the claim; (b) a
 backend that is not Rust, now that the IR is actually sufficient — **the first
 one exists**: `src/codegen/c.mjs` emits C99 for the grid path from `ir.module`
 alone and refuses the rest by name, with `tests/backend_conformance.test.mjs` as
-the kit a third backend must pass. MLIR/LLVM investigation comes after that, not
-before, since a downstream backend cannot compensate for a missing semantic
+the kit a third backend must pass; (c) `scope`, the last construct whose
+capabilities were *recorded* rather than enforced — **done**: a scope runs in the
+interpreter with its grant as the authority, the checker refuses a gated call the
+grant does not cover, and the report prints `statically_checked` instead of
+`registered` (`examples/capability_scope.es`, ESIR-v0.2 §3). Delegation by value
+and revocation stay named as absent. MLIR/LLVM investigation comes after that,
+not before, since a downstream backend cannot compensate for a missing semantic
 layer.

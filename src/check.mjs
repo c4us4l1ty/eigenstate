@@ -2117,15 +2117,28 @@ export function checkProgram(ast) {
         // able to see it); there is no body to check.
         break;
       case 'Scope': {
-        // A scope is parsed, capability-annotated and type-checked, but no
-        // engine executes one: the interpreter used to fail at *runtime* with
-        // "Unhandled declaration kind: Scope", and the native backend refuses
-        // it. Running the body without enforcing its capabilities would imply
-        // an enforcement that does not exist, and skipping it silently would
-        // drop code the author wrote. So it is refused here, where the author
-        // can see it (docs/ESIR-v0.2.md §3).
-        err(`scope '${decl.name}': no engine executes a scope block; capabilities are recorded, not enforced — remove the scope or run its body directly`);
-        checkStmt(decl, new Map(), null);
+        // A scope is the one place authority is *narrowed*, and the narrowing
+        // has to be checked rather than declared (ESIR-v0.2 §1.10). The block
+        // holds exactly the capabilities it names — never more, even when the
+        // program holds more — so a gated call inside it is refused unless the
+        // scope grants what the callee requires. That is attenuation: the body
+        // runs with less authority than its surroundings, and the checker is
+        // what makes that true.
+        //
+        // The interpreter also builds a restricted service registry for the body
+        // (src/runtime.mjs runScope), so an unchecked AST gets a runtime refusal
+        // instead of silently holding more than the source says.
+        checkCapabilityList(decl.capabilities, `scope '${decl.name}'`);
+        const outerHeld = ctx.held;
+        const outerWhere = ctx.where;
+        ctx.held = new Set(decl.capabilities || []);
+        ctx.where = `scope '${decl.name}'`;
+        try {
+          checkStmt(decl, new Map(), null);
+        } finally {
+          ctx.held = outerHeld;
+          ctx.where = outerWhere;
+        }
         break;
       }
       default:

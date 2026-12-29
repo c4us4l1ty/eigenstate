@@ -360,16 +360,29 @@ test('esir: a gated service discharges capability_gating through the checker', (
   assert.match(cap.note, /grants are recorded, not enforced/);
 });
 
-test('esir: a scope block is refused at check time, not at runtime', () => {
+test('esir: a scope block is checked and narrows authority', () => {
   const ast = parse(`
     capability net { io }
+    capability io { emit(x) }
     scope sandbox {
         capability io
         print "inside"
     }
     fn main { print "outside" }
   `);
+  // A scope is checked, not refused: `sandbox` grants `io`, which is all its
+  // body uses, so the declaration is accepted (the interpreter executes it,
+  // src/program.mjs).
   const { errors } = checkProgram(ast);
-  assert.ok(errors.some((e) => /scope 'sandbox': no engine executes a scope block/.test(e)),
-    errors.join(' | '));
+  assert.deepEqual(errors, [], errors.join(' | '));
+
+  // The IR carries the grant and says the body is statically checked: the
+  // checker type-checked it with `held` narrowed to the grant, so the report
+  // must not read as "parsed and ignored" (`registered`), which is what the
+  // old refusal-shaped status would have meant.
+  const ir = buildEsir(ast, { source: 'scope.es', checked: true });
+  assert.deepEqual(ir.module.scopes, [
+    { name: 'sandbox', capabilities: ['io'], statements: 1, status: STATUS.STATICALLY_CHECKED },
+  ]);
+  assert.equal(ir.status['scope:sandbox'], STATUS.STATICALLY_CHECKED);
 });

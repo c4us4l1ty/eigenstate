@@ -97,12 +97,16 @@ runtime check stays in place rather than being removed
 with the same rule: FNV-1a over tagged records, byte-identical between the
 interpreter and the binary, seeded once, and refused on replay if a record was
 edited or deleted ([`examples/store_chain.es`](examples/store_chain.es),
-`--store <dir>` for durability). `scope` and `capability` grants are still
-registered-only, and the status table says so.
+`--store <dir>` for durability). `scope` is where authority *narrows*: a scope
+runs with exactly the capabilities its grant names — the checker refuses a gated
+call the grant does not cover, the interpreter builds the body's service registry
+from the same grant, and the status table prints `statically_checked` rather than
+`registered` ([`examples/capability_scope.es`](examples/capability_scope.es)).
+`capability` *grants* remain registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity (393 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity (408 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -211,9 +215,9 @@ the same data.
 esir` prints the semantic graph: transforms with their effects and
 dependencies, constraints with the `cfg`/`profile` fields they read, and each
 search's strategy, guarantee and cost model. Declarations the engine parses but
-does not enforce (`capability`, `scope`) print
-`registered`, not `checked` — see
-[`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
+does not enforce (`capability`) print `registered`, not `checked`; a `scope`
+prints `statically_checked`, because its body is type-checked with the grant
+narrowed — see [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
 Capabilities the Rust-only workflow does not have, exercised by the example:
 the search discovers the least-work admissible configuration (and rejects
