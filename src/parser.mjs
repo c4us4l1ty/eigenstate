@@ -1,0 +1,797 @@
+// Eigenstate — Parser
+// Recursive-descent parser. Produces a plain-object AST consumed by the
+// evaluator, the solver, and the code generators.
+
+import { tokenize, TT } from './lexer.mjs';
+
+export class ParseError extends Error {}
+
+export function parse(src) {
+  const tokens = tokenize(src);
+  const p = new Parser(tokens);
+  const program = p.parseProgram();
+  p.expectEOF();
+  return program;
+}
+
+class Parser {
+  constructor(tokens) {
+    this.toks = tokens;
+    this.pos = 0;
+  }
+
+  // ---- token helpers ----
+  peek(k = 0) { return this.toks[this.pos + k]; }
+  cur() { return this.toks[this.pos]; }
+  at(type, value) {
+    const t = this.cur();
+    if (t.type !== type) return false;
+    if (value !== undefined) return t.value === value;
+    return true;
+  }
+  eat() { return this.toks[this.pos++]; }
+  expect(type, value) {
+    const t = this.cur();
+    if (t.type !== type || (value !== undefined && t.value !== value)) {
+      const want = value !== undefined ? `${type} '${value}'` : type;
+      throw new ParseError(
+        `Parser: expected ${want} but got ${t.type} '${t.value}' at ${t.pos}`
+      );
+    }
+    return this.eat();
+  }
+  expectKw(kw) { return this.expect(TT.KEYWORD, kw); }
+  expectAnyKw() { return this.expect(TT.KEYWORD, undefined); }
+  expectPunct(op) { return this.expect(TT.PUNCT, op); }
+
+  // ---- top-level ----
+  parseProgram() {
+    const decls = [];
+    while (!this.at(TT.EOF)) {
+      decls.push(this.parseDecl());
+    }
+    return { kind: 'Program', decls };
+  }
+
+  parseDecl() {
+    // @derive decorator prefix (Blood-style compile-time codegen)
+    // Syntax: @derive <Name> <decl>  — the keyword names the codegen,
+    // the following identifier is the name being derived.
+    if (this.at(TT.PUNCT, '@')) {
+      this.eat();
+      this.expectKw('derive');
+      const deriveName = this.expect(TT.IDENT).value;
+      const decl = this.parseDecl();
+      decl.derives = decl.derives || [];
+      decl.derives.push(deriveName);
+      return decl;
+    }
+    const t = this.cur();
+    if (t.type !== TT.KEYWORD) {
+      throw new ParseError(`Parser: expected declaration keyword at ${t.pos}`);
+    }
+    switch (t.value) {
+      case 'space': return this.parseSpace();
+      case 'constraint': return this.parseConstraint();
+      case 'eigenstate': return this.parseEigenstate();
+      case 'contract': return this.parseContract();
+      case 'service': return this.parseService();
+      case 'quantity': return this.parseQuantity();
+      case 'law': return this.parseLaw();
+      case 'store': return this.parseStore();
+      case 'capability': return this.parseCapability();
+      case 'scope': return this.parseScope();
+      case 'budget': return this.parseBudget();
+      case 'fn': return this.parseFn(false);
+      case 'task': return this.parseFn(true);
+      default:
+        throw new ParseError(`Parser: unknown declaration '${t.value}' at ${t.pos}`);
+    }
+  }
+
+  // ---- design-space core ----
+  parseSpace() {
+    this.expectKw('space');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const dims = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      dims.push(this.parseDim());
+      this.optPunct(',');
+    }
+    this.expectPunct('}');
+    return { kind: 'Space', name, dims };
+  }
+
+  parseDim() {
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct(':');
+    const typ = this.parseDimType();
+    let bounds = null;
+    // enum dims carry their variants in { }, so they have no bounds
+    if (!(typ && typ.enum)) {
+      this.expectKw('in');
+      bounds = this.parseBounds();
+    }
+    return { kind: 'Dim', name, type: typ, bounds };
+  }
+
+  parseDimType() {
+    const t = this.cur();
+    if (t.type === TT.KEYWORD && (t.value === 'real' || t.value === 'int' || t.value === 'bool')) {
+      this.eat();
+      return t.value;
+    }
+    if (t.type === TT.KEYWORD && t.value === 'enum') {
+      this.eat();
+      this.expectPunct('{');
+      const variants = [];
+      while (!this.at(TT.PUNCT, '}')) {
+        variants.push(this.expect(TT.IDENT).value);
+        this.optPunct(',');
+      }
+      this.expectPunct('}');
+      return { enum: variants };
+    }
+    throw new ParseError(`Parser: expected dim type at ${t.pos}`);
+  }
+
+  parseBounds() {
+    this.expectPunct('[');
+    const lo = this.parseExpr();
+    this.expectPunct(',');
+    const hi = this.parseExpr();
+    this.expectPunct(']');
+    return { lo, hi };
+  }
+
+  parseConstraint() {
+    this.expectKw('constraint');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const body = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      body.push(this.parseExpr());
+    }
+    this.expectPunct('}');
+    return { kind: 'Constraint', name, body };
+  }
+
+  parseEigenstate() {
+    this.expectKw('eigenstate');
+    this.expectPunct('{');
+    let space = null;
+    const subjectTo = [];
+    let objective = null;
+    let mode = 'pareto';
+    let limit = null;
+    let evidence = 'full';
+
+    while (!this.at(TT.PUNCT, '}')) {
+      const t = this.cur();
+      if (t.type === TT.KEYWORD && t.value === 'space') {
+        this.eat();
+        space = this.expect(TT.IDENT).value;
+      } else if (t.type === TT.KEYWORD && t.value === 'subject') {
+        this.eat();
+        this.expectKw('to');
+        this.expectPunct('[');
+        while (!this.at(TT.PUNCT, ']')) {
+          subjectTo.push(this.expect(TT.IDENT).value);
+          this.optPunct(',');
+        }
+        this.expectPunct(']');
+      } else if (t.type === TT.KEYWORD && (t.value === 'minimize' || t.value === 'maximize')) {
+        const dir = this.eat().value;
+        objective = { dir, expr: this.parseExpr() };
+      } else if (t.type === TT.KEYWORD && t.value === 'mode') {
+        this.eat();
+        mode = this.expectAnyKw().value;
+      } else if (t.type === TT.KEYWORD && t.value === 'limit') {
+        this.eat();
+        limit = this.parseExpr();
+      } else if (t.type === TT.KEYWORD && t.value === 'evidence') {
+        this.eat();
+        evidence = this.expectAnyKw().value;
+      } else {
+        throw new ParseError(`Parser: unexpected keyword in eigenstate '${t.value}' at ${t.pos}`);
+      }
+    }
+    this.expectPunct('}');
+    return { kind: 'Eigenstate', space, subjectTo, objective, mode, limit, evidence };
+  }
+
+  // ---- contract / service ----
+  parseContract() {
+    this.expectKw('contract');
+    const name = this.expect(TT.IDENT).value;
+    const params = this.at(TT.PUNCT, '(') ? this.parseParams() : [];
+    this.optPunct(')');
+    this.expectPunct('{');
+    let requires = null;
+    let ensures = null;
+    while (!this.at(TT.PUNCT, '}')) {
+      const t = this.cur();
+      if (t.type === TT.KEYWORD && t.value === 'requires') {
+        this.eat();
+        requires = this.parseExpr();
+      } else if (t.type === TT.KEYWORD && t.value === 'ensures') {
+        this.eat();
+        ensures = this.parseExpr();
+      } else {
+        throw new ParseError(`Parser: expected requires/ensures at ${t.pos}`);
+      }
+    }
+    this.expectPunct('}');
+    return { kind: 'Contract', name, params, requires, ensures };
+  }
+
+  parseService() {
+    this.expectKw('service');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const methods = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      methods.push(this.parseServiceMethod());
+    }
+    this.expectPunct('}');
+    return { kind: 'Service', name, methods };
+  }
+
+  parseServiceMethod() {
+    // methods may be declared with or without the `fn` keyword
+    if (this.at(TT.KEYWORD, 'fn')) this.eat();
+    const name = this.expect(TT.IDENT).value;
+    let params = [];
+    if (this.at(TT.PUNCT, '(')) {
+      this.eat(); // consume '('
+      params = this.parseParams();
+      this.expectPunct(')');
+    }
+    let ret = 'void';
+    if (this.at(TT.PUNCT, '->')) {
+      this.eat();
+      ret = this.parseTypeRef();
+    }
+    this.expectPunct('{');
+    const body = this.parseBlock();
+    this.expectPunct('}');
+    return { name, params, ret, body };
+  }
+
+  parseTypeRef() {
+    const t = this.cur();
+    if (t.type === TT.KEYWORD && (t.value === 'real' || t.value === 'int' || t.value === 'bool')) {
+      this.eat();
+      return t.value;
+    }
+    if (t.type === TT.IDENT) {
+      this.eat();
+      return t.value;
+    }
+    throw new ParseError(`Parser: expected type at ${t.pos}`);
+  }
+
+  // ---- 2501-grade declarations ----
+  parseQuantity() {
+    this.expectKw('quantity');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const dims = [];
+    const facts = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      const t = this.cur();
+      if (t.type === TT.KEYWORD && t.value === 'dimension') {
+        this.eat();
+        dims.push(this.parseDimension());
+      } else {
+        facts.push(this.parseFact());
+      }
+    }
+    this.expectPunct('}');
+    return { kind: 'Quantity', name, dims, facts };
+  }
+
+  parseDimension() {
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct(':');
+    const expr = this.parseExpr();
+    return { name, expr };
+  }
+
+  parseFact() {
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('=');
+    const expr = this.parseExpr();
+    let unit = null;
+    if (this.at(TT.IDENT)) unit = this.eat().value;
+    this.optSemi();
+    return { name, expr, unit };
+  }
+
+  parseLaw() {
+    this.expectKw('law');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    let target = null;
+    let form = null;
+    let tolerance = null;
+    while (!this.at(TT.PUNCT, '}')) {
+      const t = this.cur();
+      if (t.type === TT.KEYWORD && t.value === 'tolerance') {
+        this.eat();
+        tolerance = this.parseExpr();
+      } else if (target === null) {
+        target = this.expect(TT.IDENT).value;
+        this.expectPunct('=');
+        form = this.parseExpr();
+      } else {
+        throw new ParseError(`Parser: unexpected token in law at ${t.pos}`);
+      }
+    }
+    this.expectPunct('}');
+    return { kind: 'Law', name, target, form, tolerance };
+  }
+
+  parseStore() {
+    this.expectKw('store');
+    const name = this.expect(TT.IDENT).value;
+    let chained = true;
+    // optional `chained` modifier before the body
+    if (this.at(TT.KEYWORD, 'chained')) {
+      this.eat();
+      chained = true;
+      if (this.at(TT.PUNCT, '(')) {
+        this.eat();
+        chained = this.parseExpr();
+        this.expectPunct(')');
+      }
+    }
+    this.expectPunct('{');
+    const records = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      const t = this.cur();
+      if (t.type === TT.KEYWORD && t.value === 'record') {
+        this.eat();
+        const rname = this.expect(TT.IDENT).value;
+        this.expectPunct('=');
+        const rexpr = this.parseExpr();
+        records.push({ name: rname, expr: rexpr });
+        this.optSemi();
+      } else {
+        throw new ParseError(`Parser: unexpected token in store at ${t.pos}`);
+      }
+    }
+    this.expectPunct('}');
+    return { kind: 'Store', name, chained, records };
+  }
+
+  parseCapability() {
+    this.expectKw('capability');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const grants = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      grants.push(this.parseGrant());
+    }
+    this.expectPunct('}');
+    return { kind: 'Capability', name, grants };
+  }
+
+  parseGrant() {
+    const name = this.expect(TT.IDENT).value;
+    let arg = null;
+    if (this.at(TT.PUNCT, '(')) {
+      this.eat();
+      arg = this.parseExpr();
+      this.expectPunct(')');
+    }
+    return { name, arg };
+  }
+
+  parseScope() {
+    this.expectKw('scope');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('{');
+    const capabilities = [];
+    const body = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      const t = this.cur();
+      if (t.type === TT.KEYWORD && t.value === 'capability') {
+        this.eat();
+        capabilities.push(this.expect(TT.IDENT).value);
+      } else {
+        body.push(this.parseStmt());
+      }
+    }
+    this.expectPunct('}');
+    return { kind: 'Scope', name, capabilities, body };
+  }
+
+  parseBudget() {
+    this.expectKw('budget');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('=');
+    const limit = this.parseExpr();
+    this.optSemi();
+    return { kind: 'Budget', name, limit };
+  }
+
+  // ---- functions / tasks ----
+  parseFn(isTask) {
+    this.eat(); // fn or task
+    const name = this.expect(TT.IDENT).value;
+    let params = [];
+    if (this.at(TT.PUNCT, '(')) {
+      this.eat(); // consume '('
+      params = this.parseParams();
+      this.expectPunct(')');
+    }
+    let ret = null;
+    if (this.at(TT.PUNCT, '->')) {
+      this.eat();
+      ret = this.parseTypeRef();
+    }
+    this.expectPunct('{');
+    const body = this.parseBlock();
+    this.expectPunct('}');
+    return { kind: isTask ? 'Task' : 'Fn', name, params, ret, body };
+  }
+
+  parseParams() {
+    const params = [];
+    while (!this.at(TT.PUNCT, ')')) {
+      const name = this.expect(TT.IDENT).value;
+      this.expectPunct(':');
+      const type = this.parseTypeRef();
+      params.push({ name, type });
+      this.optPunct(',');
+    }
+    return params;
+  }
+
+  // ---- blocks & statements ----
+  parseBlock() {
+    const stmts = [];
+    while (!this.at(TT.PUNCT, '}') && !this.at(TT.EOF)) {
+      stmts.push(this.parseStmt());
+    }
+    return stmts;
+  }
+
+  parseStmt() {
+    const t = this.cur();
+    if (t.type === TT.KEYWORD) {
+      switch (t.value) {
+        case 'let': return this.parseLet();
+        case 'if': return this.parseIf();
+        case 'for': return this.parseFor();
+        case 'while': return this.parseWhile();
+        case 'return': {
+          this.eat();
+          const expr = this.at(TT.PUNCT, ';') ? null : this.parseExpr();
+          this.optSemi();
+          return { kind: 'Return', expr };
+        }
+        case 'race': return this.parseConcurrency('race');
+        case 'par': return this.parseConcurrency('par');
+        case 'provide': return this.parseProvide();
+        case 'admit': return this.parseAdmit();
+        case 'refuse': return this.parseRefuse();
+        case 'observe': return this.parseObserve();
+        case 'fit': return this.parseFit();
+        case 'replay': return this.parseReplay();
+        case 'eigenstate': return this.parseEigenstateStmt();
+        case 'print': {
+          this.eat();
+          const expr = this.parseExpr();
+          this.optSemi();
+          return { kind: 'PrintStmt', expr };
+        }
+        case 'space': return this.parseSpace();
+        case 'constraint': return this.parseConstraint();
+        case 'contract': return this.parseContract();
+        case 'service': return this.parseService();
+        default:
+          throw new ParseError(`Parser: unexpected keyword '${t.value}' at ${t.pos}`);
+      }
+    }
+    // assignment: Ident = expr
+    if (t.type === TT.IDENT && this.peek(1).type === TT.PUNCT && this.peek(1).value === '=') {
+      const name = this.eat().value;
+      this.eat(); // '='
+      const expr = this.parseExpr();
+      this.optSemi();
+      return { kind: 'Assign', name, expr };
+    }
+    const expr = this.parseExpr();
+    this.optSemi();
+    return { kind: 'ExprStmt', expr };
+  }
+
+  parseLet() {
+    this.expectKw('let');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('=');
+    const expr = this.parseExpr();
+    this.optSemi();
+    return { kind: 'Let', name, expr };
+  }
+
+  parseIf() {
+    this.expectKw('if');
+    if (this.at(TT.PUNCT, '(')) this.eat();
+    const test = this.parseExpr();
+    if (this.at(TT.PUNCT, ')')) this.eat();
+    this.expectPunct('{');
+    const then = this.parseBlock();
+    this.expectPunct('}');
+    let else_ = null;
+    if (this.at(TT.KEYWORD, 'else')) {
+      this.eat();
+      this.expectPunct('{');
+      else_ = this.parseBlock();
+      this.expectPunct('}');
+    }
+    return { kind: 'If', test, then, else_ };
+  }
+
+  parseFor() {
+    this.expectKw('for');
+    const name = this.expect(TT.IDENT).value;
+    this.expect(TT.KEYWORD, 'in');
+    let iter;
+    const lo = this.parseExpr();
+    if (this.at(TT.PUNCT, '..')) {
+      // range form: lo..hi
+      this.eat();
+      const hi = this.parseExpr();
+      iter = { kind: 'Range', lo, hi };
+    } else {
+      iter = lo;
+    }
+    this.expectPunct('{');
+    const body = this.parseBlock();
+    this.expectPunct('}');
+    return { kind: 'For', name, iter, body };
+  }
+
+  parseWhile() {
+    this.expectKw('while');
+    if (this.at(TT.PUNCT, '(')) this.eat();
+    const test = this.parseExpr();
+    if (this.at(TT.PUNCT, ')')) this.eat();
+    this.expectPunct('{');
+    const body = this.parseBlock();
+    this.expectPunct('}');
+    return { kind: 'While', test, body };
+  }
+
+  parseConcurrency(kind) {
+    this.eat(); // race / par
+    this.expectPunct('{');
+    const branches = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      branches.push(this.parseExpr());
+    }
+    this.expectPunct('}');
+    return { kind, branches };
+  }
+
+  parseProvide() {
+    this.expectKw('provide');
+    const name = this.expect(TT.IDENT).value;
+    this.optSemi();
+    return { kind: 'Provide', name };
+  }
+
+  parseAdmit() {
+    this.expectKw('admit');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('=');
+    const expr = this.parseExpr();
+    let unit = null;
+    if (this.at(TT.IDENT)) unit = this.eat().value;
+    this.optSemi();
+    return { kind: 'Admit', name, expr, unit };
+  }
+
+  parseRefuse() {
+    this.expectKw('refuse');
+    const name = this.expect(TT.IDENT).value;
+    this.expectPunct('=');
+    const expr = this.parseExpr();
+    let reason = null;
+    if (this.at(TT.IDENT)) reason = this.eat().value;
+    this.optSemi();
+    return { kind: 'Refuse', name, expr, reason };
+  }
+
+  parseObserve() {
+    this.expectKw('observe');
+    const id = this.expect(TT.IDENT).value;
+    this.expectPunct(':');
+    const pairs = [];
+    while (!this.at(TT.PUNCT, ';') && !this.at(TT.EOF)) {
+      const name = this.expect(TT.IDENT).value;
+      this.expectPunct('=');
+      const value = this.parseExpr();
+      let unit = null;
+      if (this.at(TT.IDENT)) unit = this.eat().value;
+      pairs.push({ name, value, unit });
+      if (this.at(TT.PUNCT, ',')) this.eat();
+      else break;
+    }
+    this.optSemi();
+    return { kind: 'Observe', id, pairs };
+  }
+
+  parseFit() {
+    this.expectKw('fit');
+    const target = this.expect(TT.IDENT).value;
+    this.expectKw('from');
+    const inputs = [];
+    while (!this.at(TT.PUNCT, ';') && !this.at(TT.EOF)) {
+      inputs.push(this.expect(TT.IDENT).value);
+      if (this.at(TT.PUNCT, ',')) this.eat();
+      else break;
+    }
+    this.optSemi();
+    return { kind: 'Fit', target, inputs };
+  }
+
+  parseReplay() {
+    this.expectKw('replay');
+    const store = this.expect(TT.IDENT).value;
+    this.optSemi();
+    return { kind: 'Replay', store };
+  }
+
+  parseEigenstateStmt() {
+    return this.parseEigenstate();
+  }
+
+  optSemi() {
+    if (this.at(TT.PUNCT, ';')) this.eat();
+  }
+
+  optPunct(op) {
+    if (this.at(TT.PUNCT, op)) this.eat();
+  }
+
+  // ---- expressions (precedence climbing) ----
+  parseExpr() { return this.parseOr(); }
+
+  parseOr() {
+    let left = this.parseAnd();
+    while (this.at(TT.PUNCT, '||')) {
+      this.eat();
+      left = { kind: 'Binary', op: '||', left, right: this.parseAnd() };
+    }
+    return left;
+  }
+
+  parseAnd() {
+    let left = this.parseEq();
+    while (this.at(TT.PUNCT, '&&')) {
+      this.eat();
+      left = { kind: 'Binary', op: '&&', left, right: this.parseEq() };
+    }
+    return left;
+  }
+
+  parseEq() {
+    let left = this.parseRel();
+    while (this.at(TT.PUNCT, '==') || this.at(TT.PUNCT, '!=')) {
+      const op = this.eat().value;
+      left = { kind: 'Binary', op, left, right: this.parseRel() };
+    }
+    return left;
+  }
+
+  parseRel() {
+    let left = this.parseAdd();
+    while (this.at(TT.PUNCT, '<') || this.at(TT.PUNCT, '>') ||
+           this.at(TT.PUNCT, '<=') || this.at(TT.PUNCT, '>=')) {
+      const op = this.eat().value;
+      left = { kind: 'Binary', op, left, right: this.parseAdd() };
+    }
+    return left;
+  }
+
+  parseAdd() {
+    let left = this.parseMul();
+    while (this.at(TT.PUNCT, '+') || this.at(TT.PUNCT, '-')) {
+      const op = this.eat().value;
+      left = { kind: 'Binary', op, left, right: this.parseMul() };
+    }
+    return left;
+  }
+
+  parseMul() {
+    let left = this.parseUnary();
+    while (this.at(TT.PUNCT, '*') || this.at(TT.PUNCT, '/') || this.at(TT.PUNCT, '%')) {
+      const op = this.eat().value;
+      left = { kind: 'Binary', op, left, right: this.parseUnary() };
+    }
+    return left;
+  }
+
+  parseUnary() {
+    if (this.at(TT.PUNCT, '-') || this.at(TT.PUNCT, '!')) {
+      const op = this.eat().value;
+      return { kind: 'Unary', op, operand: this.parseUnary() };
+    }
+    return this.parsePostfix();
+  }
+
+  parsePostfix() {
+    let expr = this.parsePrimary();
+    while (true) {
+      if (this.at(TT.PUNCT, '.')) {
+        this.eat();
+        expr = { kind: 'Field', object: expr, field: this.expect(TT.IDENT).value };
+      } else if (this.at(TT.PUNCT, '[')) {
+        this.eat();
+        const index = this.parseExpr();
+        this.expectPunct(']');
+        expr = { kind: 'Index', object: expr, index };
+      } else if (this.at(TT.PUNCT, '(')) {
+        this.eat();
+        const args = this.parseArgs();
+        this.expectPunct(')');
+        expr = { kind: 'Call', callee: expr, args };
+      } else {
+        break;
+      }
+    }
+    return expr;
+  }
+
+  parseArgs() {
+    const args = [];
+    while (!this.at(TT.PUNCT, ')')) {
+      args.push(this.parseExpr());
+      this.optPunct(',');
+    }
+    return args;
+  }
+
+  parsePrimary() {
+    const t = this.cur();
+    if (t.type === TT.NUMBER) {
+      this.eat();
+      return { kind: 'Number', value: Number(t.value) };
+    }
+    if (t.type === TT.STRING) {
+      this.eat();
+      return { kind: 'String', value: t.value };
+    }
+    if (t.type === TT.KEYWORD && t.value === 'true') {
+      this.eat();
+      return { kind: 'Bool', value: true };
+    }
+    if (t.type === TT.KEYWORD && t.value === 'false') {
+      this.eat();
+      return { kind: 'Bool', value: false };
+    }
+    if (t.type === TT.PUNCT && t.value === '(') {
+      this.eat();
+      const expr = this.parseExpr();
+      this.expectPunct(')');
+      return expr;
+    }
+    if (t.type === TT.IDENT) {
+      this.eat();
+      return { kind: 'Ident', name: t.value };
+    }
+    throw new ParseError(`Parser: unexpected token ${t.type} '${t.value}' at ${t.pos}`);
+  }
+
+  expectEOF() {
+    if (!this.at(TT.EOF)) {
+      const t = this.cur();
+      throw new ParseError(`Parser: trailing input '${t.value}' at ${t.pos}`);
+    }
+  }
+}

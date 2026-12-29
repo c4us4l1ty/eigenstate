@@ -1,0 +1,381 @@
+// Eigenstate — Runtime
+// Evaluator, services (dependency injection), contracts, structured
+// concurrency, and the state model. The canonical reference for Eigenstate
+// execution semantics.
+
+export class RuntimeError extends Error {
+  constructor(msg, pos) { super(msg); this.pos = pos; this.name = 'RuntimeError'; }
+}
+
+export class ContractError extends Error {
+  constructor(msg) { super(msg); this.name = 'ContractError'; }
+}
+
+// ---------------------------------------------------------------------------
+// Services — Blood-style replaceable dependencies
+// A function declares services it needs; tests provide a fake.
+// ---------------------------------------------------------------------------
+
+export class ServiceRegistry {
+  constructor() { this.services = new Map(); }
+  register(name, impl) { this.services.set(name, impl); }
+  provide(name, impl) { this.services.set(name, impl); }
+  has(name) { return this.services.has(name); }
+  get(name) {
+    if (!this.services.has(name)) {
+      throw new RuntimeError(`Service '${name}' not provided`);
+    }
+    return this.services.get(name);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Truthiness
+// ---------------------------------------------------------------------------
+
+export function truthy(v) {
+  return v !== false && v !== null && v !== undefined && v !== 0 && v !== '';
+}
+
+// ---------------------------------------------------------------------------
+// Expression evaluator (async — function calls return Promises)
+// ---------------------------------------------------------------------------
+
+export async function evalExpr(node, env, services, rt) {
+  switch (node.kind) {
+    case 'Number': return node.value;
+    case 'String': return node.value;
+    case 'Bool': return node.value;
+    case 'Ident': {
+      if (node.name === 'true') return true;
+      if (node.name === 'false') return false;
+      if (node.name in env) return env[node.name];
+      throw new RuntimeError(`Unbound identifier '${node.name}'`);
+    }
+    case 'Binary': return await evalBinary(node, env, services, rt);
+    case 'Unary': {
+      const v = await evalExpr(node.operand, env, services, rt);
+      return node.op === '-' ? -v : !v;
+    }
+    case 'Field': {
+      const obj = await evalExpr(node.object, env, services, rt);
+      if (obj === null || obj === undefined) {
+        throw new RuntimeError(`Cannot access field '${node.field}' on null`);
+      }
+      return obj[node.field];
+    }
+    case 'Index': {
+      const obj = await evalExpr(node.object, env, services, rt);
+      const idx = await evalExpr(node.index, env, services, rt);
+      return obj[idx];
+    }
+    case 'Call': return await evalCall(node, env, services, rt);
+    case 'Range': {
+      const lo = await evalExpr(node.lo, env, services, rt);
+      const hi = await evalExpr(node.hi, env, services, rt);
+      const out = [];
+      const step = 1;
+      if (lo <= hi) {
+        for (let i = lo; i <= hi; i += step) out.push(i);
+      } else {
+        for (let i = lo; i >= hi; i -= step) out.push(i);
+      }
+      return out;
+    }
+    default:
+      throw new RuntimeError(`Cannot evaluate node kind '${node.kind}'`);
+  }
+}
+
+async function evalBinary(node, env, services, rt) {
+  if (node.op === '&&') {
+    return truthy(await evalExpr(node.left, env, services, rt)) &&
+           truthy(await evalExpr(node.right, env, services, rt));
+  }
+  if (node.op === '||') {
+    return truthy(await evalExpr(node.left, env, services, rt)) ||
+           truthy(await evalExpr(node.right, env, services, rt));
+  }
+  const l = await evalExpr(node.left, env, services, rt);
+  const r = await evalExpr(node.right, env, services, rt);
+  switch (node.op) {
+    case '+': return l + r;
+    case '-': return l - r;
+    case '*': return l * r;
+    case '/': return l / r;
+    case '%': return l % r;
+    case '==': return l == r; // eslint-disable-line eqeqeq
+    case '!=': return l != r; // eslint-disable-line eqeqeq
+    case '<': return l < r;
+    case '>': return l > r;
+    case '<=': return l <= r;
+    case '>=': return l >= r;
+    default: throw new RuntimeError(`Unknown operator '${node.op}'`);
+  }
+}
+
+async function evalCall(node, env, services, rt) {
+  let fn;
+  if (node.callee.kind === 'Ident') {
+    fn = rt.lookupFn(node.callee.name);
+    if (!fn) throw new RuntimeError(`Unknown function '${node.callee.name}'`);
+  } else if (node.callee.kind === 'Field') {
+    const obj = await evalExpr(node.callee.object, env, services, rt);
+    fn = obj[node.callee.field];
+    if (typeof fn !== 'function') {
+      throw new RuntimeError(`'${node.callee.field}' is not callable`);
+    }
+    const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+    return fn.apply(obj, args);
+  } else {
+    throw new RuntimeError('Invalid call target');
+  }
+  const args = await Promise.all(node.args.map((a) => evalExpr(a, env, services, rt)));
+  return await rt.callFn(fn, args, env, services);
+}
+
+// ---------------------------------------------------------------------------
+// Statement evaluator
+// ---------------------------------------------------------------------------
+
+// A thrown "return" signal.
+export class ReturnSignal {
+  constructor(value) { this.value = value; }
+}
+
+export async function evalStmt(node, env, services, rt) {
+  switch (node.kind) {
+    case 'Let': {
+      env[node.name] = await evalExpr(node.expr, env, services, rt);
+      return null;
+    }
+    case 'Assign': {
+      env[node.name] = await evalExpr(node.expr, env, services, rt);
+      return null;
+    }
+    case 'ExprStmt':
+      return await evalExpr(node.expr, env, services, rt);
+
+    case 'PrintStmt':
+      console.log(await evalExpr(node.expr, env, services, rt));
+      return null;
+
+    case 'Return':
+      throw new ReturnSignal(node.expr !== null ? await evalExpr(node.expr, env, services, rt) : null);
+
+    case 'If': {
+      const test = truthy(await evalExpr(node.test, env, services, rt));
+      if (test) {
+        for (const s of node.then) await evalStmt(s, env, services, rt);
+      } else if (node.else_) {
+        for (const s of node.else_) await evalStmt(s, env, services, rt);
+      }
+      return null;
+    }
+
+    case 'For': {
+      const iter = await evalExpr(node.iter, env, services, rt);
+      for (const item of iter) {
+        env[node.name] = item;
+        for (const s of node.body) await evalStmt(s, env, services, rt);
+      }
+      return null;
+    }
+
+    case 'While': {
+      while (truthy(await evalExpr(node.test, env, services, rt))) {
+        for (const s of node.body) await evalStmt(s, env, services, rt);
+      }
+      return null;
+    }
+
+    case 'Race':
+      return await runRace(node.branches, env, services, rt);
+
+    case 'Par':
+      return await runPar(node.branches, env, services, rt);
+
+    case 'Provide':
+      return null;
+
+    case 'Admit':
+      return await rt.admit(node, env, services);
+
+    case 'Refuse':
+      return await rt.refuse(node, env, services);
+
+    case 'Observe':
+      return await rt.observe(node, env, services);
+
+    case 'Fit':
+      return await rt.fit(node, env, services);
+
+    case 'Replay':
+      return await rt.replay(node, env, services);
+
+    case 'Scope':
+      return await rt.runScope(node, env, services);
+
+    case 'Eigenstate':
+      return null; // handled by the solver at program level
+
+    default:
+      throw new RuntimeError(`Cannot execute statement kind '${node.kind}'`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Structured concurrency — race / par
+// ---------------------------------------------------------------------------
+
+async function runRace(branches, env, services, rt) {
+  let firstValue = undefined;
+  let firstSet = false;
+  const settled = { value: false };
+  const results = branches.map(async (b) => {
+    if (settled.value) return undefined;
+    const v = await evalExpr(b, env, services, rt);
+    if (!firstSet && v !== undefined && v !== null && v !== false) {
+      firstSet = true;
+      firstValue = v;
+      settled.value = true;
+    }
+    return v;
+  });
+  await Promise.all(results);
+  return firstValue;
+}
+
+async function runPar(branches, env, services, rt) {
+  return await Promise.all(
+    branches.map((b) => evalExpr(b, env, services, rt))
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Function invocation
+// ---------------------------------------------------------------------------
+
+export async function callFn(fn, args, callerEnv, services, rt) {
+  if (fn && fn.__eigenstate) {
+    const env = {};
+    fn.params.forEach((p, i) => { env[p.name] = args[i]; });
+    try {
+      for (const s of fn.body) {
+        await evalStmt(s, env, services, rt);
+      }
+      return undefined;
+    } catch (e) {
+      if (e instanceof ReturnSignal) return e.value;
+      throw e;
+    }
+  }
+  if (typeof fn === 'function') return fn(...args);
+  throw new RuntimeError('Attempted to call a non-function');
+}
+
+// ---------------------------------------------------------------------------
+// Runtime context
+// ---------------------------------------------------------------------------
+
+export class Runtime {
+  constructor() {
+    this.fns = new Map();
+    this.spaces = new Map();
+    this.constraints = new Map();
+    this.contracts = new Map();
+    this.services = new ServiceRegistry();
+    this.states = new Map();       // state cells
+    this.transforms = new Map();   // transform declarations
+    this.laws = new Map();         // law declarations
+    this.stores = new Map();       // store declarations (chained logs)
+    this.capabilities = new Map(); // capability declarations
+    this.admitted = new Map();     // admitted facts / quantities
+    this.refused = [];             // refused statements (negative knowledge)
+    this.observations = new Map(); // observation id -> pairs
+    this.budgets = new Map();      // budget declarations
+    // thermodynamic accounting accumulators
+    this.thermo = { ops: 0, bitsErased: 0, minHeat: 0, measured: 0, T: 300 };
+  }
+
+  lookupFn(name) { return this.fns.get(name); }
+
+  callFn(fn, args, env, services) {
+    return callFn(fn, args, env, services, this);
+  }
+
+  // ---- thermodynamic accounting ----
+  // Count an irreversible erasure of `bits` bits at temperature T.
+  recordErasure(bits, T = this.thermo.T) {
+    this.thermo.ops += 1;
+    this.thermo.bitsErased += bits;
+    // Landauer minimum heat: k_B * T * ln(2) per bit
+    const kB = 1.380649e-23;
+    this.thermo.minHeat += bits * kB * T * Math.LN2;
+  }
+
+  // ---- 2501-grade primitives (default impls; overridden by program.mjs) ----
+  async admit(node, env, services) {
+    const value = await evalExpr(node.expr, env, services, this);
+    this.admitted.set(node.name, { value, unit: node.unit, node });
+    this.recordErasure(1); // admitting a new fact erases the "unknown" state
+    return value;
+  }
+
+  async refuse(node, env, services) {
+    const value = await evalExpr(node.expr, env, services, this);
+    this.refused.push({ name: node.name, value, reason: node.reason });
+    this.recordErasure(1);
+    return value;
+  }
+
+  async observe(node, env, services) {
+    const pairs = [];
+    for (const p of node.pairs) {
+      pairs.push({
+        name: p.name,
+        value: await evalExpr(p.value, env, services, this),
+        unit: p.unit,
+      });
+    }
+    this.observations.set(node.id, pairs);
+    return pairs;
+  }
+
+  fit(node, env, services) {
+    // Delegated to the law-fitting search; returns admissible laws.
+    return this.fitLaws(node, env, services);
+  }
+
+  fitLaws(node, env, services) {
+    // Placeholder: the full law-fitting search lives in the solver. Here we
+    // return the observations that the fit should consider.
+    const obs = [];
+    for (const [id, pairs] of this.observations) {
+      const relevant = pairs.filter((p) => node.inputs.includes(p.name));
+      if (relevant.length > 0) obs.push({ id, pairs: relevant });
+    }
+    return { target: node.target, inputs: node.inputs, observations: obs };
+  }
+
+  replay(node, env, services) {
+    const store = this.stores.get(node.store);
+    if (!store) throw new RuntimeError(`Unknown store '${node.store}'`);
+    return store.replay();
+  }
+
+  async runScope(node, env, services) {
+    const granted = new Set(node.capabilities);
+    const scopedServices = new ServiceRegistry();
+    for (const cap of granted) {
+      if (this.capabilities.has(cap)) {
+        scopedServices.register(cap, this.capabilities.get(cap));
+      }
+    }
+    const scopeEnv = { ...env };
+    for (const s of node.body) {
+      await evalStmt(s, scopeEnv, scopedServices, this);
+    }
+    return null;
+  }
+}

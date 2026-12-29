@@ -1,0 +1,32 @@
+{
+  "name": "eigenstate",
+  "version": "0.2.0",
+  "description": "Eigenstate: a computational language in which meaning, correctness, resources, implementation, and optimization are jointly represented and continuously improved. State-and-transformation model, design-space search, admission gates, dimensional quantities, and Landauer-aware reversible execution.",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "bin": {
+    "eigenstate": "bin/eigenstate.mjs"
+  },
+  "scripts": {
+    "eigenstate": "node bin/eigenstate.mjs",
+    "run": "node bin/eigenstate.mjs run",
+    "check": "node bin/eigenstate.mjs check",
+    "solve": "node bin/eigenstate.mjs solve",
+    "compile": "node bin/eigenstate.mjs compile",
+    "test": "node --test tests/"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin",
+    "src",
+    "lib",
+    "examples",
+    "docs"
+  ],
+  "dependencies": {
+    "@rustbin/rust-std-1.88.0-x86_64-unknown-linux-gnu": "^1.88.0",
+    "@rustbin/rustc-1.88.0-x86_64-unknown-linux-gnu": "^1.88.0"
+  }
+}

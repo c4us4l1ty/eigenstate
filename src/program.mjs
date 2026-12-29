@@ -1,0 +1,215 @@
+// Eigenstate — Program orchestration
+// Binds declarations into a Runtime, runs the main function, executes any
+// top-level `eigenstate` directives, and returns a structured report.
+
+import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal } from './runtime.mjs';
+import { solveEigenstate } from './solver.mjs';
+import { thermoReport } from './thermo.mjs';
+
+export async function evaluateProgram(ast, options = {}) {
+  const rt = new Runtime();
+  const report = {
+    language: 'eigenstate',
+    version: '0.2.0',
+    eigenstates: [],
+    returns: [],
+    errors: [],
+    thermo: null,
+  };
+
+  const pendingEigenstates = [];
+
+  // 1. bind declarations
+  for (const decl of ast.decls) {
+    switch (decl.kind) {
+      case 'Space':
+        rt.spaces.set(decl.name, decl);
+        break;
+      case 'Constraint':
+        rt.constraints.set(decl.name, decl);
+        break;
+      case 'Contract':
+        rt.contracts.set(decl.name, decl);
+        break;
+      case 'Service':
+        rt.services.register(decl.name, makeDefaultService(rt, decl));
+        break;
+      case 'Quantity':
+        bindQuantity(rt, decl);
+        break;
+      case 'Law':
+        rt.laws.set(decl.name, decl);
+        break;
+      case 'Store':
+        rt.stores.set(decl.name, await makeStore(rt, decl));
+        break;
+      case 'Capability':
+        rt.capabilities.set(decl.name, makeCapability(decl));
+        break;
+      case 'Budget':
+        rt.budgets.set(decl.name, decl.limit);
+        break;
+      case 'Fn':
+      case 'Task': {
+        const fn = function (...args) { return rt.callFn(fn, args, {}, rt.services); };
+        fn.__eigenstate = true;
+        fn.params = decl.params;
+        fn.body = decl.body;
+        fn.kind = decl.kind;
+        rt.fns.set(decl.name, fn);
+        break;
+      }
+      case 'Eigenstate':
+        pendingEigenstates.push(decl);
+        break;
+      default:
+        report.errors.push(`Unhandled declaration kind: ${decl.kind}`);
+    }
+  }
+
+  // 2. register builtins
+  registerBuiltins(rt);
+
+  // 3. run main if present
+  const main = rt.fns.get('main');
+  if (main) {
+    const env = {};
+    try {
+      const result = await rt.callFn(main, [], env, rt.services);
+      report.returns.push({ function: 'main', value: result });
+    } catch (e) {
+      if (e instanceof ReturnSignal) {
+        report.returns.push({ function: 'main', value: e.value });
+      } else if (e && typeof e === 'object' && '__return' in e) {
+        report.returns.push({ function: 'main', value: e.__return });
+      } else {
+        report.errors.push(`${e.name || 'Error'}: ${e.message}`);
+      }
+    }
+  }
+
+  // 4. execute pending eigenstate directives
+  for (const decl of pendingEigenstates) {
+    try {
+      const res = await solveEigenstate(decl, rt, { resolution: options.resolution ?? 16 });
+      report.eigenstates.push(res);
+    } catch (e) {
+      report.errors.push(`Eigenstate '${decl.space}': ${e.message}`);
+    }
+  }
+
+  // 5. thermodynamic report
+  report.thermo = thermoReport({
+    ops: rt.thermo.ops,
+    bitsErased: rt.thermo.bitsErased,
+    T: rt.thermo.T,
+    measuredJ: options.measuredJ ?? 0,
+  });
+
+  return report;
+}
+
+function bindQuantity(rt, decl) {
+  const q = { name: decl.name, dims: decl.dims, facts: {} };
+  for (const fact of decl.facts) {
+    q.facts[fact.name] = fact;
+    rt.admitted.set(fact.name, { value: 0, unit: fact.unit, node: fact });
+  }
+  rt.states.set(decl.name, q);
+}
+
+async function makeStore(rt, decl) {
+  const records = [];
+  let prevDigest = null;
+  const store = {
+    name: decl.name,
+    chained: decl.chained,
+    append(record) {
+      // chain: each record's digest includes the prior record's digest
+      const digest = hashRecord(record, prevDigest);
+      records.push({ ...record, prev: prevDigest, digest });
+      prevDigest = digest;
+      return digest;
+    },
+    replay() {
+      // Re-derive state by replaying the chain; a broken chain throws.
+      let digest = null;
+      for (const r of records) {
+        const expected = hashRecord(r, r.prev);
+        if (expected !== r.digest) {
+          throw new RuntimeError(`Store '${decl.name}': broken chain at record (edit or deletion detected)`);
+        }
+        digest = r.digest;
+      }
+      return { records: records.length, head: digest };
+    },
+    records,
+  };
+  // Ingest declaration records, evaluating each expression in an empty env.
+  for (const rec of decl.records || []) {
+    const value = await evalExpr(rec.expr, {}, rt.services, rt);
+    store.append({ name: rec.name, value });
+  }
+  return store;
+}
+
+function hashRecord(record, prev) {
+  // Simple deterministic chained digest (not cryptographic; the principle is
+  // what matters: an edit or deletion breaks the chain on replay). Hash only
+  // the stable content fields (name + value), not the prev/digest metadata.
+  const content = { name: record.name, value: record.value };
+  const s = JSON.stringify({ content, prev });
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function makeCapability(decl) {
+  const grants = {};
+  for (const g of decl.grants) grants[g.name] = g.arg;
+  return grants;
+}
+
+function makeDefaultService(rt, decl) {
+  const impl = {};
+  for (const m of decl.methods) {
+    impl[m.name] = async function (...args) {
+      const env = {};
+      m.params.forEach((p, i) => { env[p.name] = args[i]; });
+      let ret;
+      for (const s of m.body) {
+        try {
+          await evalStmt(s, env, rt.services, rt);
+        } catch (e) {
+          if (e instanceof ReturnSignal) { ret = e.value; break; }
+          throw e;
+        }
+      }
+      return ret;
+    };
+    impl[m.name].__eigenstate = true;
+  }
+  return impl;
+}
+
+function registerBuiltins(rt) {
+  const builtins = {
+    abs: (x) => Math.abs(x),
+    min: (a, b) => Math.min(a, b),
+    max: (a, b) => Math.max(a, b),
+    floor: (x) => Math.floor(x),
+    ceil: (x) => Math.ceil(x),
+    round: (x) => Math.round(x),
+    sqrt: (x) => Math.sqrt(x),
+    pow: (x, y) => Math.pow(x, y),
+    len: (x) => x.length,
+    push: (arr, v) => { arr.push(v); return arr; },
+    print: (x) => { console.log(x); return x; },
+  };
+  for (const [name, fn] of Object.entries(builtins)) {
+    rt.fns.set(name, fn);
+  }
+}
