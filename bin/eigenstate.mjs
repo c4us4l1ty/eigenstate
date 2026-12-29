@@ -17,14 +17,18 @@
 // (`cargo run`). This CLI speaks the general v0.2 language. Feeding a v0.1
 // file here produces a targeted diagnostic instead of a parse error.
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
-import { compileNative } from '../src/codegen/native.mjs';
+import { compileNative, detectRustc } from '../src/codegen/native.mjs';
 import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
+import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
+import { guide, guideIndex } from '../src/guide.mjs';
+
+const CLI_VERSION = '0.2.0';
 
 function main(argv) {
   const args = argv.slice(2);
@@ -42,6 +46,8 @@ function main(argv) {
     case 'compile': return compileCmd(rest);
     case 'esir': return esirCmd(rest);
     case 'lineage': return lineageCmd(rest);
+    case 'doctor': return doctorCmd(rest);
+    case 'guide': return guideCmd(rest);
     case '-h':
     case '--help':
       usage();
@@ -75,7 +81,16 @@ Usage:
   eigenstate esir <file.es> [--json]
      Check, then print the ESIR semantic graph: transforms, dependencies,
      effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
-     Needs a Rust toolchain on PATH or the @rustbin packages (npm install).
+  eigenstate doctor [--json]
+     Report the environment and the exact capability matrix: interpreter,
+     native toolchain, what the backend lowers/refuses, and the fast test loop.
+  eigenstate guide [topic] [--json]
+     Offline, curated guide (topics: ${guideIndex().map((t) => t.name).join(', ')}).
+     Written for people and for coding agents that cannot read three specs first.
+
+For agents: also see skills/eigenstate/SKILL.md and AGENTS.md. The check
+command with --json returns stable diagnostic codes, lines and fixes, plus
+whether the native backend lowers the program.
 
 The line-oriented v0.1 orbit-lab dialect (examples/kepler_period.es) is
 evaluated by the Rust binary instead: cargo run -- examples/kepler_period.es
@@ -118,35 +133,68 @@ function looksLikeOrbitLabV01(src) {
   return sawDesign && sawLaw;
 }
 
-function loadProgram(file) {
+/**
+ * Read and parse, returning the failure as data instead of exiting.
+ * `check --json` has to be able to report a parse error as a record; printing
+ * prose and calling process.exit() from the loader made that impossible.
+ */
+function readProgram(file) {
   let src;
   try {
     src = readFileSync(file, 'utf8');
   } catch (e) {
-    console.error(`Cannot read ${file}: ${e.message}`);
-    process.exit(1);
+    return {
+      error: {
+        severity: 'error', code: 'ES0100', category: 'parse',
+        message: `cannot read ${file}: ${e.message}`, fix: null, line: null, file,
+      },
+    };
   }
   if (looksLikeOrbitLabV01(src)) {
-    console.error(`${file} is in the v0.1 orbit-lab dialect (line-oriented .es).`);
-    console.error('Evaluate it with the Rust orbit-lab binary instead:');
-    console.error(`  cargo run -- ${file}`);
-    console.error('This CLI (run/check/solve/compile) speaks the general v0.2 language.');
-    process.exit(1);
+    return {
+      error: {
+        severity: 'error', code: 'ES0100', category: 'parse',
+        message: `${file} is in the v0.1 orbit-lab dialect (line-oriented .es); `
+          + 'this CLI (run/check/solve/compile) speaks the general v0.2 language',
+        fix: `cargo run -- ${file}`, line: null, file,
+      },
+    };
   }
   try {
-    return parse(src);
+    return { ast: parse(src) };
   } catch (e) {
-    console.error(`PARSE FAILED in ${file}: ${e.message}`);
+    return { error: parseDiagnostic(e, file) };
+  }
+}
+
+function loadProgram(file) {
+  const read = readProgram(file);
+  if (read.error) {
+    console.error(formatDiagnostic(read.error, file));
+    if (read.error.fix && read.error.fix.startsWith('cargo run')) {
+      console.error('Evaluate it with the Rust orbit-lab binary instead:');
+      console.error(`  ${read.error.fix}`);
+    }
     process.exit(1);
+  }
+  return read.ast;
+}
+
+/** Human-readable diagnostic block, one record per error, fix on its own line. */
+function printDiagnostics(file, diagnostics) {
+  for (const d of diagnostics) {
+    const where = Number.isInteger(d.line) ? `${file}:${d.line}` : file;
+    console.error(`  ${where}  ${d.code}  ${d.message}`);
+    if (d.fix) console.error(`      fix: ${d.fix}`);
   }
 }
 
 function enforceCheck(ast, file) {
-  const { errors, warnings } = checkProgram(ast);
+  const { errors, warnings, diagnostics } = checkProgram(ast);
   for (const w of warnings) console.error(`warning: ${w}`);
   if (errors.length > 0) {
     console.error(`CHECK FAILED in ${file} (${errors.length} error(s)):`);
-    for (const e of errors) console.error(`  - ${e}`);
+    printDiagnostics(file, diagnostics);
     process.exit(1);
   }
   return ast;
@@ -175,37 +223,134 @@ async function runCmd(args) {
     // binary's (tests/differential.test.mjs).
     printReport(report);
   }
-  if (report.errors.length > 0) process.exit(1);
+  if (report.errors.length > 0) {
+    // A failure must be visible even in `--quiet`: exiting 1 with nothing on
+    // stderr is the least debuggable outcome there is. The report still prints
+    // the same errors once when it is not quiet.
+    if (flags.quiet) for (const e of report.errors) console.error(e);
+    process.exit(1);
+  }
 }
 
 async function checkCmd(args) {
-  const { files } = parseFlags(args);
+  const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('check: missing <file.es>'); process.exit(1); }
-  const ast = loadProgram(files[0]);
-  const { errors, warnings } = checkProgram(ast);
-  for (const w of warnings) console.log(`warning: ${w}`);
-  if (errors.length > 0) {
-    console.error(`CHECK FAILED in ${files[0]} (${errors.length} error(s)):`);
-    for (const e of errors) console.error(`  - ${e}`);
+  const file = files[0];
+  const read = readProgram(file);
+
+  // A parse failure is still a check result, and agents need it in the same
+  // shape as every other failure rather than as prose on stderr.
+  if (read.error) {
+    if (flags.json) {
+      console.log(JSON.stringify(checkPayload(file, null, null, [read.error], [], 1), null, 1));
+    } else {
+      console.error(`CHECK FAILED in ${file}:`);
+      printDiagnostics(file, [read.error]);
+    }
     process.exit(1);
   }
-  console.log(`OK: checked ${files[0]} (${ast.decls.length} declaration(s), no errors)`);
-  // Declaration status comes from ESIR (docs/ESIR-v0.2.md): the point is that
-  // a reader can see `law`/`contract` are merely registered, not checked.
-  const ir = buildEsir(ast, { source: files[0], checked: true });
-  for (const d of ast.decls) {
-    const status = statusForDecl(ir, d);
-    console.log(`  ${d.kind.padEnd(14)} ${(d.name || '').padEnd(28)} ${status}`);
+
+  const ast = read.ast;
+  const { errors, warnings, diagnostics } = checkProgram(ast);
+  let ir = null;
+  try {
+    // Built for a failed check too: what the native backend would refuse is
+    // still useful information next to the error that stopped the check.
+    ir = buildEsir(ast, { source: file, checked: errors.length === 0 });
+  } catch {
+    ir = null; // IR construction is total for parsed programs; keep going if not.
   }
-  const byStatus = new Map();
-  for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);
+
+  if (flags.json) {
+    console.log(JSON.stringify(
+      checkPayload(file, ast, ir, diagnostics, warnings, errors.length === 0 ? 0 : 1), null, 1));
+    if (errors.length > 0) process.exit(1);
+    return;
+  }
+
+  for (const w of warnings) console.log(`warning: ${w}`);
+  if (errors.length > 0) {
+    console.error(`CHECK FAILED in ${file} (${errors.length} error(s)):`);
+    printDiagnostics(file, diagnostics);
+    process.exit(1);
+  }
+  console.log(`OK: checked ${file} (${ast.decls.length} declaration(s), no errors)`);
+  // Declaration status comes from ESIR (docs/ESIR-v0.2.md): a reader can see
+  // which declarations are checked and which are merely registered
+  // (`contract`, `store`, `capability`).
+  if (!ir) {
+    // IR construction is supposed to be total for a parsed program; if it is
+    // not, saying so is better than the TypeError this used to throw (which
+    // buried the real construct). The program is still checked: the errors
+    // above are the answer, and this is a note about the report.
+    console.error('  ESIR: construction failed for this program — declaration status is unavailable (this is a bug; rerun with --json for details)');
+  }
+  for (const d of ir ? statusRows(ir, ast) : []) {
+    console.log(`  ${d.kind.padEnd(14)} ${(d.name || '').padEnd(28)} ${d.status}`);
+  }
+  if (!ir) return;
+  const byStatus = countBy(ir.obligations.map((o) => o.status));
   console.log(`  ESIR v${ir.esir}: ${ir.summary.transforms} transform(s), ` +
     `${ir.dependencies.length} dependency edge(s), obligations: ` +
-    [...byStatus.entries()].map(([k, v]) => `${v} ${k}`).join(', '));
+    Object.entries(byStatus).map(([k, v]) => `${v} ${k}`).join(', '));
   if (ir.module.inert.length) {
     console.log(`  registered but unenforced: ` +
       ir.module.inert.map((i) => `${i.kind}${i.name ? ' ' + i.name : ''}`).join(', '));
   }
+  // The native backend decides from the IR, so this answer costs nothing and
+  // saves the turn an agent would otherwise spend discovering it at `compile`.
+  const native = ir.support.native;
+  console.log(native.refused.length
+    ? `  native: refuses ${native.refused.join(', ')} — see 'compile --support'`
+    : '  native: lowers this program entirely');
+}
+
+function countBy(values) {
+  const out = {};
+  for (const v of values) out[v] = (out[v] || 0) + 1;
+  return out;
+}
+
+/** Declaration kind/name/status/line rows, shared by `check` text and JSON. */
+function statusRows(ir, ast) {
+  if (!ir || !ast) return [];
+  return ast.decls.map((d) => ({
+    kind: d.kind,
+    name: d.name || null,
+    status: statusForDecl(ir, d),
+    line: d.line ?? null,
+  }));
+}
+
+/** The `check --json` document. One shape for success, failure and parse error. */
+function checkPayload(file, ast, ir, diagnostics, warnings, exit) {
+  const native = ir ? ir.support.native : null;
+  return {
+    tool: 'eigenstate',
+    version: CLI_VERSION,
+    esir: ir ? ir.esir : null,
+    file,
+    ok: exit === 0,
+    exit,
+    diagnostics,
+    warnings,
+    declarations: statusRows(ir, ast),
+    obligations: ir ? countBy(ir.obligations.map((o) => o.status)) : {},
+    native: native
+      ? {
+        backend: 'native',
+        lowers: native.refused.length === 0,
+        refused: native.refused,
+        lowered: native.lowered,
+        inert: native.inert,
+      }
+      : null,
+    summary: {
+      declarations: ast ? ast.decls.length : 0,
+      transforms: ir ? ir.summary.transforms : 0,
+      dependencies: ir ? ir.dependencies.length : 0,
+    },
+  };
 }
 
 function statusForDecl(ir, d) {
@@ -214,7 +359,11 @@ function statusForDecl(ir, d) {
     Fn: `transform:${d.name}`, Task: `transform:${d.name}`,
     Constraint: `constraint:${d.name}`, Cost: `cost:${d.name}`,
   }[d.kind] || (d.kind === 'Eigenstate' ? `search:${d.space}:${d.mode}` : `${d.kind.toLowerCase()}:${d.name}`);
-  return ir.status[key] || 'registered';
+  // No silent default. `|| 'registered'` was here, which meant a declaration
+  // whose status the IR did not carry was printed as *registered* — the one
+  // status that reads as "parsed and ignored". A missing record is reported as
+  // missing; 'unknown' is not a status the lattice has, which is the point.
+  return ir.status[key] || 'unknown';
 }
 
 async function esirCmd(args) {
@@ -271,7 +420,9 @@ async function solveCmd(args) {
   }
   if (flags.json) {
     console.log(JSON.stringify(report.eigenstates, null, 2));
-  } else {
+  } else if (!flags.quiet) {
+    // `--quiet` prints only what the program itself printed. It used to be
+    // ignored entirely here, so `solve --quiet` printed the whole report.
     for (const es of report.eigenstates) {
       console.log(`\neigenstate search: ${es.space} (${es.mode})`);
       console.log(es.total === null
@@ -303,7 +454,15 @@ async function solveCmd(args) {
     }
     if (report.eigenstates.length === 0) console.log('(no eigenstate directives found)');
   }
-  if (report.errors.length > 0) process.exit(1);
+  if (report.errors.length > 0) {
+    // A runtime error under `solve` was invisible: the loop above prints
+    // searches, not errors, and this then exited 1 with nothing on stderr. A
+    // crossed budget, a false contract clause and an infeasible search all
+    // arrived as a bare exit code. The reason goes to stderr in every mode,
+    // including --quiet and --json.
+    for (const e of report.errors) console.error(e);
+    process.exit(1);
+  }
 }
 
 async function compileCmd(args) {
@@ -322,6 +481,17 @@ async function compileCmd(args) {
     const checked = enforceCheck(ast, files[0]);
     const ir = buildEsir(checked, { source: files[0], checked: true });
     const native = ir.support.native;
+    if (flags.json) {
+      console.log(JSON.stringify({
+        tool: 'eigenstate', version: CLI_VERSION, esir: ir.esir, file: files[0],
+        backend: 'rust',
+        lowers: native.refused.length === 0,
+        lowered: native.lowered,
+        inert: native.inert,
+        refused: native.refused,
+      }, null, 1));
+      return;
+    }
     console.log(`native backend (rust) on ${files[0]}:`);
     console.log(`  lowers:          ${native.lowered.join(', ')}`);
     console.log(`  inert:           ${native.inert.join(', ')}`);
@@ -352,6 +522,85 @@ async function compileCmd(args) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);
   }
+}
+
+async function doctorCmd(args) {
+  const { flags } = parseFlags(args);
+  const toolchain = detectRustc();
+  const { BACKEND_SUPPORT } = await import('../src/esir.mjs');
+  const native = BACKEND_SUPPORT.native;
+  const examples = existsSync(new URL('../examples', import.meta.url))
+    ? readdirSync(new URL('../examples', import.meta.url)).filter((f) => f.endsWith('.es')).sort()
+    : [];
+  const payload = {
+    tool: 'eigenstate',
+    version: CLI_VERSION,
+    node: process.version,
+    platform: `${process.platform}-${process.arch}`,
+    interpreter: 'ready',
+    esir: ESIR_VERSION,
+    toolchain: toolchain
+      ? { rustc: toolchain.rustc, version: toolchain.version, via: toolchain.via }
+      : null,
+    native: {
+      available: Boolean(toolchain),
+      backend: 'rust',
+      lowers: native.lowered || ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile'],
+      inert: native.inert,
+      refuses: [...Object.values(native.refusedKinds), ...Object.values(native.refusedBuiltins),
+        ...Object.values(native.refusedStrategies)].sort(),
+    },
+    loops: {
+      check: 'node bin/eigenstate.mjs check <file.es> --json',
+      solve: 'node bin/eigenstate.mjs solve <file.es>',
+      compile: 'node bin/eigenstate.mjs compile <file.es> --out /tmp/app',
+      fast: 'npm run test:fast',
+      full: 'npm test',
+    },
+    examples,
+  };
+  if (flags.json) {
+    console.log(JSON.stringify(payload, null, 1));
+    return;
+  }
+  console.log(`eigenstate ${CLI_VERSION} · node ${process.version} · ${payload.platform}`);
+  console.log(`  interpreter:     ready (reference semantics)`);
+  console.log(`  ESIR:            v${ESIR_VERSION}`);
+  console.log(toolchain
+    ? `  rustc:           ${toolchain.version} (via ${toolchain.via})`
+    : `  rustc:           not found — native compile unavailable (npm ci, or install Rust)`);
+  console.log(`  native backend:  ${toolchain ? 'ready' : 'unavailable'} (rust)`);
+  console.log(`  lowers:          ${payload.native.lowers.join(', ')}`);
+  console.log(`  refuses by name: ${payload.native.refuses.join(', ')}`);
+  console.log(`  fast loop:       npm run test:fast`);
+  console.log(`  full suite:      npm test`);
+  console.log(`  examples:        ${examples.length} file(s) in examples/`);
+  console.log(`  next:            node bin/eigenstate.mjs guide start`);
+}
+
+function guideCmd(args) {
+  const { flags, files } = parseFlags(args);
+  const name = files[0];
+  if (!name) {
+    if (flags.json) {
+      console.log(JSON.stringify({ tool: 'eigenstate', topics: guideIndex() }, null, 1));
+      return;
+    }
+    console.log('eigenstate guide — one topic at a time:');
+    for (const t of guideIndex()) console.log(`  ${t.name.padEnd(12)} ${t.title}`);
+    console.log('\nUsage: node bin/eigenstate.mjs guide <topic>   (--json for records)');
+    return;
+  }
+  const topic = guide(name);
+  if (!topic) {
+    console.error(`guide: unknown topic '${name}'; available: ${guideIndex().map((t) => t.name).join(', ')}`);
+    process.exit(1);
+  }
+  if (flags.json) {
+    console.log(JSON.stringify({ tool: 'eigenstate', ...topic }, null, 1));
+    return;
+  }
+  console.log(topic.body);
 }
 
 function printReport(report) {

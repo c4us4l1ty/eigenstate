@@ -25,7 +25,11 @@ deterministic IR:
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
-| `module.inert` | declarations with **no executable semantics** (`law`, `contract`, `budget`, `capability`, `quantity`, `store`, `scope`) |
+| `module.inert` | declarations with **no executable semantics** (`capability`, `store`, `scope`; `quantity` left this table in §1.17 — checked in the checker, no codegen — `budget` in §1.18 — lowered to a counter — `law` in §1.19 — lowered as a constraint — and `contract` in §1.20 — lowered as a check around the function) |
+| `module.quantities` | each `quantity`: name, dimension, unit, resolved type, checked constants with their values, status (§1.17) |
+| `module.budgets` | each `budget`: name, limit, status; the binding one bounds every search in the program (§1.18) |
+| `module.laws` | each `law`: invariant text, the searches that name it, status; its predicate is also in `module.constraints[]` with `origin: "law"` (§1.19) |
+| `module.contracts` | each `contract`: name, the function it constrains, both clause texts, status; the clauses are also on `module.transforms[].contract` (§1.20) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -298,7 +302,7 @@ same commit. It is now taken:
 - **One refusal table.** `src/esir.mjs` owns `BACKEND_SUPPORT` — the set of
   declaration kinds and builtins the native backend refuses (`admit`, `refuse`,
   `observe`, `fit`, `replay`, `provide`, `scope`, `race`, `par`, `service`,
-  `store`, `index`, and the `len`/`push` builtins over them) — plus
+  `store`, and the `len`/`push` builtins over them) — plus
   `backendRefusals(ast, backend)`, which returns the refused names in
   first-use order, deduplicated, and keeps the range-value check that refuses a
   range used as a value rather than as an iteration bound. The codegen module
@@ -417,10 +421,195 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   evidence record names a check by what the author wrote.
 - **Totality.** Every construct the parser can produce lowers or throws by name.
   That includes what the native backend refuses (`admit`, `observe`, `fit`,
-  `replay`, `refuse`, `provide`, service calls, index, range): ESIR describes the
+  `replay`, `refuse`, `provide`, service calls, range): ESIR describes the
   language, and a backend's refusal is a backend decision — which is why
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
+
+### 1.20 Contracts: two clauses, two obligations, one open proof
+
+`contract C for f { requires <bool>, ensures <bool> }` was the fourth
+register-only declaration in I1, and its clauses were checked in an *opaque*
+mode where a free identifier was tolerated — so `requires a` was accepted.
+
+- **The clauses travel with the transform.** `module.transforms[].contract`
+  carries the lowered `requires`/`ensures` expressions plus the text errors
+  quote, so a backend cannot enforce one clause and silently drop the other.
+  `module.contracts[]` lists `{name, function, requires, ensures, status}`.
+- **Two obligations, one proof.** `precondition` guards the body at every call;
+  `postcondition` describes every returned value; both are `runtime_checked`
+  with `both_engines` as the discharger. `proof` is `registered` with
+  discharger `none`: the clauses are checked on the arguments and results that
+  occur, and nothing proves them for all inputs.
+- **`status['contract:<name>']` is `runtime_checked`**, and `contract` leaves
+  `module.inert`.
+- **Refused rather than recorded** (`ES0405`): no target function, an unknown
+  target, a second contract for the same function, a parameter list that does
+  not match the function, no clause, or `ensures` on a function that returns
+  nothing.
+
+A contract is a runtime assertion layer with an honest status. It is **not**
+the prover that `docs/ARCHITECTURE-v1.md` §8 I3 describes, and the IR says so by
+keeping `proof` undischarged rather than by claiming a discharge it does not
+have.
+
+Hunting for a divergence here found one, and it was in the interpreter. A body
+that reassigns a parameter (`x = x + 10.0`) changes the bindings the body sees;
+the interpreter evaluated `ensures` in that mutated environment, so
+`ensures result <= x` compared the result against the *new* `x` and passed,
+while the binary — which keeps its own copy of the argument in the wrapper —
+failed on the same program. A postcondition is a statement about the arguments
+as passed and the value returned, so the interpreter now snapshots the arguments
+(`copyValue`, which is a copy for arrays too) before running the body and
+evaluates `ensures` against `{...args, result}`. Both engines give the same
+answer, and `tests/hunt.test.mjs` pins it.
+
+### 1.21 A search inside a function body: refused, not skipped
+
+`fn go() { eigenstate { ... } }` parsed, checked — and then did nothing. The
+interpreter's `evalStmt` had `case 'Eigenstate': return null` with the comment
+"handled by the solver at program level"; it was not, and `run` exited 0 having
+searched nothing and spent no budget. The ESIR builder had the matching hole
+(`case 'EigenstateStmt'`, a kind the parser never produces), so `check` died on
+`TypeError: Cannot read properties of null (reading 'obligations')` after
+printing `OK`.
+
+The construct is now **refused** (`ES0601`), for the reason it cannot be
+supported: a search statement returns no value any expression can read, so a
+nested search can only print a report entry — and no engine runs one. The
+refusal names the function and the fix (`declare the search at top level`). If
+an unchecked run reaches the statement anyway, the runtime throws instead of
+returning `null`. The IR still describes it (`module.searches[].in` names the
+enclosing function, and the status key is `search:<space>:<mode>@<fn>`), because
+`check --json` has to be useful *while* reporting the refusal, and
+`support.native.refused` lists it by name.
+
+### 1.19 Laws: a named predicate, and the obligation nobody discharges
+
+`law` was the third register-only declaration in I1. Its enforceable form is one
+predicate both engines can evaluate:
+
+```
+law L { invariant { <boolean over cfg> } }
+```
+
+- **One shape for predicates.** A law enters the IR where a predicate goes —
+  `module.constraints[]` — with `origin: "law"`, so a backend needs no second
+  path and `module.laws[]` carries only what is specific to it (the invariant
+  text and the searches that name it). The status key is `law:<name>` and is
+  `runtime_checked`, not `constraint:<name>`.
+- **Two obligations, deliberately unequal.** `law_invariant` is
+  `runtime_checked` with `both_engines` as the discharger: the predicate is
+  evaluated for every configuration each naming search visits, in the
+  interpreter and in the binary. `proof` is `registered` with discharger
+  `none`: nothing proves the invariant, so a true result covers the visited
+  configurations and no others. The proof obligation is *recorded*, which is the
+  difference between "not proved" and "not mentioned".
+- **The evidence names its origin.** `constraint_results[]` entries carry
+  `origin`, so a run record cannot be read as a `constraint` declaration when it
+  was a law.
+- **What is refused stays out of the IR**: an equation form, a two-state
+  `over (s, s2)` invariant, or a law no search names (`ES0404`).
+
+Two rendering defects surfaced while writing this section, both in the text the
+evidence shows for a check: parentheses were dropped from nested expressions
+(`60.0 - 0.1 * (cfg.altitude - 200.0)` was reported as
+`60 - 0.1 * cfg.altitude - 200`, a different predicate), and an int→real
+promotion inserted by the checker was printed as `(0 as ?)`. `describeExpr` is
+now precedence-aware and renders both inserted nodes as the expression the
+author wrote.
+
+### 1.18 Budgets: a resource bound the IR states and both engines count
+
+`budget name = N` was the third declaration in the "registered and ignored"
+list. It is now a bound: the program may evaluate at most `N` configurations,
+counted across all of its searches.
+
+- **One rule, three readers.** `src/budget.mjs` owns both the selection rule
+  (the binding budget is the smallest limit, ties by name) and the sentence
+  produced when it is crossed. The interpreter's search loop, the generated-Rust
+  search loop and the IR all call it — the engines cannot disagree about which
+  budget was hit or what to say.
+- **The counter is in the loop, in the same place.** Both engines increment
+  before a configuration is read; with a limit of `N` exactly `N` configurations
+  are evaluated, and the (N+1)-th stops the run with
+  `budget 'work': configuration limit N reached (the program would evaluate
+  configuration N+1)`.
+- **`module.budgets[]`** records `{name, limit, status}`, the status table
+  reports `budget:<name>` = `runtime_checked`, and the obligation record is
+  `resource_bound` with `both_engines` as the discharger.
+- **What it cannot bind is refused, not reinterpreted.** `certify` evaluates
+  boxes, so a budget beside it is `ES0403`; a budget in a program with no search
+  is `ES0403`; a limit that is not a positive integer literal is `ES0403`.
+
+Two refinements fell out of writing it down. An exhausted budget ends the run
+in both engines (the interpreter reports the crossing once and stops, matching
+the binary's exit), and `run --quiet` now prints the run's errors to stderr
+instead of exiting 1 silently.
+
+A later hunt found the same silence in a second place: `solve` printed the
+searches and then exited 1 on `report.errors` without ever printing them, so a
+crossed budget arrived as a bare exit code — and `solve` ignored `--quiet`
+altogether. Both are fixed: `--quiet` prints only what the program prints, and
+the errors go to stderr in every mode, including `--json`. The same hunt
+verified the sentence above about reuse: two identical searches over 17
+configurations cross a bound of 17 without `--cache` and fit inside it with the
+cache, because a reused result evaluates nothing (`tests/budgets.test.mjs`).
+
+### 1.17 Quantities: a type alias the IR can certify
+
+`quantity` used to be listed among the inert declarations: parsed, registered,
+never checked. It is now the first kind to leave that list under I1.
+
+- **One dimension, named by a unit.** `quantity delta_v { dimension speed: km/s }`
+  registers an alias: inside a type annotation, `real<delta_v>` is
+  `real<km/s>` — same dimension, same canonical unit. The checker validates the
+  spelling against the unit table, so the alias cannot mean nothing.
+- **Facts are constants.** `escape = 11.2 km/s` is folded at check time and
+  substituted where the name appears; a fact whose unit is the wrong dimension
+  or whose value is not a literal is refused at the declaration.
+- **The IR carries the claim.** `module.quantities[]` records
+  `{name, dimension, unit, type, facts[], status}`, the status table reports
+  `quantity:<name>` = `statically_checked`, and the obligation record names the
+  discharger (`type_checker`). A backend needs nothing new: constants are
+  numbers by the time a body is lowered, which is why `quantity` stays in
+  `support.native.inert` (no code) while no longer being `registered` (no
+  enforcement).
+
+What a quantity does *not* do is worth stating, because the natural next guess
+is wrong: it adds no arithmetic (units already carry dimensions), it is not a
+value, and it carries no tolerance. `budget` (§1.18) and `law` (§1.19) have
+since joined it as enforced declarations. What remains register-only in I1 is
+`contract` (needs a prover) and `store`/`scope` (need the persistence and
+isolation layers).
+
+### 1.16 Arrays: the first container, and what it changed in the IR
+
+Fixed arrays arrived with three new facts and one deletion:
+
+- **The type carries the length.** `typeToEsir` turns `[real<km>; 3]` into
+  `{base:'array', elem:{base:'real', dimension:'L'}, size:3}`, so a backend
+  emits `[T; N]` from the IR without consulting the checker or the source.
+- **`arraylit` and `indexassign` are node kinds.** A literal is
+  `{k:'arraylit', elems:[…], elemType, t}`; an element write is
+  `{k:'indexassign', name, idx, e}`. Reads were already `index`; the difference
+  is that `index` now has a lowering instead of a refusal.
+- **`index` left the refusal table, and nothing replaced it.** The native
+  backend lowers both node kinds; what it cannot lower is an *element type*, and
+  that decision is made in the checker, where the message can name the type
+  (`records and strings have clone semantics…`). A backend refusal that says
+  "indexing" when the real problem is "an array of records" was the wrong layer
+  to report it from.
+
+Lowering `index` also settled two behaviours the IR had to state, because both
+engines must agree:
+
+1. *Bounds checks are one sentence.* Reads and writes go through `eig_index_get`
+   / `eig_index_set`, which panic with the interpreter's exact message; Rust's
+   own panic would be equally fatal and differently worded.
+2. *Arrays are values.* Rust copies `[T; N]` on assignment, argument passing and
+   return; the interpreter copies at the same three points. Without that,
+   `let out = dv; out[0] = …` would change the caller's array in one engine only.
 
 **The exit condition, measured two ways.**
 

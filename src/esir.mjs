@@ -10,7 +10,8 @@
 //
 //   S1. Every declaration carries a status from the lattice below, and the
 //       status is printed by `eigenstate check`, so a reader can see that
-//       `law`/`contract`/`budget` are `registered` rather than checked.
+//       `contract`/`store`/`capability` are `registered` rather than checked —
+//       and that `quantity`, `budget` and `law` are not.
 //   S2. Construction is total on declarations and statements: an unmapped
 //       kind throws. A construct cannot be silently dropped on the way into
 //       the IR (the failure mode that let `admit` reach the Rust backend as
@@ -24,6 +25,7 @@
 import { unitToString } from './units.mjs';
 import { typeToEsir, makeLowering } from './esir-expr.mjs';
 import { describeExpr } from './exprtext.mjs';
+import { allSearches } from './search-index.mjs';
 import { foldConstant } from './fold.mjs';
 
 export const ESIR_VERSION = '0.2.0';
@@ -86,6 +88,7 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
     switch (s.kind) {
       case 'Let': visitExpr(s.expr); break;
       case 'Assign': visitExpr(s.expr); break;
+      case 'IndexAssign': visitExpr(s.index); visitExpr(s.expr); break;
       case 'ExprStmt': visitExpr(s.expr); break;
       case 'PrintStmt': visitExpr(s.expr); break;
       case 'Return': if (s.expr) visitExpr(s.expr); break;
@@ -103,8 +106,14 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'Space': case 'Constraint': case 'Contract': case 'Service':
         // declarations may appear inside a scope; their bodies are summarised
         break;
-      case 'EigenstateStmt':
-        // a search declared inside a function body: summarised at module level
+      case 'Eigenstate':
+        // A search written inside a function body. Its objectives and
+        // constraints can call user functions, so their expressions are
+        // visited (the search itself is recorded at module level). The old case
+        // here was spelled 'EigenstateStmt', a kind the parser never produces:
+        // dead code, which is why `check` crashed on this construct instead of
+        // reporting it.
+        ((s.objectives || (s.objective ? [s.objective] : [])) || []).forEach((o) => visitExpr(o.expr));
         break;
       case 'Dim': break;
       default:
@@ -133,6 +142,7 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
         return;
       }
       case 'RecordLit': (e.fields || []).forEach((f) => visitExpr(f.expr)); return;
+      case 'ArrayLit': (e.elements || []).forEach(visitExpr); return;
       case 'Index': visitExpr(e.object); visitExpr(e.index); return;
       case 'Call': {
         if (e.callee) {
@@ -179,7 +189,8 @@ export const BACKEND_SUPPORT = Object.freeze({
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Replay: 'replay', Provide: 'provide', Scope: 'scope',
       Race: 'race', Par: 'par', Service: 'service', Store: 'store',
-      Index: 'indexing',
+      // Indexing is lowered now (fixed arrays). What is still refused is
+      // value-typed elements, and the checker refuses those with a reason.
     }),
     refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
     // Search strategies the generated Rust does not implement. `certify` is a
@@ -187,6 +198,12 @@ export const BACKEND_SUPPORT = Object.freeze({
     // sampler, and pretending otherwise would emit a program that ranks a grid
     // while the source asked for a proof.
     refusedStrategies: Object.freeze({ certify: "search strategy 'certify' (branch and bound)" }),
+    // A search written inside a function body runs a solver when that function
+    // runs; the generated program has no solver, and emitting a program that
+    // quietly skipped it would be the failure this table exists to prevent.
+    refusedStatements: Object.freeze({
+      Eigenstate: "'eigenstate' inside a function body (no engine runs a search statement; declare it at top level)",
+    }),
   }),
 });
 
@@ -234,6 +251,21 @@ export function backendRefusals(ast, backend = 'native') {
       else if (v && typeof v === 'object') walkSearches(v);
     }
   })(ast);
+  // A statement search has the same node kind as a declaration, so it is found
+  // by walking function bodies rather than by a `kind` test on the whole AST.
+  (function walkBodies(stmts) {
+    for (const s of stmts || []) {
+      if (!s || typeof s !== 'object' || !s.kind) continue;
+      if (Object.hasOwn(spec.refusedStatements || {}, s.kind)) {
+        found.push(spec.refusedStatements[s.kind]);
+      }
+      for (const key of ['body', 'then', 'else', 'branches']) {
+        const v = s[key];
+        if (Array.isArray(v)) walkBodies(v);
+        else if (v && typeof v === 'object' && v.kind) walkBodies([v]);
+      }
+    }
+  })(ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task').flatMap((d) => d.body || []));
   // First use order, deduplicated: the message reads like the program does.
   return [...new Set(found)];
 }
@@ -250,8 +282,22 @@ export function buildEsir(ast, options = {}) {
   const spaces = ast.decls.filter((d) => d.kind === 'Space');
   const profiles = ast.decls.filter((d) => d.kind === 'Profile');
   const fns = ast.decls.filter((d) => d.kind === 'Fn' || d.kind === 'Task');
-  const constraints = ast.decls.filter((d) => d.kind === 'Constraint');
-  const searches = ast.decls.filter((d) => d.kind === 'Eigenstate');
+  const constraintDecls = ast.decls.filter((d) => d.kind === 'Constraint');
+  // A law with an invariant is a *named predicate*, so it enters the IR where a
+  // predicate goes: `module.constraints`, tagged with its origin. One shape for
+  // both means a backend needs no second path for laws, and `module.laws`
+  // carries what is specific to them (the proof obligation nobody discharges).
+  const laws = ast.decls.filter((d) => d.kind === 'Law' && (d.body || []).length > 0);
+  const constraints = [...constraintDecls, ...laws];
+  const originOf = new Map([
+    ...constraintDecls.map((d) => [d.name, 'constraint']),
+    ...laws.map((d) => [d.name, 'law']),
+  ]);
+  // Declarations *and* statements (src/search-index.mjs): a search inside a
+  // function body is still a search, and the IR records it as one, tagged with
+  // the function that runs it.
+  const searchEntries = allSearches(ast);
+  const searches = searchEntries.map((e) => e.node);
   const services = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
   const userFns = new Set(fns.map((d) => d.name));
 
@@ -270,6 +316,17 @@ export function buildEsir(ast, options = {}) {
       // the annotated AST for everything a transform actually *does*; leaving
       // it out was the one thing that made "consume ESIR" untrue (ESIR-v0.2 §1.9).
       body: lower.block(d.body),
+      // `contract C for f { requires .., ensures .. }` (I1): the clauses are
+      // typed by the checker, attached to this transform, and carried here as
+      // IR expressions so the native backend enforces the same predicate the
+      // interpreter does. `*Text` is what error messages quote, fixed once.
+      contract: d.contract ? {
+        name: d.contract.name,
+        requires: d.contract.decl.requires ? lower.expr(d.contract.decl.requires) : null,
+        ensures: d.contract.decl.ensures ? lower.expr(d.contract.decl.ensures) : null,
+        requiresText: d.contract.requires,
+        ensuresText: d.contract.ensures,
+      } : null,
       calls: facts.calls,
       effects: facts.effects,
       serviceCalls: facts.serviceCalls,
@@ -292,6 +349,7 @@ export function buildEsir(ast, options = {}) {
     const facts = collectFacts(d.body, userFns, services, 'exprs');
     return {
       name: d.name,
+      origin: originOf.get(d.name) || 'constraint',
       checks: (d.body || []).length,
       // One predicate per check, as IR expressions (a constraint body is a list
       // of boolean expressions, not a statement block).
@@ -311,7 +369,34 @@ export function buildEsir(ast, options = {}) {
     };
   });
 
-  const searchNodes = searches.map((d) => {
+  const namedBy = new Map();
+  for (const d of searches) {
+    for (const n of d.subjectTo || []) {
+      if (!namedBy.has(n)) namedBy.set(n, []);
+      namedBy.get(n).push(d.space);
+    }
+  }
+  const contractNodes = transforms
+    .filter((t) => t.contract)
+    .map((t) => ({
+      name: t.contract.name,
+      function: t.name,
+      requires: t.contract.requiresText,
+      ensures: t.contract.ensuresText,
+      status: STATUS.RUNTIME_CHECKED,
+    }));
+
+  const lawNodes = laws.map((d) => ({
+    name: d.name,
+    origin: 'law',
+    // The predicate as the author wrote it, and as the IR evaluates it (it is
+    // also present in `module.constraints` under the same name).
+    invariant: describeExpr(d.invariant),
+    namedBy: [...new Set(namedBy.get(d.name) || [])],
+    status: STATUS.RUNTIME_CHECKED,
+  }));
+
+  const searchNodes = searches.map((d, si) => {
     const objectives = (d.objectives || (d.objective ? [d.objective] : [])).map((o, i) => ({
       name: o.name || (i === 0 ? 'objective' : `objective_${i + 1}`),
       direction: o.dir,
@@ -355,6 +440,9 @@ export function buildEsir(ast, options = {}) {
         ? (d.strategy ? d.strategy.budget : (d.strategyBudget ? foldLimit(d.strategyBudget) : null))
         : null,
       status: STATUS.RUNTIME_CHECKED,
+      // Null for a declaration; the enclosing function for a statement search,
+      // which is where it runs and why its status key is namespaced below.
+      in: searchEntries[si].in,
     };
   });
 
@@ -388,7 +476,7 @@ export function buildEsir(ast, options = {}) {
   // `scope` is deliberately absent: the checker refuses a scope block, so it
   // cannot appear in a program that reaches this point.
   const inert = ast.decls
-    .filter((d) => ['Contract', 'Law', 'Budget', 'Capability', 'Quantity', 'Store'].includes(d.kind))
+    .filter((d) => ['Capability', 'Store'].includes(d.kind))
     .map((d) => ({
       kind: d.kind.toLowerCase(),
       name: d.name || null,
@@ -419,6 +507,38 @@ export function buildEsir(ast, options = {}) {
     }),
   }));
 
+  // A budget is enforced at run time by both engines (a counter in the search
+  // loop, src/budget.mjs owns the rule and the sentence). The IR records the
+  // declared limits and which one binds, so `compile --support` and `esir`
+  // answer "what bounds this program" without running it.
+  const budgetNodes = ast.decls.filter((d) => d.kind === 'Budget').map((d) => ({
+    name: d.name,
+    limit: foldLimit(d.limit),
+    status: checked ? STATUS.RUNTIME_CHECKED : STATUS.UNCHECKED,
+  }));
+
+  // A quantity is a type alias plus constants, so the IR carries the
+  // dimension it names (already validated by the checker) and the values that
+  // became literals. A backend needs nothing else: the constants are numbers by
+  // the time a body is lowered.
+  const quantityNodes = ast.decls.filter((d) => d.kind === 'Quantity').map((d) => {
+    const dim = d.dims && d.dims[0];
+    const t = dim && dim._type;
+    return {
+      name: d.name,
+      dimension: dim ? dim.name : null,
+      unit: dim ? dim.unit : null,
+      type: t ? typeToEsir(t) : null,
+      facts: (d.facts || []).map((f) => ({
+        name: f.name,
+        value: f._value ?? null,
+        unit: f.unit || (f.expr && f.expr.unit) || null,
+        type: f._type ? typeToEsir(f._type) : null,
+      })),
+      status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+    };
+  });
+
   const recordNodes = records.map((d) => ({
     name: d.name,
     fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type) })),
@@ -429,7 +549,10 @@ export function buildEsir(ast, options = {}) {
     fields: (d.fields || []).map((f) => ({ name: f.name, type: typeToEsir(f._type), value: f._value ?? null })),
   }));
 
-  const obligations = buildObligations({ transforms, constraintNodes, searchNodes, inert, services: serviceNodes, checked });
+  const obligations = buildObligations({
+    transforms, constraintNodes, searchNodes, inert, laws: lawNodes, contracts: contractNodes,
+    services: serviceNodes, quantities: quantityNodes, budgets: budgetNodes, checked,
+  });
 
   // Declaration status index (rule S1): one entry per named declaration.
   const status = {};
@@ -437,11 +560,18 @@ export function buildEsir(ast, options = {}) {
   for (const s of spaceNodes) status[`space:${s.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   for (const p of profileNodes) status[`profile:${p.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
   for (const t of transforms) status[`transform:${t.name}`] = t.status;
-  for (const c of constraintNodes) status[`constraint:${c.name}`] = c.status;
-  for (const s of searchNodes) status[`search:${s.space}:${s.mode}`] = s.status;
+  for (const c of constraintNodes) status[`${c.origin === 'law' ? 'law' : 'constraint'}:${c.name}`] = c.status;
+  for (const s of searchNodes) {
+    status[`search:${s.space}:${s.mode}${s.in ? `@${s.in}` : ''}`] = s.status;
+  }
   for (const s of serviceNodes) status[`service:${s.name}`] = s.status;
   for (const i of inert) status[`${i.kind}:${i.name ?? '?'}`] = i.status;
   for (const c of costModels) status[`cost:${c.name}`] = STATUS.REGISTERED;
+  for (const q of ast.decls.filter((d) => d.kind === 'Quantity')) {
+    status[`quantity:${q.name}`] = checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED;
+  }
+  for (const b of budgetNodes) status[`budget:${b.name}`] = b.status;
+  for (const c of contractNodes) status[`contract:${c.name}`] = c.status;
 
   const ir = {
     esir: ESIR_VERSION,
@@ -449,11 +579,15 @@ export function buildEsir(ast, options = {}) {
     checked,
     module: {
       records: recordNodes,
+      quantities: quantityNodes,
+      budgets: budgetNodes,
       spaces: spaceNodes,
       profiles: profileNodes,
       transforms,
       services: serviceNodes,
       constraints: constraintNodes,
+      laws: lawNodes,
+      contracts: contractNodes,
       searches: searchNodes,
       costModels,
       inert,
@@ -463,8 +597,11 @@ export function buildEsir(ast, options = {}) {
     support: {
       native: {
         refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile'],
-        inert: ['contract', 'capability', 'budget', 'law', 'quantity', 'cost'],
+        lowered: ['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
+        // `quantity` is inert for *codegen* (a fact is a literal by the time a
+        // body is emitted) but statically checked as a declaration; the status
+        // record says which.
+        inert: ['capability', 'quantity', 'cost'],
       },
     },
     dependencies: dependencies.sort((a, b) => (a.from + a.to < b.from + b.to ? -1 : 1)),
@@ -498,7 +635,7 @@ function foldLimit(node) {
   return foldConstant(node);
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], contracts = [], checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -519,9 +656,42 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
         `effects: ${t.effects.join(', ')}; the native backend refuses them by name`);
     }
   }
+  for (const b of budgets) {
+    add('resource_bound', b.name, b.status, 'both_engines',
+      `at most ${b.limit} configurations may be evaluated across this program's searches; the interpreter counts and the emitted binary counts, with the same typed error when the bound is crossed`);
+  }
+  for (const q of quantities) {
+    add('quantity', q.name, q.status, 'type_checker',
+      `names dimension ${q.dimension} in ${q.unit}; every use of real<${q.name}> is the same dimension and unit, and its ${q.facts.length} fact(s) are checked constants`);
+  }
   for (const c of constraintNodes) {
+    // A law-derived predicate is discharged by the engines (both evaluate it),
+    // not by the search alone — and it carries a second, undischarged
+    // obligation: nothing proves it.
+    if (c.origin === 'law') continue;
     add('constraint_predicate', c.name, STATUS.RUNTIME_CHECKED, 'search',
       'evaluated per sampled configuration; a true result is evidence for that run, not a proof');
+  }
+  for (const c of contracts) {
+    // Two records, because the two clauses are two different claims: a
+    // precondition guards the body, a postcondition describes what it produced.
+    if (c.requires) {
+      add('precondition', c.name, c.status, 'both_engines',
+        `'${c.requires}' is checked at every call to '${c.function}' by the interpreter and by the emitted binary; a false clause stops the run`);
+    }
+    if (c.ensures) {
+      add('postcondition', c.name, c.status, 'both_engines',
+        `'${c.ensures}' is checked on every value '${c.function}' returns, by the interpreter and by the emitted binary`);
+    }
+    add('proof', c.name, STATUS.REGISTERED, 'none',
+      'the clauses are checked at run time on the arguments and results that occur; nothing proves them for all inputs');
+  }
+  for (const l of laws) {
+    add('law_invariant', l.name, l.status, 'both_engines',
+      `'${l.invariant}' is evaluated for every configuration each search over [${l.namedBy.join(', ')}] visits, `
+      + 'in the interpreter and in the emitted binary; a true result covers those configurations and no others');
+    add('proof', l.name, STATUS.REGISTERED, 'none',
+      'no engine proves the invariant: it is checked per evaluated configuration, so it is evidence, not a universal statement');
   }
   for (const s of searchNodes) {
     add('finite_objective', `${s.space}/${s.mode}`, STATUS.RUNTIME_CHECKED, 'search',
@@ -571,7 +741,10 @@ export function describeEsir(ir) {
   lines.push(`  module: ${m.records.length} record(s), ${m.spaces.length} space(s), ` +
     `${m.profiles.length} profile(s), ${m.transforms.length} transform(s), ` +
     `${m.services.length} service(s), ${m.constraints.length} constraint(s), ` +
-    `${m.searches.length} search(es)`);
+    `${m.searches.length} search(es)` +
+    (m.quantities.length ? `, ${m.quantities.length} quantit${m.quantities.length === 1 ? 'y' : 'ies'}` : '') +
+    (m.laws.length ? `, ${m.laws.length} law(s)` : '') +
+    (m.contracts.length ? `, ${m.contracts.length} contract(s)` : ''));
   const withEffects = m.transforms.filter((t) => t.effects.length > 0);
   if (withEffects.length) {
     lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));

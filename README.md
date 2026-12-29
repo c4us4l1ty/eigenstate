@@ -6,6 +6,47 @@ represented jointly, and every candidate carries evidence. This repository
 contains two executable tracks that share the `.es` extension but are
 different dialects — read the section for the one you are using.
 
+The v1 direction — what is retained, replaced, introduced, and deferred, with
+its gates and its pre-registered falsifiers — is specified in
+[`docs/ARCHITECTURE-v1.md`](docs/ARCHITECTURE-v1.md). That document is a
+proposal and changes no v0.2 semantics; this README continues to describe what
+is implemented and tested today.
+
+## Using Eigenstate from an AI coding agent
+
+Everything an agent needs is in the repository and works offline. Paste this
+into your coding agent:
+
+> Set up Eigenstate from this repository (`npm ci`), read
+> `skills/eigenstate/SKILL.md`, then run `node bin/eigenstate.mjs doctor` and
+> report what this checkout can do.
+
+- **Skill:** [`skills/eigenstate/SKILL.md`](skills/eigenstate/SKILL.md) — the
+  working guide (commands, syntax, refusals, honesty rules), with
+  [`reference.md`](skills/eigenstate/reference.md) for the longer cheat sheet.
+  Repo instructions: [`AGENTS.md`](AGENTS.md).
+- **Machine-readable check:**
+  `node bin/eigenstate.mjs check <file.es> --json` returns a stable `code`, a
+  `line`, and a `fix` for every diagnostic (the `fix` is present only when the
+  message already names the action), plus the status of every declaration and
+  whether the native backend would lower the program. Codes are normative in
+  [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md).
+- **Environment:** `node bin/eigenstate.mjs doctor [--json]` reports the
+  interpreter, the Rust toolchain (system or `@rustbin`), and the exact
+  capability matrix — what lowers, what is inert, what is refused by name.
+- **Offline guide:** `node bin/eigenstate.mjs guide [topic]` — `start`,
+  `workflow`, `syntax`, `types`, `units`, `space`, `strategies`, `capabilities`,
+  `memo`, `native`, `diagnostics`, `claims`.
+- **Fast loop:** `npm run test:fast` (~5 s: checker, units, lineage, IR,
+  certified search, agent CLI, example contract, arrays, quantities, budgets, laws, contracts) before `npm test` (~50 s,
+  includes native parity). A single `check --json` takes about 95 ms on the
+  reference workload (median of 7 on this checkout, process startup included),
+  so the edit-check cycle is interactive.
+
+Asking `compile --support --json` before writing code is the cheapest way to
+avoid a turn spent on a construct the backend refuses — the answer comes from
+the IR and needs no Rust toolchain.
+
 ## General language v0.2 (Node.js) — native compilation
 
 The general-purpose language (`src/*.mjs`, specified in
@@ -17,9 +58,47 @@ results exactly. The reference workload is
 propagation vs. fixed-step RK4 in a declared design space, with fidelity
 constraints and a least-work objective.
 
+The first container landed with the numeric kernels in mind: **fixed arrays**
+`[T; N]` — literal length in the type, `int`/`real`/`bool`/enum elements,
+`xs[i]` reads and `xs[i] = v` writes, bounds checked with the same sentence in
+both engines, and value semantics (assignment, calls and returns copy, so a
+callee never changes the caller's array). Mixed units inside a literal are
+converted only when the declaration names the element unit; without one the
+program is refused with the fix. See
+[`examples/burn_schedule.es`](examples/burn_schedule.es) and §3 of
+[`docs/SYNTAX-v0.2.md`](docs/SYNTAX-v0.2.md).
+
+`quantity` is no longer a declaration that only records intent: it names one
+dimension by naming a unit of it, `real<q>` is a checked type alias for that
+unit, and its facts are constants folded where they are used, so the two
+engines cannot disagree about them
+([`examples/named_quantities.es`](examples/named_quantities.es)).
+
+`budget work = 64` is now a resource bound rather than a note: both engines
+count configurations evaluated across the program's searches, in the same loop
+order, and stop with one byte-identical sentence when the bound is crossed
+([`examples/budgeted_search.es`](examples/budgeted_search.es)).
+
+`law payload_envelope { invariant { … } }` is a named predicate: a search that
+names it in `subject to [...]` only returns configurations where it holds, in
+both engines, and the IR records a `proof` obligation that stays open rather
+than pretending the invariant was proved
+([`examples/law_invariant.es`](examples/law_invariant.es)).
+
+`contract non_negative for step { requires x >= 0.0, ensures result >= x }`
+names the function it constrains, so both engines check the clause at every call
+and on every value returned — the failing clause is quoted in one sentence, and
+the IR keeps the `proof` obligation open rather than implying one
+([`examples/contract_checked.es`](examples/contract_checked.es)). `store` and
+`scope` are still registered-only, and the status table says so.
+
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential (209 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts (317 tests)
+npm run test:fast    # everything that needs no Rust toolchain (~4 s)
+node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
+node bin/eigenstate.mjs guide start                # offline guide for people and agents
+node bin/eigenstate.mjs check examples/orbital_design.es --json   # codes, lines, fixes, lowerability
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs check examples/units_mixed_refused.es    # refused: km + m (same dimension)
@@ -31,7 +110,7 @@ node bin/eigenstate.mjs compile --support examples/orbital_design.es   # what wo
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
-npm run fuzz          # 200 seeded random programs (13 shapes), interpreter vs native
+npm run fuzz          # 200 seeded random programs (14 shapes), interpreter vs native
 ```
 
 A search names its algorithm (`strategy grid`, the default, or `strategy
@@ -92,8 +171,8 @@ the same data.
 esir` prints the semantic graph: transforms with their effects and
 dependencies, constraints with the `cfg`/`profile` fields they read, and each
 search's strategy, guarantee and cost model. Declarations the engine parses but
-does not enforce (`law`, `contract`, `budget`, `capability`, `quantity`,
-`store`, `scope`) print `registered`, not `checked` — see
+does not enforce (`capability`, `store`, `scope`) print
+`registered`, not `checked` — see
 [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
 Capabilities the Rust-only workflow does not have, exercised by the example:

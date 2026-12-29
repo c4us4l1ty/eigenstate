@@ -11,7 +11,14 @@ import { UNIT_SCALE } from './units.mjs';
 // the declared units) rather than being silently read as a unit here.
 const KNOWN_UNITS = new Set(Object.keys(UNIT_SCALE));
 
-export class ParseError extends Error {}
+export class ParseError extends Error {
+  constructor(message, line = null, column = null) {
+    super(message);
+    this.name = 'ParseError';
+    this.line = line;
+    this.column = column;
+  }
+}
 
 export function parse(src) {
   const tokens = tokenize(src);
@@ -48,12 +55,20 @@ class Parser {
     return true;
   }
   eat() { return this.toks[this.pos++]; }
+  /** Throw a parse error that names the line, not a character offset. */
+  fail(where, t = this.cur()) {
+    throw new ParseError(
+      `Parser: ${where} at line ${t.line} (position ${t.pos})`, t.line, null
+    );
+  }
+
   expect(type, value) {
     const t = this.cur();
     if (t.type !== type || (value !== undefined && t.value !== value)) {
       const want = value !== undefined ? `${type} '${value}'` : type;
       throw new ParseError(
-        `Parser: expected ${want} but got ${t.type} '${t.value}' at ${t.pos}`
+        `Parser: expected ${want} but got ${t.type} '${t.value}' at line ${t.line} (position ${t.pos})`,
+        t.line
       );
     }
     return this.eat();
@@ -72,6 +87,13 @@ class Parser {
   }
 
   parseDecl() {
+    const start = this.cur();
+    const decl = this.parseDeclBody();
+    if (decl && decl.line === undefined && start) decl.line = start.line;
+    return decl;
+  }
+
+  parseDeclBody() {
     // @derive decorator prefix (Blood-style compile-time codegen)
     // Syntax: @derive <Name> <decl>  — the keyword names the codegen,
     // the following identifier is the name being derived.
@@ -86,7 +108,7 @@ class Parser {
     }
     const t = this.cur();
     if (t.type !== TT.KEYWORD) {
-      throw new ParseError(`Parser: expected declaration keyword at ${t.pos}`);
+      this.fail('expected a declaration keyword', t);
     }
     switch (t.value) {
       case 'space': return this.parseSpace();
@@ -106,7 +128,7 @@ class Parser {
       case 'fn': return this.parseFn(false);
       case 'task': return this.parseFn(true);
       default:
-        throw new ParseError(`Parser: unknown declaration '${t.value}' at ${t.pos}`);
+        this.fail(`unknown declaration '${t.value}'`, t);
     }
   }
 
@@ -125,6 +147,13 @@ class Parser {
   }
 
   parseDim() {
+    const start = this.cur();
+    const dim = this.parseDimBody();
+    if (dim && dim.line === undefined && start) dim.line = start.line;
+    return dim;
+  }
+
+  parseDimBody() {
     const name = this.expect(TT.IDENT).value;
     this.expectPunct(':');
     const typ = this.parseDimType();
@@ -320,11 +349,29 @@ class Parser {
   }
 
   // ---- contract / service ----
+  // `contract adder for add { requires x >= 0.0, ensures result >= x }`
+  //
+  // A contract is only enforceable if it knows *which function* it constrains:
+  // without a target it was a paragraph nothing could check. `for <fn>` names
+  // the function, and the clauses are typed against that function's parameters
+  // (and `result` for `ensures`), so a clause is a checked boolean rather than
+  // an opaque expression. A contract with no `for` still parses, so the refusal
+  // can name the fix instead of failing in the grammar.
   parseContract() {
     this.expectKw('contract');
     const name = this.expect(TT.IDENT).value;
-    const params = this.at(TT.PUNCT, '(') ? this.parseParams() : [];
-    this.optPunct(')');
+    let params = [];
+    if (this.at(TT.PUNCT, '(')) {
+      this.eat(); // consume '(' — parseParams stops at ')'
+      params = this.parseParams();
+      this.expectPunct(')');
+    }
+    let forFn = null;
+    const nx = this.cur();
+    if ((nx.type === TT.KEYWORD || nx.type === TT.IDENT) && nx.value === 'for') {
+      this.eat();
+      forFn = this.expect(TT.IDENT).value;
+    }
     this.expectPunct('{');
     let requires = null;
     let ensures = null;
@@ -333,15 +380,17 @@ class Parser {
       if (t.type === TT.KEYWORD && t.value === 'requires') {
         this.eat();
         requires = this.parseExpr();
+        this.optPunct(',');
       } else if (t.type === TT.KEYWORD && t.value === 'ensures') {
         this.eat();
         ensures = this.parseExpr();
+        this.optPunct(',');
       } else {
-        throw new ParseError(`Parser: expected requires/ensures at ${t.pos}`);
+        throw new ParseError(`Parser: expected requires/ensures in contract '${name}' at ${t.pos}`);
       }
     }
     this.expectPunct('}');
-    return { kind: 'Contract', name, params, requires, ensures };
+    return { kind: 'Contract', name, params, forFn, requires, ensures };
   }
 
   parseService() {
@@ -414,6 +463,18 @@ class Parser {
 
   parseTypeRef() {
     const t = this.cur();
+    // Fixed-size array type: [elem; N]. The size is a literal, not an
+    // expression: an array whose length is decided at run time would need a
+    // different value model (and a heap allocation on every constructor), and
+    // neither engine has one.
+    if (t.type === TT.PUNCT && t.value === '[') {
+      this.eat();
+      const elem = this.parseTypeRef();
+      this.expectPunct(';');
+      const sizeTok = this.expect(TT.NUMBER);
+      this.expectPunct(']');
+      return { array: { elem, size: sizeTok.value, line: sizeTok.line } };
+    }
     if (t.type === TT.KEYWORD && (t.value === 'real' || t.value === 'int' || t.value === 'bool')) {
       this.eat();
       // Optional dimensional annotation: real<km>, real<km^3/s^2>, int<...>.
@@ -433,7 +494,7 @@ class Parser {
       this.eat();
       return t.value;
     }
-    throw new ParseError(`Parser: expected type at ${t.pos}`);
+    this.fail('expected a type', t);
   }
 
   // ---- records ( §5 state abstraction, minimal form ) ----
@@ -456,6 +517,19 @@ class Parser {
   }
 
   // ---- 2501-grade declarations ----
+  //
+  // `quantity` names ONE dimension and the unit its values are written in:
+  //
+  //   quantity velocity {
+  //       dimension speed: km/s
+  //       escape = 11.2 km/s          // checked constant, usable by name
+  //   }
+  //
+  // The dimension payload is a *unit spelling*, not an expression: the
+  // dimension of a value is always stated by naming a unit of it (there is no
+  // "L T^-1" syntax that could be printed back to a reader), and a unit
+  // spelling is exactly what `real<km/s>` already accepts. Anything the unit
+  // table does not know is refused by the checker, not silently zeroed.
   parseQuantity() {
     this.expectKw('quantity');
     const name = this.expect(TT.IDENT).value;
@@ -466,7 +540,11 @@ class Parser {
       const t = this.cur();
       if (t.type === TT.KEYWORD && t.value === 'dimension') {
         this.eat();
-        dims.push(this.parseDimension());
+        const dname = this.expect(TT.IDENT).value;
+        this.expectPunct(':');
+        const spelling = this.parseUnitSpelling(`quantity '${name}' dimension '${dname}'`);
+        this.optSemi();
+        dims.push({ name: dname, unit: spelling.unit, line: spelling.line });
       } else {
         facts.push(this.parseFact());
       }
@@ -475,33 +553,101 @@ class Parser {
     return { kind: 'Quantity', name, dims, facts };
   }
 
-  parseDimension() {
-    const name = this.expect(TT.IDENT).value;
-    this.expectPunct(':');
-    const expr = this.parseExpr();
-    return { name, expr };
+  /**
+   * A unit spelling in declaration position: `km`, `km/s`, `km^3/s^2`,
+   * `m*s^-1`. Read with the same shape a literal's unit suffix has, so the
+   * two cannot drift.
+   */
+  parseUnitSpelling(what) {
+    const first = this.cur();
+    if (first.type !== TT.IDENT) this.fail(`${what}: expected a unit name, e.g. 'km/s'`, first);
+    let unit = this.eat().value;
+    while (this.at(TT.PUNCT, '^')) {
+      this.eat();
+      unit += `^${this.expect(TT.NUMBER).value}`;
+    }
+    while (this.at(TT.PUNCT, '/') || this.at(TT.PUNCT, '*')) {
+      const op = this.cur().value;
+      this.eat();
+      const next = this.cur();
+      if (next.type !== TT.IDENT) this.fail(`${what}: expected a unit name after '${op}'`, next);
+      unit += op + this.eat().value;
+      while (this.at(TT.PUNCT, '^')) {
+        this.eat();
+        unit += `^${this.expect(TT.NUMBER).value}`;
+      }
+    }
+    return { unit, line: first.line };
   }
 
   parseFact() {
+    const line = this.cur().line;
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('=');
     const expr = this.parseExpr();
+    // A trailing unit is accepted only when it is a *known* unit on the same
+    // line; otherwise the next fact's name would be swallowed as a unit.
     let unit = null;
-    if (this.at(TT.IDENT)) unit = this.eat().value;
+    if (this.at(TT.IDENT) && KNOWN_UNITS.has(this.cur().value) && this.cur().line === line) {
+      unit = this.eat().value;
+    }
     this.optSemi();
-    return { name, expr, unit };
+    return { name, expr, unit, line };
   }
 
+  // `law conservation { invariant { cfg.mass * cfg.dv <= mu_earth } }`
+  //
+  // A law is a *named predicate*. The enforceable form is one both engines can
+  // evaluate on a configuration — `invariant { <bool over cfg> }` — because
+  // that is the only form whose truth value an engine can actually compute.
+  // Two other shapes are parsed so they can be refused with an accurate reason
+  // instead of a parse error:
+  //
+  //   * `invariant over (s, s2) { <bool over two states> }` — a two-state
+  //     invariant is a statement about a stepper, and nothing in this
+  //     repository evaluates or proves one;
+  //   * `name = <expr> tolerance <t>` — the original "equation" form, which
+  //     recorded an intent and evaluated nothing.
   parseLaw() {
     this.expectKw('law');
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('{');
+    let invariant = null;
+    let over = null;
     let target = null;
     let form = null;
     let tolerance = null;
     while (!this.at(TT.PUNCT, '}')) {
       const t = this.cur();
-      if (t.type === TT.KEYWORD && t.value === 'tolerance') {
+      if (t.type === TT.KEYWORD && t.value === 'invariant') {
+        this.eat();
+        // `over` is deliberately *not* a reserved word: reserving it would
+        // break every program that uses it as an identifier, and the law body
+        // is the only place it means anything.
+        const ov = this.cur();
+        if ((ov.type === TT.KEYWORD || ov.type === TT.IDENT) && ov.value === 'over') {
+          this.eat();
+          if (this.at(TT.PUNCT, '(')) {
+            this.eat();
+            const names = [];
+            while (!this.at(TT.PUNCT, ')')) {
+              names.push(this.expect(TT.IDENT).value);
+              this.optPunct(',');
+            }
+            this.expectPunct(')');
+            over = { kind: 'pair', names };
+          } else {
+            over = { kind: 'target', name: this.expect(TT.IDENT).value };
+          }
+        }
+        if (this.at(TT.PUNCT, '{')) {
+          this.eat();
+          invariant = this.parseExpr();
+          this.expectPunct('}');
+        } else {
+          invariant = this.parseExpr();
+        }
+      } else if (t.type === TT.KEYWORD && t.value === 'tolerance') {
         this.eat();
         tolerance = this.parseExpr();
       } else if (target === null) {
@@ -513,7 +659,15 @@ class Parser {
       }
     }
     this.expectPunct('}');
-    return { kind: 'Law', name, target, form, tolerance };
+    // `body` is the constraint-shaped view of the invariant: a law with an
+    // invariant *is* a named bucket of boolean expressions, which is exactly
+    // what a constraint is. The engines register it under its own name, so the
+    // search machinery needs no new path — and the IR can still say the
+    // predicate came from a law (see src/esir.mjs).
+    return {
+      kind: 'Law', name, invariant, over, target, form, tolerance,
+      body: invariant ? [invariant] : [],
+    };
   }
 
   parseStore() {
@@ -651,6 +805,13 @@ class Parser {
   }
 
   parseStmt() {
+    const start = this.cur();
+    const stmt = this.parseStmtBody();
+    if (stmt && stmt.line === undefined && start) stmt.line = start.line;
+    return stmt;
+  }
+
+  parseStmtBody() {
     const t = this.cur();
     if (t.type === TT.KEYWORD) {
       switch (t.value) {
@@ -684,7 +845,32 @@ class Parser {
         case 'contract': return this.parseContract();
         case 'service': return this.parseService();
         default:
-          throw new ParseError(`Parser: unexpected keyword '${t.value}' at ${t.pos}`);
+          this.fail(`unexpected keyword '${t.value}'`, t);
+      }
+    }
+    // element assignment: Ident [ expr ] = expr
+    // `==` is a distinct token, so `a[i] == x` never matches this lookahead.
+    if (t.type === TT.IDENT && this.peek(1).type === TT.PUNCT && this.peek(1).value === '[') {
+      let depth = 0;
+      let j = 1;
+      for (; this.pos + j < this.toks.length; j++) {
+        const tk = this.peek(j);
+        if (tk.type === TT.PUNCT && tk.value === '[') depth++;
+        else if (tk.type === TT.PUNCT && tk.value === ']') {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      const after = this.peek(j + 1);
+      if (after && after.type === TT.PUNCT && after.value === '=') {
+        const name = this.eat().value;
+        this.eat(); // '['
+        const index = this.parseExpr();
+        this.expectPunct(']');
+        this.expectPunct('=');
+        const expr = this.parseExpr();
+        this.optSemi();
+        return { kind: 'IndexAssign', name, index, expr };
       }
     }
     // assignment: Ident = expr
@@ -955,6 +1141,13 @@ class Parser {
   }
 
   parsePrimary() {
+    const line = this.cur() ? this.cur().line : null;
+    const expr = this.parsePrimaryBody();
+    if (expr && expr.line === undefined && line !== null) expr.line = line;
+    return expr;
+  }
+
+  parsePrimaryBody() {
     const t = this.cur();
     if (t.type === TT.NUMBER) {
       this.eat();
@@ -1020,6 +1213,16 @@ class Parser {
       this.expectPunct(')');
       return expr;
     }
+    if (t.type === TT.PUNCT && t.value === '[') {
+      this.eat();
+      const elements = [];
+      while (!this.at(TT.PUNCT, ']') && !this.at(TT.EOF)) {
+        elements.push(this.parseExpr());
+        if (!this.at(TT.PUNCT, ']')) this.expectPunct(',');
+      }
+      this.expectPunct(']');
+      return { kind: 'ArrayLit', elements };
+    }
     if (t.type === TT.IDENT) {
       // Record literal: KnownRecordName { field: expr, ... }
       if (this.recordNames.has(t.value) && /[A-Z]/.test(t.value[0]) &&
@@ -1040,13 +1243,12 @@ class Parser {
       this.eat();
       return { kind: 'Ident', name: t.value };
     }
-    throw new ParseError(`Parser: unexpected token ${t.type} '${t.value}' at ${t.pos}`);
+    this.fail(`unexpected token ${t.type} '${t.value}'`, t);
   }
 
   expectEOF() {
     if (!this.at(TT.EOF)) {
-      const t = this.cur();
-      throw new ParseError(`Parser: trailing input '${t.value}' at ${t.pos}`);
+      this.fail(`trailing input '${this.cur().value}'`, this.cur());
     }
   }
 }

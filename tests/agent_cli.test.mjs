@@ -1,0 +1,240 @@
+// The agent-facing interface: machine-readable diagnostics, doctor, guide and
+// capability reports.
+//
+// These are not cosmetic tests. The contract they pin is what makes a coding
+// agent's loop cheap:
+//
+//   * `check --json` is valid JSON on success, on a check failure and on a
+//     parse error, with a stable code, a line and a fix when the message names
+//     one — and the exit code still tells the truth;
+//   * `doctor --json` answers "what can this checkout do" without running
+//     anything heavy;
+//   * `guide` is offline and every topic it advertises resolves;
+//   * `compile --support --json` refuses from the IR (no Rust needed);
+//   * the code table in src/diagnostics.mjs and docs/DIAGNOSTICS.md agree.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CODES, codeFor, fixFrom, diagnosticFrom } from '../src/diagnostics.mjs';
+import { guideIndex, guide } from '../src/guide.mjs';
+import { GUIDE_TOPICS } from '../src/guide.mjs';
+import { parse } from '../src/parser.mjs';
+import { checkProgram } from '../src/check.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
+
+function run(args) {
+  const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+function runJson(args) {
+  const r = run(args);
+  let doc;
+  try {
+    doc = JSON.parse(r.stdout);
+  } catch (e) {
+    assert.fail(`expected JSON on stdout for '${args.join(' ')}', got:\n${r.stdout}\n${r.stderr}`);
+  }
+  return { ...r, doc };
+}
+
+test('agent: check --json reports a clean program as records, not prose', () => {
+  const { status, doc } = runJson(['check', 'examples/orbital_design.es', '--json']);
+  assert.equal(status, 0);
+  assert.equal(doc.ok, true);
+  assert.equal(doc.exit, 0);
+  assert.equal(doc.file, 'examples/orbital_design.es');
+  assert.deepEqual(doc.diagnostics, []);
+  assert.equal(doc.summary.declarations, 24);
+  assert.ok(doc.declarations.length === 24);
+  assert.ok(doc.declarations.every((d) => d.kind && d.status));
+  assert.ok(doc.declarations.every((d) => Number.isInteger(d.line)),
+    'every declaration carries the line an agent can jump to');
+  const search = doc.declarations.find((d) => d.kind === 'Eigenstate');
+  assert.equal(search.status, 'runtime_checked');
+  assert.ok(doc.native && doc.native.lowers === true,
+    'a fully lowerable program says so at check time, not at compile time');
+});
+
+test('agent: check --json on a refusal carries code, line and fix, and exit 1', () => {
+  const { status, doc } = runJson(['check', 'examples/units_mixed_refused.es', '--json']);
+  assert.equal(status, 1);
+  assert.equal(doc.ok, false);
+  assert.equal(doc.exit, 1);
+  assert.equal(doc.diagnostics.length, 1);
+  const d = doc.diagnostics[0];
+  assert.equal(d.code, 'ES0303');
+  assert.equal(d.category, 'dimensions');
+  assert.match(d.message, /same dimension, different units/);
+  assert.equal(d.fix, 'let b_in_km: real<km> = b');
+  assert.equal(d.line, 22);
+  assert.equal(d.declaration, 'main');
+  // A failed check still reports what the backend would have done.
+  assert.ok(doc.native);
+});
+
+test('agent: a parse error is a diagnostic record too (ES0100), never bare prose', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'es-agent-'));
+  const file = join(dir, 'broken.es');
+  writeFileSync(file, 'fn main {\n  let x = \n}\n');
+  const { status, doc } = runJson(['check', file, '--json']);
+  assert.equal(status, 1);
+  assert.equal(doc.ok, false);
+  assert.equal(doc.diagnostics.length, 1);
+  assert.equal(doc.diagnostics[0].code, 'ES0100');
+  assert.match(doc.diagnostics[0].message, /line 3/);
+  assert.equal(doc.diagnostics[0].line, 3);
+});
+
+test('agent: human check output names the code, the location and the fix', () => {
+  const r = run(['check', 'examples/units_mixed_refused.es']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /CHECK FAILED in examples\/units_mixed_refused\.es \(1 error\(s\)\)/);
+  assert.match(r.stderr, /units_mixed_refused\.es:22\s+ES0303/);
+  assert.match(r.stderr, /fix: let b_in_km: real<km> = b/);
+});
+
+test('agent: doctor --json answers the environment question in one shot', () => {
+  const { status, doc } = runJson(['doctor', '--json']);
+  assert.equal(status, 0);
+  assert.equal(doc.tool, 'eigenstate');
+  assert.equal(doc.version, '0.2.0');
+  assert.ok(doc.node.startsWith('v'));
+  assert.equal(doc.esir, '0.2.0');
+  assert.equal(doc.interpreter, 'ready');
+  assert.ok(typeof doc.native.available === 'boolean');
+  assert.ok(doc.native.lowers.includes('space'));
+  assert.ok(doc.native.refuses.includes('service'));
+  assert.ok(doc.native.refuses.includes('search strategy \'certify\' (branch and bound)'));
+  assert.ok(doc.loops.fast.includes('test:fast'));
+  assert.ok(doc.examples.includes('orbital_design.es'));
+});
+
+test('agent: compile --support --json refuses from the IR without a toolchain', () => {
+  const ok = runJson(['compile', 'examples/orbital_design.es', '--support', '--json']);
+  assert.equal(ok.status, 0);
+  assert.equal(ok.doc.lowers, true);
+  assert.deepEqual(ok.doc.refused, []);
+
+  const certified = runJson(['compile', 'examples/certified_beam.es', '--support', '--json']);
+  assert.equal(certified.status, 0);
+  assert.equal(certified.doc.lowers, false);
+  assert.ok(certified.doc.refused.some((r) => /certify/.test(r)));
+});
+
+test('agent: guide is offline and every advertised topic resolves', () => {
+  const index = runJson(['guide', '--json']);
+  assert.equal(index.status, 0);
+  const names = index.doc.topics.map((t) => t.name);
+  for (const required of ['start', 'workflow', 'diagnostics', 'claims']) {
+    assert.ok(names.includes(required), `guide must offer '${required}'`);
+  }
+  for (const name of names) {
+    const topic = runJson(['guide', name, '--json']);
+    assert.equal(topic.status, 0);
+    assert.equal(topic.doc.name, name);
+    assert.ok(topic.doc.body.length > 100, `${name} must have a real body`);
+  }
+  const bad = run(['guide', 'not-a-topic']);
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /unknown topic 'not-a-topic'/);
+  assert.match(bad.stderr, /available: /);
+});
+
+test('agent: the guide covers every mechanism its index promises', () => {
+  assert.deepEqual(guideIndex().map((t) => t.name), GUIDE_TOPICS);
+  const diagnostics = guide('diagnostics');
+  assert.match(diagnostics.body, /ES0303/);
+  const claims = guide('claims');
+  assert.match(claims.body, /never be claimed|may never/i);
+  assert.equal(guide('nope'), null);
+});
+
+test('agent: diagnostic codes are stable, documented and used consistently', () => {
+  // Every documented code exists in the table, and every table code is
+  // documented. This is the anti-drift test for docs/DIAGNOSTICS.md.
+  const doc = readFileSync(join(ROOT, 'docs', 'DIAGNOSTICS.md'), 'utf8');
+  const documented = new Set([...doc.matchAll(/`(ES\d{4})`/g)].map((m) => m[1]));
+  const declared = new Set(Object.keys(CODES));
+  assert.deepEqual([...documented].sort(), [...declared].sort());
+
+  // Messages the checker really emits map to the codes the table promises.
+  assert.equal(codeFor("unbound identifier 'x'"), 'ES0201');
+  assert.equal(codeFor("duplicate space 's'"), 'ES0205');
+  assert.equal(codeFor("operator '+': dimension mismatch — real<L> and real<T> cannot be combined"), 'ES0302');
+  assert.equal(codeFor("operator '+': cannot combine real<km> and real<m> — same dimension, different units; convert one of them first, e.g. 'x'"), 'ES0303');
+  assert.equal(codeFor("function 'f' may complete without returning real"), 'ES0301');
+  assert.equal(codeFor("quantity 'v': exactly one 'dimension' is required, found 2 — a quantity names one dimension"), 'ES0307');
+  assert.equal(codeFor("quantity 'v' fact 'f': needs a unit — a quantity's constant is a dimensioned value"), 'ES0307');
+  assert.equal(codeFor("parameter 'x' of 'f': 'v' is a quantity; write 'real<v>'"), 'ES0301');
+  assert.equal(codeFor("budget 'w': the limit must be a positive integer literal, got '0'"), 'ES0403');
+  assert.equal(codeFor("budget 'w': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search"), 'ES0403');
+  assert.equal(codeFor("scope 's': no engine executes a scope block; capabilities are recorded, not enforced — remove the scope or run its body directly"), 'ES0601');
+  assert.match(codeFor('something else entirely'), /^ES\d{4}$/);
+
+  // A fix is extracted from the message, never invented.
+  assert.equal(fixFrom('note: nothing actionable here'), null);
+  const d = diagnosticFrom("operator '+': dimension mismatch — real<L> and real<T> cannot be combined", { line: 9 });
+  assert.equal(d.fix, null);
+  assert.equal(d.line, 9);
+  assert.equal(d.severity, 'error');
+});
+
+test('agent: checker keeps errors[] and diagnostics[] in lockstep', () => {
+  const ast = parse(`
+    fn main {
+      let a: real<km> = 1 km
+      let b: real<m> = 2 m
+      print a + b
+    }
+  `);
+  const { errors, diagnostics } = checkProgram(ast);
+  assert.equal(errors.length, diagnostics.length);
+  for (let i = 0; i < errors.length; i++) {
+    assert.equal(errors[i], diagnostics[i].message);
+    assert.ok(CODES[diagnostics[i].code], 'every diagnostic carries a known code');
+  }
+  assert.equal(diagnostics[0].line, 5, 'the line is the statement, not the file');
+});
+
+test('agent: parser attaches lines to declarations and statements', () => {
+  const ast = parse('space s { x: int in [1, 2] }\n\nfn main {\n  let y: int = 3\n  print y\n}\n');
+  assert.equal(ast.decls[0].line, 1);
+  assert.equal(ast.decls[1].line, 3);
+  assert.equal(ast.decls[1].body[0].line, 4);
+  assert.equal(ast.decls[1].body[1].line, 5);
+  assert.equal(ast.decls[0].dims[0].line, 1);
+});
+
+test('agent: --json flag is harmless on the commands that already had it', () => {
+  const lineage = runJson(['lineage', 'examples/orbital_design.es', '--json']);
+  assert.equal(lineage.status, 0);
+  assert.ok(Array.isArray(lineage.doc.nodes));
+  const esir = runJson(['esir', 'examples/orbital_design.es', '--json']);
+  assert.equal(esir.status, 0);
+  assert.equal(esir.doc.esir, '0.2.0');
+});
+
+test('agent: the skill and AGENTS.md point at commands that exist', () => {
+  const skill = readFileSync(join(ROOT, 'skills', 'eigenstate', 'SKILL.md'), 'utf8');
+  const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf8');
+  for (const text of [skill, agents]) {
+    // Every `eigenstate <cmd>` mentioned by the docs must be a real subcommand.
+    const cmds = new Set([...text.matchAll(/eigenstate\.mjs ([a-z]+)/g)].map((m) => m[1]));
+    for (const cmd of cmds) {
+      assert.ok(['run', 'check', 'solve', 'compile', 'esir', 'lineage', 'doctor', 'guide'].includes(cmd),
+        `documented subcommand '${cmd}' must exist`);
+    }
+    assert.match(text, /npm (ci|test)/, 'the docs must say how to verify');
+  }
+  assert.match(skill, /check --json/);
+  assert.match(agents, /npm test/);
+  // The skill's honesty section is the point of the repository; keep it there.
+  assert.match(skill, /Never call a sampled result optimal|never call a runtime observation/i);
+});

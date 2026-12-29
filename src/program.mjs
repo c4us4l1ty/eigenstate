@@ -4,6 +4,7 @@
 
 import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal, formatValue } from './runtime.mjs';
 import { solveEigenstate } from './solver.mjs';
+import { foldConstant } from './fold.mjs';
 import { thermoReport } from './thermo.mjs';
 import { buildLineage, searchKey, searchParts } from './lineage.mjs';
 import { openCache } from './cache.mjs';
@@ -59,7 +60,12 @@ export async function evaluateProgram(ast, options = {}) {
         bindQuantity(rt, decl);
         break;
       case 'Law':
+        // A law *is* a named predicate (src/parser.mjs): the invariant is its
+        // body, so it is registered where the search reads constraints. The
+        // decision to enforce it belongs to the search that names it, which is
+        // exactly the semantics a `constraint` has.
         rt.laws.set(decl.name, decl);
+        if ((decl.body || []).length > 0) rt.constraints.set(decl.name, decl);
         break;
       case 'Store':
         rt.stores.set(decl.name, await makeStore(rt, decl));
@@ -68,9 +74,14 @@ export async function evaluateProgram(ast, options = {}) {
         rt.capabilities.set(decl.name, makeCapability(decl));
         rt.rootCapabilities.add(decl.name);
         break;
-      case 'Budget':
-        rt.budgets.set(decl.name, decl.limit);
+      case 'Budget': {
+        // The checker validates the limit; an unchecked run folds the same
+        // expression here, so both paths agree on the number or agree that
+        // there is none.
+        const limit = foldConstant(decl.limit);
+        if (limit !== null) rt.budgets.set(decl.name, limit);
         break;
+      }
       case 'Fn':
       case 'Task': {
         const fn = function (...args) { return rt.callFn(fn, args, {}, rt.services); };
@@ -82,6 +93,10 @@ export async function evaluateProgram(ast, options = {}) {
         fn.kind = decl.kind;
         // `fn f requires [net]` narrows what the body may reach (runtime.mjs).
         fn.__capabilities = decl.capabilities || null;
+        // `contract C for f { requires .., ensures .. }` attaches itself to the
+        // function it names in the checker; both engines read it from here, so
+        // neither can enforce a clause the other does not have.
+        fn.__contract = decl.contract || null;
         rt.fns.set(decl.name, fn);
         break;
       }
@@ -167,6 +182,10 @@ export async function evaluateProgram(ast, options = {}) {
       // stops the run (src/cache.mjs).
       if (e && e.name === 'CacheError') throw e;
       report.errors.push(`Eigenstate '${decl.space}': ${e.message}`);
+      // A budget is program-wide: once it is exhausted, every later search
+      // would fail at its first configuration. Report the crossing once and
+      // stop, which is what the compiled binary does (src/budget.mjs).
+      if (e && e.budget) break;
     }
   }
 

@@ -419,15 +419,20 @@ test('regression: store chained records replay', async () => {
 
 // ---- regression: contract declaration ----
 test('regression: contract declaration', async () => {
+  // A contract names the function it constrains (I1). The clauses are checked
+  // where the function runs: `requires` at the call, `ensures` on the value
+  // returned (docs/SYNTAX-v0.2.md §4.9).
   const src = `
-    contract Adder {
-        requires a
-        ensures r
+    contract Adder for add {
+        requires a >= 0.0
+        ensures result >= a
     }
-    fn main { print 1 }
+    fn add(a: real) -> real { return a + 1.0 }
+    fn main { print add(1.0) }
   `;
   const report = await evaluateProgram(parse(src));
   assert.equal(report.errors.length, 0);
+  assert.equal(report.returns.main, undefined);
 });
 
 // ---- regression: service with fn methods ----

@@ -73,8 +73,10 @@ Declared ──▶ Registered  (parsed, named, visible to the checker)
 Rules:
 
 - **S1.** A declaration's status is part of its evidence record and is printed
-  by `eigenstate check`, so a user can see that `law` is `Registered`/
-  `Unchecked` rather than `FormallyProven`.
+  by `eigenstate check`, so a user can see that `contract` is `Registered`/
+  `Unchecked` rather than `FormallyProven`. (`law` was the example this
+  paragraph used; it is now `runtime_checked` with an open `proof` obligation —
+  see `docs/ESIR-v0.2.md` §1.19.)
 - **S2.** For native compilation there are exactly two honest options per
   declaration: *implement its semantics* or *refuse the program by name*.
   Emitting code that ignores a declared obligation is forbidden.

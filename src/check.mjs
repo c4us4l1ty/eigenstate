@@ -25,6 +25,8 @@ import {
 import { foldConstant } from './solver.mjs';
 import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './certify.mjs';
 import { describeExpr } from './exprtext.mjs';
+import { allSearches } from './search-index.mjs';
+import { diagnosticFrom } from './diagnostics.mjs';
 
 const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
 const BUILTIN_NAMES = new Set([
@@ -72,6 +74,7 @@ export function typeToString(t) {
       return d === 'dimensionless' ? t.base : `${t.base}<${d}>`;
     }
     case 'record': return t.record;
+    case 'array': return `[${typeToString(t.elem)}; ${t.size}]`;
     case 'enum': return `enum ${t.enumType}`;
     case 'enumlit': return `enumlit ${t.enumType}`;
     case 'named': return t.name;
@@ -83,6 +86,24 @@ export function typeToString(t) {
 }
 
 function isNumeric(t) { return t && (t.base === 'int' || t.base === 'real'); }
+
+// A fixed-size array type. The element type is an ordinary checker type, so
+// `[real<km>; 3]` carries its dimension exactly like a scalar does.
+function arrayType(elem, size) {
+  return { base: 'array', elem, size };
+}
+
+// Slice 1 of arrays: element types the native backend can copy without a
+// heap allocation. Records and strings are value types with clone semantics
+// that the generated Rust does not implement element-wise yet, so they are
+// refused with the reason rather than accepted and refused later at compile.
+function allowedArrayElem(t) {
+  return Boolean(t) && (t.base === 'int' || t.base === 'real' || t.base === 'bool' || t.base === 'enum');
+}
+
+const ARRAY_ELEM_REASON =
+  'array elements must be int, real, bool or an enum variant; records and strings '
+  + 'have clone semantics the native backend does not implement element-wise yet';
 function isLiteralish(node) {
   if (!node) return null;
   if (node.kind === 'Number') return node;
@@ -94,7 +115,16 @@ function isLiteralish(node) {
 export function checkProgram(ast) {
   const errors = [];
   const warnings = [];
-  const err = (msg) => errors.push(msg);
+  // Diagnostics carry what an agent needs and a string cannot: a stable code,
+  // a line, and the fix when the message already contains one. `errors` stays
+  // the plain-string list every existing caller and test asserts on, so the
+  // two representations cannot diverge.
+  const diagnostics = [];
+  const at = { line: null, declaration: null };
+  const err = (msg) => {
+    errors.push(msg);
+    diagnostics.push(diagnosticFrom(msg, { line: at.line, declaration: at.declaration }));
+  };
 
   const ctx = {
     fns: new Map(),        // name -> { params:[{name,type}], ret:type|null, decl }
@@ -106,6 +136,25 @@ export function checkProgram(ast) {
     stores: new Map(),
     enumLit: new Map(),    // variant -> enumType (dim name)
     enumTypes: new Map(),  // dim name -> { space, dim, variants }
+    // A `quantity` names one dimension by naming a unit of it, and its facts
+    // become checked constants. Both registries are filled in the pre-pass so a
+    // signature may use a quantity declared later in the file.
+    quantities: new Map(), // name -> { name, dimName, dim, unit, decl }
+    consts: new Map(),     // fact name -> { value, dim, unit, quantity }
+    // `budget name = N`: a program-wide bound on how many configurations the
+    // searches of this program may evaluate. Enforced by both engines with the
+    // same message (src/solver.mjs, src/codegen/rust.mjs).
+    budgets: new Map(),    // name -> { name, limit, decl }
+    // `law name { invariant { <bool over cfg> } }`: a law is a *named
+    // predicate*. It joins the constraint namespace (a search names it in
+    // `subject to [...]`) and both engines evaluate it per configuration, so
+    // the difference from a `constraint` is the obligation it carries — a
+    // proof obligation neither engine discharges (§8 I1).
+    laws: new Map(),       // name -> Law decl (body filled by the law pass)
+    // `contract C for f { requires .., ensures .. }`: checked pre/postconditions
+    // on one function. Attached to the Fn decl in the contract pass so both
+    // engines enforce the same clauses (§8 I1).
+    contracts: new Map(),  // name -> Contract decl (typed in the contract pass)
     cfgFields: new Map(),  // field name -> type (union across spaces, first wins)
     costs: new Map(),      // name -> { name, unit, calibration } (cost-model declarations)
     profiles: new Map(),   // name -> { fields: Map<name,type>, values: Map<name,value> }
@@ -164,6 +213,8 @@ export function checkProgram(ast) {
   };
 
   for (const decl of ast.decls) {
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
     // The native backend emits its own helpers and entry points with this
     // prefix (eig_mod, eig_cmp, eig_json_f64, eig_user_main, eig_sample_*,
     // eig_search_*). A user declaration with the same name produced a rustc
@@ -221,9 +272,82 @@ export function checkProgram(ast) {
         }
         break;
       }
+      case 'Budget': {
+        dupTop('budget', decl.name);
+        const limit = foldConstant(decl.limit);
+        if (limit === null || !Number.isInteger(limit) || limit < 1) {
+          err(`budget '${decl.name}': the limit must be a positive integer literal, got '${decl.limit ? describeExpr(decl.limit) : 'nothing'}'`);
+          break;
+        }
+        ctx.budgets.set(decl.name, { name: decl.name, limit, decl });
+        break;
+      }
+      case 'Quantity': {
+        dupTop('quantity', decl.name);
+        const dims = decl.dims || [];
+        if (dims.length !== 1) {
+          err(`quantity '${decl.name}': exactly one 'dimension' is required, found ${dims.length} — a quantity names one dimension`);
+          break;
+        }
+        const d = dims[0];
+        const dim = parseUnitChecked(d.unit, err, `quantity '${decl.name}' dimension '${d.name}'`);
+        if (!dim) break;
+        if (dim.size === 0) {
+          err(`quantity '${decl.name}': dimension '${d.name}' is dimensionless ('${d.unit}'); a quantity states a dimension`);
+          break;
+        }
+        d._type = T_NUM('real', dim, d.unit, unitScale(d.unit));
+        ctx.quantities.set(decl.name, { name: decl.name, dimName: d.name, dim, unit: d.unit, decl });
+        for (const fact of decl.facts || []) {
+          const what = `quantity '${decl.name}' fact '${fact.name}'`;
+          if (!fact.expr || fact.expr.kind !== 'Number') {
+            err(`${what}: a fact's value must be a literal with its unit, e.g. '${fact.name} = 11.2 ${d.unit}'; a derived constant belongs in code`);
+            continue;
+          }
+          const spelling = fact.unit || fact.expr.unit || null;
+          if (!spelling) {
+            err(`${what}: needs a unit — a quantity's constant is a dimensioned value, e.g. '${fact.name} = 11.2 ${d.unit}'`);
+            continue;
+          }
+          const fdim = parseUnitChecked(spelling, err, what);
+          if (!fdim) continue;
+          const value = foldConstant(fact.expr);
+          if (value === null || !Number.isFinite(value)) {
+            err(`${what}: must be a finite compile-time constant`);
+            continue;
+          }
+          if (!sameUnit(fdim, dim)) {
+            err(`${what}: is ${spelling}, but the quantity is ${d.unit} — dimension mismatch`);
+            continue;
+          }
+          if (ctx.consts.has(fact.name)) {
+            err(`duplicate constant '${fact.name}' (declared by quantity '${ctx.consts.get(fact.name).quantity}')`);
+            continue;
+          }
+          if (BUILTIN_NAMES.has(fact.name) || ctx.fns.has(fact.name) || ctx.enumLit.has(fact.name)) {
+            err(`${what}: '${fact.name}' is already a ${BUILTIN_NAMES.has(fact.name) ? 'builtin' : 'function or enum variant'}; a constant may not shadow it`);
+            continue;
+          }
+          ctx.consts.set(fact.name, { value, dim: fdim, unit: spelling, quantity: decl.name });
+          fact._value = value;
+          fact._type = T_NUM('real', fdim, spelling, unitScale(spelling));
+        }
+        break;
+      }
       case 'Constraint':
         dupTop('constraint', decl.name);
         ctx.constraints.set(decl.name, decl);
+        break;
+      case 'Contract':
+        dupTop('contract', decl.name);
+        ctx.contracts.set(decl.name, decl);
+        break;
+      case 'Law':
+        // Only the name is registered here: the invariant is typed against
+        // `cfg`, and the union of cfg fields is not known until every space has
+        // been seen, so the predicate is checked in the law pass below.
+        dupTop('law', decl.name);
+        ctx.laws.set(decl.name, decl);
         break;
       case 'Record': {
         dupTop('record', decl.name);
@@ -343,6 +467,17 @@ export function checkProgram(ast) {
     }
   }
 
+  // A quantity's *name* is a type-level alias for a unit spelling, so it must
+  // not be a unit (`real<km>` would silently mean the unit) and must not name a
+  // record or enum type (`real<X>` would then be ambiguous to a reader).
+  for (const q of ctx.quantities.values()) {
+    if (UNIT_DIMS[q.name] || BASE_DIMS.has(q.name)) {
+      err(`quantity '${q.name}': that name is already a unit; a quantity must be distinguishable from the unit it abbreviates`);
+    }
+    if (ctx.records.has(q.name)) err(`quantity '${q.name}': a record of the same name exists`);
+    if (ctx.enumTypes.has(q.name)) err(`quantity '${q.name}': an enum dimension of the same name exists`);
+  }
+
   // ---------- @derive Memo purity analysis ----------
   // A memoized function must be pure: no output, no admission/observation,
   // no service calls, no mutation — transitively through user functions.
@@ -446,6 +581,29 @@ export function checkProgram(ast) {
     return node;
   }
 
+  /**
+   * Report array literals whose elements were written in different units and
+   * that never met a declaration naming the element unit.
+   *
+   * `expect` clears `_unitMix` when it converts per element; reaching this
+   * function with the flag still set means the program would have to pick a
+   * unit by itself. That guess is exactly what `real<km> + real<m>` refuses.
+   */
+  function reportUnsettledArrays(node, seen = new Set()) {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (node._unitMix) {
+      node._unitMix = false;
+      err('array literal mixes units; declare the element unit so the conversion can be inserted, '
+        + "e.g. 'let xs: [real<km>; 3] = [...]'");
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k.startsWith('_')) continue;
+      if (Array.isArray(v)) v.forEach((x) => reportUnsettledArrays(x, seen));
+      else if (v && typeof v === 'object') reportUnsettledArrays(v, seen);
+    }
+  }
+
   /** The unit a literal spells out (`5 min`), or null when it spells none. */
   function literalUnit(node) {
     if (!node) return null;
@@ -538,9 +696,62 @@ export function checkProgram(ast) {
     const targetUnit = lt.unit || rt.unit || 'target';
     const stem = rightNode && rightNode.kind === 'Ident' ? rightNode.name : 'rhs';
     const value = rightNode ? describeExpr(rightNode) : '…';
-    const hint = `let ${stem}_in_${targetUnit}: ${unitLabel(lt)} = ${value}`;
+    // The suggested binding must be an identifier: a unit like `km/s` is not.
+    // `b_in_km/s` was advice nobody could paste back.
+    const unitTag = targetUnit.replace(/\^/g, '').replace(/[*/]/g, '_per_').replace(/[^A-Za-z0-9_]/g, '');
+    const hint = `let ${stem}_in_${unitTag}: ${unitLabel(lt)} = ${value}`;
     err(`operator '${op}': cannot combine ${unitLabel(lt)} and ${unitLabel(rt)} — same dimension, different units; convert one of them first, e.g. '${hint}'`);
     return true;
+  }
+
+  /**
+   * Unify the element types of an array literal.
+   *
+   * The rules are the scalar rules, applied pairwise: the same dimension, the
+   * same unit (or a conversion the author must write, because picking a unit
+   * silently is a guess), and int widening to real when the literal mixes
+   * both. An enum variant is normalised to its enum type, which is what the
+   * native backend stores (`&'static str`).
+   */
+  function unifyArrayElements(types) {
+    let acc = null;
+    let bad = false;
+    let mixedUnits = false;
+    for (let i = 0; i < types.length; i++) {
+      const t = types[i];
+      if (!t || t.base === 'any') continue;
+      if (!acc) { acc = t; continue; }
+      if (isNumeric(acc) && isNumeric(t)) {
+        if (acc.dim && t.dim && !sameUnit(acc.dim, t.dim)) {
+          err(`array literal: element ${i} is ${unitLabel(t)}, but element 0 is ${unitLabel(acc)} — dimension mismatch`);
+          bad = true;
+          continue;
+        }
+        const accUnit = acc.unit || null;
+        const tUnit = t.unit || null;
+        if (accUnit !== tUnit && acc.scale !== t.scale) {
+          // The elements are written in different units of the same dimension.
+          // If a declaration names the element unit, the conversion is not a
+          // guess and `expect` inserts it per element; without one, the array
+          // is refused (see `reportUnsettledArrays`).
+          mixedUnits = true;
+          continue;
+        }
+        if (acc.base === 'int' && t.base === 'real') acc = t;
+        continue;
+      }
+      const enumish = (x) => x.base === 'enumlit' || x.base === 'enum';
+      if (enumish(acc) && enumish(t) && acc.enumType === t.enumType) continue;
+      if (typeToString(acc) !== typeToString(t)) {
+        err(`array literal: element ${i} is ${typeToString(t)}, but element 0 is ${typeToString(acc)}`);
+        bad = true;
+      }
+    }
+    if (acc && acc.base === 'enumlit') {
+      const known = ctx.enumTypes.get(acc.enumType);
+      return { elem: { base: 'enum', enumType: acc.enumType, variants: known ? [...known.variants] : [] }, bad, mixedUnits };
+    }
+    return { elem: acc || T_ANY_DIFF(), bad, mixedUnits };
   }
 
   // Check `node` against `expected`; returns possibly-wrapped node.
@@ -561,6 +772,55 @@ export function checkProgram(ast) {
         return promoted;
       }
       return applyConversion(promoted, expected, what);
+    }
+    // Arrays unify element-wise. A literal adopts the expected element type
+    // (so `[1, 2, 3]` fits `[real; 3]` with the same Cast nodes a scalar
+    // would get), a differing unit converts once per element, and a wrong
+    // length is refused rather than resized.
+    if (expected.base === 'array' && t.base === 'array') {
+      if (out._badArray) return out;
+      if (out._unitMix && out.kind === 'ArrayLit' && isNumeric(expected.elem)) {
+        // The declaration names the element unit, so this is the same
+        // unambiguous conversion a scalar annotation performs — one Convert
+        // node per element, executed identically by both engines.
+        out.elements = out.elements.map((el) => applyConversion(
+          isNumeric(el._type) && expected.elem.base === 'real' && el._type.base === 'int'
+            ? promote(el, 'real')
+            : el,
+          expected.elem,
+          what,
+        ));
+        out._unitMix = false;
+        out._type = arrayType(expected.elem, expected.size);
+        return out;
+      }
+      if (t.size !== expected.size) {
+        err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+        return out;
+      }
+      if (out.kind === 'ArrayLit') {
+        out.elements = out.elements.map((el) => {
+          if (!isNumeric(expected.elem) || !isNumeric(el._type)) return el;
+          let e = literalAdopt(el, expected.elem);
+          if (expected.elem.base === 'real' && e._type && e._type.base === 'int') e = promote(e, 'real');
+          if (e._type && e._type.dim && expected.elem.dim && !sameUnit(e._type.dim, expected.elem.dim)) {
+            err(`${what}: element dimension mismatch — expected ${typeToString(expected.elem)}, got ${typeToString(e._type)}`);
+            return e;
+          }
+          return applyConversion(e, expected.elem, what);
+        });
+        out._type = arrayType(expected.elem, expected.size);
+        return out;
+      }
+      if (typeToString(t.elem) !== typeToString(expected.elem)) {
+        err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+        return out;
+      }
+      return out;
+    }
+    if (expected.base === 'array' && t.base !== 'array' && t.base !== 'any') {
+      err(`${what}: expected ${typeToString(expected)}, got ${typeToString(t)}`);
+      return out;
     }
     if (expected.base === 'enum' && t.base === 'enumlit') {
       if (t.enumType !== expected.enumType) {
@@ -622,6 +882,23 @@ export function checkProgram(ast) {
       case 'Ident': {
         if (node.name === 'PI') { node._type = T_REAL(); return node; }
         if (env && env.has(node.name)) { node._type = env.get(node.name); return node; }
+        // A local shadows a quantity constant; the constant is the fallback, so
+        // `let escape = 0.0` inside a function means the local, not the fact.
+        if (ctx.consts.has(node.name)) {
+          // A quantity fact is a constant: substitute it as a literal carrying
+          // its unit, so every engine sees a number and conversions are the
+          // same ones a written literal would get.
+          const c = ctx.consts.get(node.name);
+          return {
+            kind: 'Number',
+            value: c.value,
+            isReal: true,
+            unit: c.unit,
+            line: node.line,
+            _type: T_NUM('real', c.dim, c.unit, unitScale(c.unit)),
+            _fromConstant: c.quantity,
+          };
+        }
         if (ctx.enumLit.has(node.name)) {
           node._type = { base: 'enumlit', enumType: ctx.enumLit.get(node.name) };
           return node;
@@ -702,10 +979,65 @@ export function checkProgram(ast) {
         node._type = T_ANY_DIFF();
         return node;
       }
+      case 'ArrayLit': {
+        if (!node.elements || node.elements.length === 0) {
+          err('array literal is empty; an array has a fixed length of at least 1');
+          node._type = arrayType(T_ANY_DIFF(), 0);
+          node._badArray = true;
+          return node;
+        }
+        node.elements = node.elements.map((e) => checkExpr(e, env, opaque));
+        const { elem, bad, mixedUnits } = unifyArrayElements(node.elements.map((e) => e._type));
+        if (bad) {
+          // One mistake, one diagnostic: downstream `expect`s must not pile on.
+          node._type = arrayType(T_ANY_DIFF(), node.elements.length);
+          node._badArray = true;
+          return node;
+        }
+        // A mixed int/real literal widens to real, exactly as `1 + 2.0` does.
+        if (isNumeric(elem) && elem.base === 'real') {
+          node.elements = node.elements.map((e) => {
+            let x = literalAdopt(e, elem);
+            if (x._type && x._type.base === 'int') x = promote(x, 'real');
+            return x;
+          });
+        }
+        if (elem && !allowedArrayElem(elem)) {
+          err(`array literal: ${ARRAY_ELEM_REASON}; got ${typeToString(elem)}`);
+          node._type = arrayType(T_ANY_DIFF(), node.elements.length);
+          node._badArray = true;
+          return node;
+        }
+        node._type = arrayType(elem, node.elements.length);
+        if (mixedUnits) node._unitMix = true;
+        return node;
+      }
       case 'Index': {
         node.object = checkExpr(node.object, env, opaque);
         node.index = checkExpr(node.index, env, opaque);
-        node._type = T_ANY_DIFF(); // arrays are not yet in the typed core
+        const ot = node.object._type;
+        const it = node.index._type;
+        const k = foldConstant(node.index);
+        if (it && isNumeric(it) && it.base === 'real') {
+          // A fractional or dimensioned index is one mistake with one name; it
+          // is not an int/real conversion the way a value position is.
+          err(`array index must be an integer, got ${k !== null ? k : typeToString(it)}`);
+          node.index._type = T_ANY_DIFF();
+        } else if (it && it.base !== 'any' && !(isNumeric(it) && it.base === 'int')) {
+          err(`array index must be an integer, got ${typeToString(it)}`);
+          node.index._type = T_ANY_DIFF();
+        }
+        if (ot && ot.base === 'array') {
+          node._type = ot.elem;
+          if (k !== null && Number.isInteger(k) && (k < 0 || k >= ot.size)) {
+            err(`index ${k} is out of bounds for ${typeToString(ot)}; valid indices are 0..${ot.size - 1}`);
+          }
+        } else if (ot && ot.base !== 'any') {
+          err(`indexing requires an array, got ${typeToString(ot)}`);
+          node._type = T_ANY_DIFF();
+        } else {
+          node._type = T_ANY_DIFF();
+        }
         return node;
       }
       case 'Range': {
@@ -986,6 +1318,7 @@ export function checkProgram(ast) {
     if (!t) return true;
     if (t.base === 'void') return false;
     if (t.base === 'record') return false;
+    if (t.base === 'array') return false;
     return true;
   }
 
@@ -993,7 +1326,8 @@ export function checkProgram(ast) {
     const t = node ? node._type : null;
     if (printableType(t)) return;
     err(`${where}: cannot print a value of type ${typeToString(t)}` +
-        (t.base === 'void' ? ' (the call returns no value)' : ''));
+        (t.base === 'void' ? ' (the call returns no value)' : '') +
+        (t.base === 'array' ? "; print its elements with a loop" : ''));
   }
 
   // A void expression cannot be bound: `let x = f()` where `f` returns
@@ -1146,6 +1480,16 @@ export function checkProgram(ast) {
   }
 
   function checkStmt(node, env, fnCtx, opaque = false) {
+    const previousLine = at.line;
+    if (node && Number.isInteger(node.line)) at.line = node.line;
+    try {
+      return checkStmtInner(node, env, fnCtx, opaque);
+    } finally {
+      at.line = previousLine;
+    }
+  }
+
+  function checkStmtInner(node, env, fnCtx, opaque = false) {
     switch (node.kind) {
       case 'Let': {
         if (node.annotation) {
@@ -1155,9 +1499,31 @@ export function checkProgram(ast) {
           node._type = expected;
         } else {
           node.expr = checkExpr(node.expr, env, opaque);
+          reportUnsettledArrays(node.expr);
           requireValue(node.expr, `let '${node.name}'`);
           env.set(node.name, node.expr._type || T_ANY_DIFF());
           node._type = node.expr._type;
+        }
+        return node;
+      }
+      case 'IndexAssign': {
+        if (!env.has(node.name)) {
+          err(`assignment to undeclared variable '${node.name}'`);
+          node.index = checkExpr(node.index, env, opaque);
+          node.expr = checkExpr(node.expr, env, opaque);
+          return node;
+        }
+        const target = env.get(node.name);
+        node.index = expect(node.index, T_INT(), `index into '${node.name}'`, env, opaque);
+        if (!target || target.base !== 'array') {
+          err(`'${node.name}' is not an array; element assignment needs an array`);
+          node.expr = checkExpr(node.expr, env, opaque);
+          return node;
+        }
+        node.expr = expect(node.expr, target.elem, `element of '${node.name}'`, env, opaque);
+        const k = foldConstant(node.index);
+        if (k !== null && Number.isInteger(k) && (k < 0 || k >= target.size)) {
+          err(`index ${k} is out of bounds for '${node.name}' of length ${target.size}; valid indices are 0..${target.size - 1}`);
         }
         return node;
       }
@@ -1207,8 +1573,13 @@ export function checkProgram(ast) {
         node.iter = checkExpr(node.iter, env, opaque);
         const it = node.iter._type;
         if (it?.base === 'range') env.set(node.name, T_INT());
-        else if (it?.base !== 'any') err(`for loop iterates over ${typeToString(it)}; only integer ranges are supported by the checker`);
-        else env.set(node.name, T_ANY_DIFF());
+        else if (it?.base === 'array') {
+          err(`for loop iterates over ${typeToString(it)}; index it instead, e.g. 'for i in 0..${it.size - 1}'`);
+          env.set(node.name, it.elem);
+        } else if (it?.base !== 'any') {
+          err(`for loop iterates over ${typeToString(it)}; only integer ranges are supported by the checker`);
+          env.set(node.name, T_ANY_DIFF());
+        } else env.set(node.name, T_ANY_DIFF());
         checkBlock(node.body, env, fnCtx, opaque);
         return node;
       }
@@ -1249,7 +1620,16 @@ export function checkProgram(ast) {
         return node;
       }
       case 'Eigenstate': {
+        // A search written inside a function body. It is checked (so the
+        // report points at the real mistakes in it), then refused: a search
+        // statement produces no value an expression can read, and neither
+        // engine runs one — the interpreter used to return `null` here and
+        // silently skip the search, which is the failure mode this project
+        // refuses (docs/ESIR-v0.1.md §2 S2). Declaring it at top level is the
+        // form both engines execute.
         checkEigenstateDecl(node, env, opaque);
+        const where = fnCtx && fnCtx.name ? `function '${fnCtx.name}'` : 'a body';
+        err(`eigenstate search inside ${where}: no engine runs a search statement, and it has no result an expression can read — declare the search at top level`);
         return node;
       }
       case 'Space': case 'Constraint': case 'Contract': case 'Service':
@@ -1381,6 +1761,14 @@ export function checkProgram(ast) {
     // program: `grid` is optimal over the enumerated grid, `subsample` is the
     // best of k seeded points with no claim about the rest.
     decl.strategy = resolveStrategy(decl);
+    // A configuration budget counts sampled configurations. `certify` does not
+    // sample: it evaluates boxes of the space under interval enclosures, so a
+    // count of configurations would be a number about a different thing.
+    if (decl.strategy && decl.strategy.name === 'certify' && ctx.budgets.size > 0) {
+      const b = [...ctx.budgets.keys()].sort().join(', ');
+      err(`search over space '${decl.space}' uses 'certify': budget ${b} counts sampled configurations, `
+        + 'and a certified search evaluates boxes of the space instead — drop the budget or the strategy');
+    }
     // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a declared model,
     // not a measurement. Resolve the referenced model, or leave the objective
     // explicitly uncalibrated so no report can imply a measurement.
@@ -1480,8 +1868,137 @@ export function checkProgram(ast) {
     return out;
   }
 
-  // ---------- main pass ----------
+  // ---------- contract pass: requires/ensures on one named function --------
+  //
+  // After the registry pass (the target function's signature must exist even if
+  // it is declared later) and before the main pass. A clause is typed against
+  // the *function's* parameters — not in the old opaque mode — so `requires
+  // x >= 0.0` is dimension-checked like any other expression, and a typo in a
+  // parameter name is an error instead of a silently free identifier.
+  //
+  // The map below is per-run, not read from `fnDecl.contract`: `checkProgram` is
+  // called more than once on the same AST in this repository (the codegen
+  // snapshot suite does), and a second run must produce the same answer rather
+  // than reporting the first run's attachment as a duplicate.
+  const contracted = new Map();
   for (const decl of ast.decls) {
+    if (decl.kind !== 'Contract') continue;
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
+    const what = `contract '${decl.name}'`;
+    if (!decl.forFn) {
+      err(`${what}: no function is named, so no engine checks it — write 'contract ${decl.name} for <fn> { requires <bool>, ensures <bool> }'`);
+      continue;
+    }
+    const sig = ctx.fns.get(decl.forFn);
+    if (!sig) {
+      err(`${what}: names unknown function '${decl.forFn}'`);
+      continue;
+    }
+    const fnDecl = sig.decl;
+    if (contracted.has(decl.forFn)) {
+      err(`duplicate contract for function '${decl.forFn}' (already constrained by '${contracted.get(decl.forFn)}')`);
+      continue;
+    }
+    contracted.set(decl.forFn, decl.name);
+    if ((decl.params || []).length > 0) {
+      // A contract's parameter list is documentation when it matches; a
+      // mismatch would describe a function that does not exist.
+      const want = sig.params.map((p) => `${p.name}: ${typeToString(p.type)}`).join(', ');
+      const got = decl.params.map((p) => {
+        const t = resolveTypeRef(p.type, ctx, err, `${what} parameter '${p.name}'`);
+        return `${p.name}: ${t ? typeToString(t) : '?'}`;
+      }).join(', ');
+      if (want !== got) {
+        err(`${what}: its parameters (${got}) do not match '${decl.forFn}' (${want}) — a contract states the clauses of one function`);
+        continue;
+      }
+    }
+    const env = new Map(sig.params.map((p) => [p.name, p.type]));
+    let ok = true;
+    if (decl.requires) {
+      decl.requires = expect(decl.requires, T_BOOL(), `${what} requires`, env);
+      ok = ok && decl.requires._type && decl.requires._type.base !== 'any';
+    }
+    if (decl.ensures) {
+      if (!sig.ret || sig.ret.base === 'void') {
+        err(`${what}: 'ensures' needs a return value to describe, but '${decl.forFn}' returns nothing`);
+        continue;
+      }
+      const renv = new Map(env);
+      renv.set('result', sig.ret);
+      decl.ensures = expect(decl.ensures, T_BOOL(), `${what} ensures`, renv);
+      ok = ok && decl.ensures._type && decl.ensures._type.base !== 'any';
+    }
+    if (!decl.requires && !decl.ensures) {
+      err(`${what}: declares neither 'requires' nor 'ensures', so it constrains nothing`);
+      continue;
+    }
+    if (!ok) continue;
+    // The attachment the engines read. `desc` is what evidence and error
+    // messages quote, and it is fixed here so both engines quote the same text.
+    fnDecl.contract = {
+      name: decl.name,
+      requires: decl.requires ? describeExpr(decl.requires) : null,
+      ensures: decl.ensures ? describeExpr(decl.ensures) : null,
+      decl,
+    };
+  }
+
+  // ---------- law pass: a law is a named predicate over a configuration ----
+  //
+  // Run after the registry pass and before the main pass, for two reasons: the
+  // predicate reads `cfg.<dim>`, whose type comes from the union of every
+  // space's fields, and a search declared *earlier* in the file must still see
+  // the law's profile reads when it is checked. Doing it here makes the check
+  // independent of declaration order, which a check that a program's meaning
+  // depends on must be.
+  for (const decl of ast.decls) {
+    if (decl.kind !== 'Law') continue;
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
+    const what = `law '${decl.name}'`;
+    // A law and a constraint are both named predicates in one namespace: a
+    // search names either in `subject to [...]`, and two declarations sharing
+    // a name would make that name ambiguous.
+    if (ctx.constraints.has(decl.name)) {
+      err(`duplicate declaration '${decl.name}': a law and a constraint are both named predicates, and a search names one of them — rename one`);
+      continue;
+    }
+    if (decl.over && decl.over.kind === 'pair') {
+      err(`${what}: a two-state invariant over (${decl.over.names.join(', ')}) is a statement about a stepper, `
+        + 'and no engine here evaluates or proves one — write \'invariant { <predicate over cfg> }\' so both engines can check it');
+      continue;
+    }
+    if (decl.over && decl.over.kind === 'target' && decl.over.name !== 'cfg') {
+      err(`${what}: an invariant is evaluated over 'cfg' (with the fields of the search's profile), not over '${decl.over.name}'`);
+      continue;
+    }
+    if (decl.target !== null) {
+      err(`${what}: nothing evaluates an equation form — write the predicate both engines check as `
+        + `'law ${decl.name} { invariant { <predicate over cfg> } }' and name it in a search's 'subject to [...]'`);
+      continue;
+    }
+    if (!decl.invariant) {
+      err(`${what}: a law must declare an invariant — 'law ${decl.name} { invariant { <predicate over cfg> } }'`);
+      continue;
+    }
+    const lawEnv = cfgEnv(null, null, null);
+    const predicate = expect(decl.invariant, T_BOOL(), `${what} invariant`, lawEnv);
+    decl.invariant = predicate;
+    // The constraint-shaped view the search machinery consumes. Registering it
+    // here (rather than a second evaluation path in each engine) is why a law
+    // costs no codegen: it *is* a named predicate, checked per configuration.
+    decl.body = [predicate];
+    ctx.constraints.set(decl.name, decl);
+  }
+
+  // ---------- main pass ----------
+  at.line = null;
+  at.declaration = null;
+  for (const decl of ast.decls) {
+    at.line = decl.line ?? null;
+    at.declaration = decl.name ?? null;
     switch (decl.kind) {
       case 'Fn':
       case 'Task': {
@@ -1555,32 +2072,25 @@ export function checkProgram(ast) {
       case 'Eigenstate':
         checkEigenstateDecl(decl, null);
         break;
-      case 'Contract': {
-        const env = new Map();
-        for (const p of decl.params || []) env.set(p.name, resolveTypeRef(p.type, ctx, err, `contract parameter '${p.name}'`));
-        if (decl.requires) decl.requires = checkExpr(decl.requires, env, true);
-        if (decl.ensures) decl.ensures = checkExpr(decl.ensures, env, true);
+      case 'Contract':
+        // Typed against its target function in the contract pass; nothing left.
         break;
-      }
-      case 'Quantity': {
-        for (const fact of decl.facts || []) {
-          fact.expr = checkExpr(fact.expr, new Map(), true);
-        }
+      case 'Quantity':
+        // Dimension and facts were resolved in the pre-pass, where the names
+        // are needed before any signature is checked. Nothing is left to do:
+        // a quantity has no body, only a type alias and constants.
         break;
-      }
-      case 'Law': {
-        if (decl.form) decl.form = checkExpr(decl.form, new Map(), true);
-        if (decl.tolerance) decl.tolerance = checkExpr(decl.tolerance, new Map(), true);
+      case 'Law':
+        // Validated and typed in the law pass; nothing is left to check here.
         break;
-      }
       case 'Store': {
         for (const rec of decl.records || []) rec.expr = checkExpr(rec.expr, new Map());
         break;
       }
-      case 'Budget': {
-        if (decl.limit) decl.limit = checkExpr(decl.limit, new Map(), true);
+      case 'Budget':
+        // Validated in the pre-pass (a budget is a number, and a search must be
+        // able to see it); there is no body to check.
         break;
-      }
       case 'Scope': {
         // A scope is parsed, capability-annotated and type-checked, but no
         // engine executes one: the interpreter used to fail at *runtime* with
@@ -1598,7 +2108,34 @@ export function checkProgram(ast) {
     }
   }
 
-  return { errors, warnings };
+  // A budget bounds configurations, and only a search evaluates configurations.
+  // A declaration with nothing to bound is refused rather than accepted and
+  // forgotten — that is exactly the "registered, never enforced" shape this
+  // slice removes.
+  // A search can be a declaration *or* a statement inside a function body, so
+  // both rules below ask the shared index rather than the decl list
+  // (src/search-index.mjs).
+  const searches = allSearches(ast).map((e) => e.node);
+  if (ctx.budgets.size > 0 && searches.length === 0) {
+    for (const name of [...ctx.budgets.keys()].sort()) {
+      err(`budget '${name}': bounds the configurations a search evaluates, but the program declares no 'eigenstate' search`);
+    }
+  }
+
+  // A law constrains the searches that name it and nothing else, because that
+  // is what the engines do with it: the predicate is evaluated per
+  // configuration of a search that lists it in `subject to [...]`. A law no
+  // search names would therefore be enforced nowhere, which is the state this
+  // slice exists to end — so it is refused rather than accepted and ignored.
+  const namedBySearch = new Set();
+  for (const d of searches) for (const n of d.subjectTo || []) namedBySearch.add(n);
+  for (const name of [...ctx.laws.keys()].sort()) {
+    if (!namedBySearch.has(name)) {
+      err(`law '${name}': no search names it, so both engines would check nothing — add it to a search's 'subject to [...]', or delete it`);
+    }
+  }
+
+  return { errors, warnings, diagnostics };
 }
 
 function parseUnitChecked(unitStr, err, what) {
@@ -1620,10 +2157,32 @@ function parseUnitChecked(unitStr, err, what) {
 export function resolveTypeRef(ref, ctx, err, what) {
   const fail = err || (() => {});
   if (ref === null || ref === undefined) return T_ANY_DIFF();
+  if (typeof ref === 'object' && ref.array) {
+    const raw = String(ref.array.size);
+    const size = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(size) || size < 1) {
+      fail(`${what}: array length must be a positive integer literal, got '${raw}'`);
+      return { ...T_ANY };
+    }
+    if (size > 1000000) {
+      fail(`${what}: array length ${size} is implausibly large; a fixed array is part of the value, not a data structure`);
+      return { ...T_ANY };
+    }
+    const elem = resolveTypeRef(ref.array.elem, ctx, fail, what);
+    if (!allowedArrayElem(elem)) {
+      fail(`${what}: ${ARRAY_ELEM_REASON}; got ${typeToString(elem)}`);
+      return arrayType(elem, size);
+    }
+    return arrayType(elem, size);
+  }
   if (typeof ref === 'object' && ref.base) {
     // { base: 'real'|'int', unit: 'km/s' }
     const base = ref.base;
     if (!ref.unit) return base === 'int' ? T_INT() : T_REAL();
+    // A declared quantity stands for the unit it was declared with: `real<velocity>`
+    // is `real<km/s>` with the dimension checked once, at the declaration.
+    const quantity = ctx && ctx.quantities && ctx.quantities.get(ref.unit);
+    if (quantity) return T_NUM(base, quantity.dim, quantity.unit, unitScale(quantity.unit));
     const dim = parseUnitChecked(ref.unit, fail, what);
     // The unit string is kept on the type: `km` and `m` share the dimension `L`
     // and differ only here, which is what unit conversion acts on.
@@ -1642,6 +2201,10 @@ export function resolveTypeRef(ref, ctx, err, what) {
     return { base: 'enum', enumType: ref, variants: [...ctx.enumTypes.get(ref).variants] };
   }
   if (ctx && ctx.services && ctx.services.has(ref)) return { base: 'service', name: ref };
+  if (ctx && ctx.quantities && ctx.quantities.has(ref)) {
+    fail(`${what}: '${ref}' is a quantity; write 'real<${ref}>' or 'real<${ctx.quantities.get(ref).unit}>'`);
+    return { ...T_ANY };
+  }
   return { base: 'named', name: String(ref) };
 }
 

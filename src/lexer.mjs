@@ -58,7 +58,20 @@ export function tokenize(src) {
   const n = src.length;
   let i = 0;
 
-  const push = (type, value, pos) => tokens.push({ type, value, pos });
+  // Line starts, so every token carries the line an author (or an agent) can
+  // jump to. A character offset is not actionable; `file:line` is.
+  const lineStarts = [0];
+  for (let k = 0; k < n; k++) if (src[k] === '\n') lineStarts.push(k + 1);
+  const lineAt = (pos) => {
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= pos) lo = mid; else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+
+  const push = (type, value, pos) => tokens.push({ type, value, pos, line: lineAt(pos) });
 
   while (i < n) {
     const c = src[i];
@@ -142,7 +155,7 @@ export function tokenize(src) {
       continue;
     }
 
-    throw new Error(`Lexer: unexpected character '${c}' at position ${pos}`);
+    throw new Error(`Lexer: unexpected character '${c}' at line ${lineAt(i)} (position ${i})`);
   }
 
   push(TT.EOF, null, n);

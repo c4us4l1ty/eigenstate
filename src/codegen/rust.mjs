@@ -12,12 +12,17 @@
 // Constructs with executable semantics that have no native lowering yet
 // (admit/refuse/observe/fit/replay/provide, race/par, services, stores,
 // indexing) are refused with an error naming the construct, instead of
-// being silently dropped. Inert declarations (contract, capability,
-// budget, law, quantity) are accepted and ignored, matching their
-// registration-only role in the interpreter's main path.
+// being silently dropped. Inert declarations (contract, capability, quantity)
+// are accepted and ignored, matching their registration-only role in the
+// interpreter's main path. `budget` and `law` are no longer among them: a
+// budget lowers to a counter check, and a law lowers as a constraint of every
+// search that names it (it appears in `module.constraints` with
+// `origin: "law"`).
 
 import { assertChecked } from '../check.mjs';
 import { ESIR_VERSION, buildEsir, backendRefusals } from '../esir.mjs';
+import { contractMessage } from '../contract.mjs';
+import { effectiveBudget } from '../budget.mjs';
 
 const RUST_KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern',
@@ -64,6 +69,10 @@ function rustTypeOf(t, what) {
     case 'enum': return "&'static str";
     // An IR type names its record; the checker's `_type` used `record`.
     case 'record': return t.name || t.record;
+    // Fixed-size array: Rust's own fixed-size array, because the length is
+    // part of the type on both sides. Element types are Copy (the checker
+    // refuses records and strings), so passing and returning by value copies.
+    case 'array': return `[${rustTypeOf(t.elem, `${what} element`)}; ${t.size}]`;
     case 'void': return '';
     default:
       throw new Error(`codegen: unsupported type ${t.base} ${t.name || t.enumType || ''} (${what}) — only int/real/bool/string/enum/record are supported by the native backend`);
@@ -161,10 +170,15 @@ export function compileRust(ast, options = {}) {
         return `${escIdent(node.name)} { ${fs} }`;
       }
       case 'call': case 'builtin': return callExpr(node);
+      case 'arraylit': return `[${node.elems.map(expr).join(', ')}]`;
+      // Reads go through a checked helper so an out-of-range index is the same
+      // error in both engines (the interpreter throws; this panics with the
+      // identical message) rather than a Rust panic with its own wording.
+      case 'index': return `eig_index_get(&${expr(node.obj)}, ${expr(node.idx)})`;
       // These lower into the IR (the language has them) but this backend does
       // not emit them; the refusal table stops such a program before it gets
       // here, so reaching this case would be a bug in `support.native`.
-      case 'svcmethod': case 'range': case 'index':
+      case 'svcmethod': case 'range':
         throw new Error(`codegen: '${node.k}' is in the IR but not lowered by this backend — the refusal table should have caught it`);
       default:
         throw new Error(`codegen: cannot lower expression kind '${node.k}'`);
@@ -233,6 +247,13 @@ export function compileRust(ast, options = {}) {
         return `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
       }
       case 'assign': return `${pad}${escIdent(node.name)} = ${expr(node.e)};`;
+      case 'indexassign':
+        // Both the index and the value may read the array being written
+        // (`a[0] = a[1] + 1`), and Rust forbids borrowing it immutably while
+        // it is borrowed mutably. Evaluate both into temporaries in a block
+        // first: same semantics, no borrow conflict.
+        return `${pad}{ let __es_i = ${expr(node.idx)}; let __es_v = ${expr(node.e)}; `
+          + `eig_index_set(&mut ${escIdent(node.name)}, __es_i, __es_v); }`;
       case 'expr': return `${pad}${expr(node.e)};`;
       case 'print': {
         // `{:?}` for a record: the interpreter prints the value, and Rust's
@@ -301,16 +322,68 @@ export function compileRust(ast, options = {}) {
   }
 
   // ---- user functions (IR transforms) ----
+  // Names a body assigns to. A parameter is immutable in Rust unless declared
+  // `mut`, so a body that assigns one produced E0384 in the binary while the
+  // interpreter ran it happily — a divergence, not a feature.
+  const assignedIn = (stmts, out = new Set()) => {
+    for (const st of stmts || []) {
+      if (!st || typeof st !== 'object') continue;
+      if (st.k === 'assign' || st.k === 'indexassign') out.add(st.name);
+      if (st.k === 'if') { assignedIn(st.then, out); assignedIn(st.else, out); }
+      if (st.k === 'while' || st.k === 'for') assignedIn(st.body, out);
+    }
+    return out;
+  };
+
   let memoIndex = 0;
   for (const decl of transforms) {
     const rustName = decl.name === 'main' ? 'eig_user_main' : escIdent(decl.name);
-    const params = decl.parameters.map((p) => `${escIdent(p.name)}: ${rustTypeOf(p.type, `parameter '${p.name}' of '${decl.name}'`)}`).join(', ');
+    const assigned = assignedIn(decl.body);
+    const params = decl.parameters
+      .map((p) => `${assigned.has(p.name) ? 'mut ' : ''}${escIdent(p.name)}: ${rustTypeOf(p.type, `parameter '${p.name}' of '${decl.name}'`)}`)
+      .join(', ');
     const retT = decl.returns && decl.returns.base !== 'void' ? ` -> ${rustTypeOf(decl.returns, `return type of '${decl.name}'`)}` : '';
     const bodyLines = decl.body.length ? block(decl.body, 1) : '';
     let tail = '';
     if (retT && decl.body[decl.body.length - 1]?.k !== 'return') {
       tail = `\n    panic!("fallthrough in ${escIdent(decl.name)}")`;
     }
+    // `contract C for f` (I1): the clauses wrap the function that does the
+    // work, so every call — including from inside the body — is checked, and no
+    // call site needs to know a contract exists. The wrapper is emitted
+    // outermost, over the memo wrapper when there is one, so a cached value
+    // still passed its clauses on the call that computed it.
+    const contract = decl.contract || null;
+    const innerName = contract ? `${rustName}__es_inner` : null;
+    const emitContractWrapper = (callee) => {
+      lines.push(`fn ${rustName}(${params})${retT} {`);
+      if (contract.requires) {
+        const msg = contractMessage('requires', contract.name, decl.name, contract.requiresText);
+        lines.push(`    if !(${expr(contract.requires)}) {`);
+        lines.push(`        eprintln!("${escString(msg)}");`);
+        lines.push('        std::process::exit(1);');
+        lines.push('    }');
+      }
+      const args = decl.parameters.map((p) => escIdent(p.name)).join(', ');
+      if (retT) {
+        lines.push(`    let __es_result = ${callee}(${args});`);
+        if (contract.ensures) {
+          const msg = contractMessage('ensures', contract.name, decl.name, contract.ensuresText);
+          // The clause names the value `result`, as the checker typed it; the
+          // binding here is what makes the same expression mean the same thing
+          // in both engines.
+          lines.push('    let result = __es_result;');
+          lines.push(`    if !(${expr(contract.ensures)}) {`);
+          lines.push(`        eprintln!("${escString(msg)}");`);
+          lines.push('        std::process::exit(1);');
+          lines.push('    }');
+        }
+        lines.push('    __es_result');
+      } else {
+        lines.push(`    ${callee}(${args});`);
+      }
+      lines.push('}');
+    };
     if (decl.memoized) {
       // Wrapper + body split: recursive calls resolve to the wrapper (and
       // its cache); the body keeps the original statements verbatim.
@@ -322,7 +395,8 @@ export function compileRust(ast, options = {}) {
         ? 'String::new()'
         : `format!("${argNames.map(() => '{:?}').join('|')}", ${argNames.join(', ')})`;
       lines.push(`fn ${bodyName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
-      lines.push(`fn ${rustName}(${params})${retT} {`);
+      const memoName = contract ? innerName : rustName;
+      lines.push(`fn ${memoName}(${params})${retT} {`);
       lines.push(`    thread_local! { static ${cacheName}: RefCell<HashMap<String, ${retInner}>> = RefCell::new(HashMap::new()); }`);
       lines.push(`    let __es_key = ${keyExpr};`);
       lines.push(`    if let Some(v) = ${cacheName}.with(|c| c.borrow().get(&__es_key).cloned()) { eig_memo_record("${escString(decl.name)}", true); return v; }`);
@@ -331,6 +405,10 @@ export function compileRust(ast, options = {}) {
       lines.push(`    ${cacheName}.with(|c| { c.borrow_mut().insert(__es_key, __es_result.clone()); });`);
       lines.push('    __es_result');
       lines.push('}');
+      if (contract) emitContractWrapper(memoName);
+    } else if (contract) {
+      lines.push(`fn ${innerName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
+      emitContractWrapper(innerName);
     } else {
       lines.push(`fn ${rustName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
     }
@@ -408,6 +486,39 @@ export function compileRust(ast, options = {}) {
   // message the user could act on). Emitted unconditionally because `%`
   // appears in ordinary programs, not only in searches.
   lines.push('fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }');
+  // A `budget` is a counter the program carries: both engines increment before
+  // evaluating a configuration and stop with the same sentence. Emitted only
+  // when the program declares a budget, so every other prelude is unchanged.
+  const budget = effectiveBudget(module.budgets);
+  if (budget) {
+    lines.push('thread_local! { static EIG_BUDGET_USED: std::cell::Cell<u64> = std::cell::Cell::new(0); }');
+    lines.push('fn eig_budget_take() -> u64 { EIG_BUDGET_USED.with(|c| { c.set(c.get() + 1); c.get() }) }');
+    lines.push(`fn eig_budget_message(used: u64) -> String { format!("budget '{}': configuration limit {} reached (the program would evaluate configuration {})", "${escString(budget.name)}", ${budget.limit}u64, used) }`);
+    lines.push('');
+  }
+
+  // Bounds checks with the interpreter's exact wording. Rust's own panic is
+  // equally fatal but says something different, and a divergence in an error
+  // message is still a divergence. Emitted only for programs that index, so
+  // the prelude of every other program stays byte-identical.
+  const stmtUsesArray = (stmts) => (stmts || []).some((st) => {
+    if (!st || typeof st !== 'object') return false;
+    if (st.k === 'index' || st.k === 'indexassign' || st.k === 'arraylit') return true;
+    const kids = [st.e, st.idx, st.expr, st.test, st.obj, st.l, st.r]
+      .concat(st.then || [], st.else || [], st.body || [], st.elems || []);
+    return kids.some((x) => (x && x.k ? stmtUsesArray([x]) : false));
+  });
+  const needsIndex = transforms.some((t) => stmtUsesArray(t.body));
+  if (needsIndex) {
+    lines.push('fn eig_index_get<T: Copy>(a: &[T], i: i64) -> T {');
+    lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
+    lines.push('    a[i as usize]');
+    lines.push('}');
+    lines.push('fn eig_index_set<T: Copy>(a: &mut [T], i: i64, v: T) {');
+    lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
+    lines.push('    a[i as usize] = v;');
+    lines.push('}');
+  }
   lines.push('');
 
   // ---- ordering + JSON helpers (shared by searches and main) ----
@@ -492,6 +603,13 @@ export function compileRust(ast, options = {}) {
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
     lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
     lines.push(`    for &cfgi in idx.iter() {`);
+    if (budget) {
+      // Before the configuration is read, exactly where the interpreter counts.
+      lines.push('        let __es_used = eig_budget_take();');
+      lines.push(`        if __es_used > ${budget.limit}u64 {`);
+      lines.push('            return (total, considered, scored.len(), Vec::new(), Some(eig_budget_message(__es_used)));');
+      lines.push('        }');
+    }
     lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(&grid, cfgi);`);
     for (const cname of decl.constraints) {
       lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
@@ -634,7 +752,7 @@ export function compileRust(ast, options = {}) {
       const calls = c.predicates.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
       lines.push(`            let ${arr}: [bool; ${Math.max(1, calls.length)}] = [${calls.length ? calls.join(', ') : 'true'}];`);
       if (ci > 0) lines.push(`            js.push(',');`);
-      const head = `{"constraint":${JSON.stringify(cname)},"checks":[`;
+      const head = `{"constraint":${JSON.stringify(cname)},"origin":${JSON.stringify(c.origin || 'constraint')},"checks":[`;
       lines.push(`            js.push_str("${escString(head)}");`);
       c.predicates.forEach((e, k) => {
         if (k > 0) lines.push(`            js.push(',');`);

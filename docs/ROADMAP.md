@@ -166,7 +166,7 @@ Rust-only workflow lacks.
   that reproduce the interpreter's enumeration bit-for-bit at a given
   resolution, constraint predicates, objective, mode reduction, limit,
   and a JSON evidence record per search. Constructs without a lowering
-  (`admit`, `race`, services, stores, indexing, …) are refused by name
+  (`admit`, `race`, services, stores, `len`, `push`, …) are refused by name
   instead of being silently emitted as comments (the previous behavior).
 - Resolution-aware `int` sampling, shared verbatim by interpreter and
   backend (previously `int` dimensions enumerated every integer).
@@ -311,9 +311,9 @@ gaps in a new semantic-IR contract, [`ESIR-v0.1.md`](ESIR-v0.1.md).
   non-numeric argument to `{base:'any'}` without calling `err()`. Those
   programs then failed inside rustc (native) or produced NaN (interpreter).
   Numeric builtins now refuse a *known* non-numeric argument; `any` is still
-  tolerated where the checker genuinely cannot decide (indexing, opaque
-  declaration bodies), and the tolerance is currently unreachable because the
-  grammar has no array type.
+  tolerated where the checker genuinely cannot decide (opaque declaration
+  bodies). Indexing is no longer such a place: fixed arrays are typed, checked
+  and lowered, so an index expression has a real element type.
 - **`min` was unparseable.** `min` was in the lexer's reserved-word set, so
   the documented `min(a, b)` builtin could not be called at all while
   `max(a, b)` worked. Removed from the keyword set; the checker's `min` path
@@ -430,9 +430,10 @@ from the checked AST. That now exists, together with gates 2, 3, 4 and 6.
   that would have caught `admit` reaching the Rust backend as a comment.
 - **Status printing (S1).** `eigenstate check` prints a status per declaration
   and a summary line; `eigenstate esir [--json]` prints the whole graph. `law`,
-  `contract`, `budget`, `capability`, `quantity`, `store`, `scope` print
-  `registered` and each produces a `declared_semantics` obligation with
-  `discharger: "none"`.
+  `contract`, `capability`, `store` print `registered` and each produces a
+  `declared_semantics` obligation with `discharger: "none"`; `quantity`
+  (`statically_checked`) and `budget` (`runtime_checked`, both engines) no
+  longer do.
 - **Evidence classification and provenance.** Both engines now emit
   `classification` per eigenstate (`runtime_check`) and, per search,
   `strategy` (`exhaustive_enumeration`), `guarantee`

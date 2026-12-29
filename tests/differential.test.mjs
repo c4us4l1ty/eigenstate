@@ -8,7 +8,8 @@
 //   node tests/differential.test.mjs             # default seeds, quick
 //   node tests/differential.test.mjs --fuzz 500  # fuzz mode, N seeds
 //
-// The generator emits seven shapes of program:
+// The generator emits these shapes of program (tests/generator.mjs is the
+// authority on the list):
 //
 //   arith      numeric expressions, promotions, comparisons, casts, printing
 //   control    if / while / for with accumulators
@@ -16,6 +17,7 @@
 //   strings    string literals with escapes and interpolated prints
 //   recursion  bounded factorial / fibonacci / gcd
 //   dims       quantity-typed functions: km, s, km/s, km^2, dimension agreement
+//   arrays     fixed arrays: literal, dynamic element write, indexed reads
 //   search     design-space searches (constraints, objectives, modes, limits)
 //
 // plus a deliberate-refusal shape:

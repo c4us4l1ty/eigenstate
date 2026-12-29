@@ -1,0 +1,750 @@
+# Eigenstate Architecture v1 — specification
+
+**Status:** proposal · **Date:** 2026-12-29 · **Scope:** the direction of the
+general-language track (v0.2 and forward). This document changes no v0.2
+semantics; it decides what v1 *is*, what is kept, what is replaced, what is
+introduced, and what is deferred. Where it disagrees with an earlier brief,
+the disagreement is named in §2 rather than silently dropped.
+
+**How to read the verdicts:**
+
+| Verdict | Meaning |
+|---|---|
+| **Retain** | Exists, is tested, is load-bearing. Do not redesign; extend only under its own gate. |
+| **Replace** | Exists but is the wrong shape for v1. The replacement is specified here. |
+| **Introduce** | Does not exist. Ordered, each with the pass that consumes it and the test that proves it. |
+| **Defer** | Wanted, but gated behind a named trigger. Deferring is a decision, not an oversight. |
+
+---
+
+## 0. Thesis, sharpened
+
+> **Eigenstate is a computational substrate in which a program is a checked
+> semantics plus a search over the realizations that preserve it, and every
+> result carries the lineage and the guarantee under which it was produced.**
+
+Two clauses do the work, and they are what distinguish this from "a language
+with an optimizer":
+
+1. **Checked semantics is the invariant; realizations are the variable.**
+   A search may vary algorithms, layouts, precision, sampling, and scheduling
+   only inside a space the author declared, and nothing in that space may
+   change the semantics digest. Crossing a semantics boundary (a *different
+   representation*) is a different operation and requires a witness (§8 I4).
+2. **Every claim is indexed by its evidence class.** A sampled optimum is not
+   an optimum; a runtime observation is not a proof; an uncalibrated count is
+   not a measurement; a `registered` declaration is not an enforced one.
+
+## 1. What exists today (verified, not paraphrased)
+
+Measured on this checkout: `npm ci && npm test` → **317/317 pass** (274 before the
+budget, law and contract suites and their examples);
+`node bench/crucible_orbital.mjs` → **PASS** with memo parity; native compile +
+run of `examples/orbital_design.es` produces evidence identical to the
+interpreter's.
+
+| Mechanism | Where | Evidence |
+|---|---|---|
+| Dimensional types + one `Convert` node per declared conversion | `src/units.mjs`, `src/check.mjs`, `tests/units.test.mjs` | sum of `km`+`m` refused with the fix; converted value bit-identical in both engines |
+| ESIR: structure, effects, obligations, support contract, expressions/statements | `src/esir.mjs`, `src/esir-expr.mjs` | compile-from-IR with the AST emptied yields byte-identical Rust |
+| Fixed arrays `[T; N]` in the IR and both engines | `src/check.mjs`, `src/esir-expr.mjs`, `src/codegen/rust.mjs`, `tests/arrays.test.mjs` | literal length and element type checked; constant out-of-range index refused; dynamic out-of-range panic and interpreter error share one sentence; value semantics identical (copy on bind, call, return) |
+| `quantity` as a checked dimension alias + checked constants | `src/check.mjs`, `src/esir.mjs`, `tests/quantities.test.mjs` | unknown/dimensionless unit, a fact of the wrong dimension or without a unit refused (`ES0304`/`ES0307`/`ES0302`); `real<q>` converts like `real<unit>`; `check --json` reports `statically_checked`; the constant is a literal in the generated Rust |
+| `budget` as a bound both engines count | `src/budget.mjs`, `src/solver.mjs`, `src/codegen/rust.mjs`, `tests/budgets.test.mjs` | limit == work passes; one past it stops the run with the same sentence in the interpreter and the binary; the count is program-wide across searches; `certify` beside a budget is refused |
+| `contract` as requires/ensures checked at the function | `src/contract.mjs`, `src/runtime.mjs`, `src/codegen/rust.mjs`, `tests/contracts.test.mjs` | a false `requires` stops the run before the body runs and a false `ensures` stops it after, with the same sentence in the interpreter and the binary; the check follows the callee, not the call site; clauses are typed against the function's parameters (`ES0201`/`ES0302`); `check --json` reports `runtime_checked` with `precondition`/`postcondition` obligations discharged by `both_engines` and a `proof` obligation that stays `registered` |
+| `law` as a named predicate both engines evaluate | `src/parser.mjs`, `src/check.mjs`, `src/esir.mjs`, `tests/laws.test.mjs` | the invariant decides which configurations can be returned (17→9 admissible); both engines agree on the configuration and the `constraint_results` record; `check --json` reports `runtime_checked` with a `law_invariant` obligation discharged by `both_engines` and a `proof` obligation that stays `registered`; an unnamed law, an equation form and a two-state invariant are refused (`ES0404`) |
+| Status lattice per declaration | `src/check.mjs`, ESIR status map | `statically_checked` / `runtime_checked` / `registered` printed by `check` |
+| Design-space search: `grid`, `subsample k`, `certify tol` | `src/solver.mjs`, `src/certify.mjs`, `src/interval.mjs` | guarantee derived from strategy; `certify` reports a proven or honest gap |
+| Pareto, profiles, cost models with `calibration` | `src/solver.mjs`, `examples/pareto_thermal.es` | 17-point front; `calibration: "none"` emitted |
+| Content digests + exact-equality cache | `src/lineage.mjs`, `src/cache.mjs` | miss names what changed ("resolution changed (16 → 8)") |
+| `@derive Memo`, purity-checked, both engines | `src/check.mjs`, `src/codegen/rust.mjs` | 120 → 18 propagator executions; hit/miss parity |
+| Capability gating that is checked | `src/check.mjs`, `tests/checker.test.mjs` | gated call without the capability refused; `scope` refused |
+| Differential + fuzz harness | `tests/generator.mjs`, `tests/differential.test.mjs` | 14 program shapes (arrays included), 200 seeds, 0 divergences |
+| Native backend via rustc 1.88 (`@rustbin`) | `src/codegen/rust.mjs`, `src/codegen/native.mjs` | 3,797,464-byte binary; `opt-level=2`, `debuginfo=0`, no strip, no LTO |
+
+What does **not** exist, and must not be described as existing: an independent
+machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
+dynamic or jagged arrays, generics, modules, or a standard library;
+concurrency (`race`/`par` are interpreter-only); enforcement of `store` and
+`scope` (`quantity`, `budget`, `law` and `contract` are enforced — a checked type
+alias, a counted configuration bound, an invariant both engines evaluate, and
+requires/ensures checked at the function); candidate promotion or rollback; branch-and-bound outside the interpreter; calibrated
+energy or time cost models; proof discharge.
+
+---
+
+## 2. Corrections to the brief
+
+**Accepted as correct and adopted:**
+
+- **Binary size is not computational efficiency.** Representation and
+  deployment overhead ≠ physical work. §12 defines four sizes and forbids
+  comparing across definitions.
+- **Landauer is an erasure bound**, not a universal bound on computation.
+  Reversibility can avoid that erasure cost while paying other costs. The
+  language contribution is *accounting and a trade-off dimension*, not a
+  speedup claim (already the posture of `docs/RESEARCH-LANDAUER.md`, `src/thermo.mjs`).
+- **Three ambitions are not one ambition** — performance, expressiveness,
+  emergence. They get three evidence regimes (§3) and may never borrow each
+  other's evidence.
+- **Pay for intelligence at construction time**, not per execution. This is
+  already how the design is shaped (search at build/solve time, specialised
+  code in the binary) and is strengthened in §10.
+- **`C = f(T, M, E, B, I, V, P)` as a Pareto frontier**, never a collapsed
+  score. `src/thermo.mjs` and the Crucible already report axes separately.
+- **No universal efficient solver; no perfect simulator.** Reframed in §3 and
+  §16 as *structure discovery and explicit fidelity*, which is defensible.
+- **Keep the semantic work; do not restart the syntax.** Agreed, and §6 lists
+  exactly what is retained.
+
+**Amended (adopted with a sharper form):**
+
+- *"Semantic State Graph"* → **an artifact, never a runtime interpreter.** The
+  graph is built at check time, serialised, digested, and consumed by passes.
+  It is not traversed to execute a program (§10). A persistent graph in the
+  hot path is how a substrate becomes a slow interpreter with extra steps.
+- *"Five edge kinds (data, causal, proof, resource, temporal)"* → **an edge
+  kind may only be added when a pass consumes it and a test fails without
+  it.** Today `data` has a consumer (lineage, backend). `causal` gets one with
+  I2, `proof` with I1/I3, `resource` with I5. `temporal` has no consumer and
+  is deferred (§9); adding it now would be a drawing.
+- *"Epistemic types"* → **adopted only with a propagation rule and a
+  decision rule** (§8 I6). A nominal `Knowledge<T>` enum with no arithmetic
+  semantics is decoration, and comparing two uncertain values without a
+  declared decision procedure is a way to launder uncertainty into a boolean.
+- *"Equality saturation"* → **adopted restricted by a declared numeric
+  contract** (§8 I3). This is the brief's most serious technical gap: under
+  IEEE-754 binary64, `a*(b+c) ≠ a*b+a*c` in general, so an e-graph that
+  reassociates silently breaks the parity property the repo currently
+  guarantees bit-for-bit. Rewrites are admissible only under a declared
+  contract: `exact` (bit-identical; integer identities and float identities
+  that are provably safe) or `tolerance ε` (approximation whose error is
+  enclosed by interval arithmetic over the declared domain).
+- *"Representation Evolution (`R` as a search variable)"* → **split into two
+  operations with different obligations.** Inside a space, varying the
+  algorithm is *realization search* and cannot change semantics. Changing the
+  representation crosses a semantics boundary and requires an **equivalence
+  or refinement witness** (§8 I4). The brief's `Semantics(R,A) ⊨ P` is right in
+  spirit and too weak as stated: a witness must be recorded, not asserted.
+- *"Turn v1 into eleven modules"* → **one package, five layers, enforced
+  import direction** (§5). Eleven repositories now is how the project stalls.
+
+**Rejected:**
+
+- *A KiB binary as a general-purpose target.* It is a target for declared
+  workload classes. §12 sets a measured budget per class and forbids trading
+  execution time for bytes.
+- *An independent machine-code backend as a first pillar.* It is the largest
+  single capital cost in the project and it does not change what is
+  expressible. The ordering is: semantics + support matrix → footprint
+  measurement → backend interface → independent backend (§15).
+- *Adding surface before enforcement.* The brief's own rule — do not grow
+  syntax past enforcement — becomes a policy with teeth: `registered` is a
+  **one-version probation status**, not a resting place (§7).
+
+---
+
+## 3. Three ambitions, three evidence regimes
+
+| Regime | Claim shape | Evidence that counts | Evidence that does not |
+|---|---|---|---|
+| **A. Performance** | "on workload W, target H, build B, Eigenstate is G_T / G_M / G_E / G_B relative to baseline" | Crucible run: machine, versions, median of N, identical semantics and data | microbenchmarks, operation counts presented as time, unstripped binary sizes |
+| **B. Expressiveness** | "construct C makes class K expressible; programs P1..Pn use it; here is what they could not do before" | working programs, checker guarantees, differential/parity tests | syntactic novelty, feature counts, lines of language |
+| **C. Emergence** | "system S produced structure X that was not in the declared generator; here is the lineage and the admission record" | promotion record, novelty measure, fixed resource and evaluation rules | finite runs described as open-ended, fitness curves without a novelty measure |
+
+**Separation rule (hard):** a claim in regime B or C may not cite regime A
+evidence, and vice versa. The sentence "it is faster, therefore it enables
+new kinds of programs" is banned in this repository's documentation.
+
+Targets, restated so they are testable and honestly bounded:
+
+- **Universal practical solver** → *the set of problem classes for which the
+  system finds an admissible realization grows, and every result states its
+  guarantee.* No claim of arbitrary efficient solution (no-free-lunch,
+  undecidability).
+- **Perfect reality simulator** → *a simulation is a tuple (laws, initial and
+  boundary conditions, approximation, ε) and the language makes each part
+  explicit.* No claim of simulating nature.
+- **Open-ended evolution** → *the substrate provides heredity (digests),
+  variation (declared or generated operators), selection (admission), and
+  isolation (capabilities) with fixed resource accounting.* No claim that
+  open-endedness emerges.
+
+---
+
+## 4. The semantic foundation
+
+### 4.1 The artifact
+
+`ESIR v1` is a **canonical, versioned, serialisable graph** produced from the
+checked AST and consumed by every pass and backend. It is the only
+inter-package contract. It carries, per node: kind, name, type (with dimension
+and unit), effects, capability requirements, obligations, status, and a
+content digest.
+
+Two properties are non-negotiable, and both already have partial enforcement:
+
+- **Totality (S2):** every construct either lowers to an IR node or is
+  refused by name. No silent drops. Today: `backendRefusals()` from
+  `BACKEND_SUPPORT.refusedKinds`; extend it so that the refusal list is
+  *derived from node statuses* rather than a private table.
+- **Determinism:** the same checked program yields byte-identical serialised
+  IR. Today: codegen snapshots pin the Rust; pin the serialised IR too.
+
+### 4.2 Edge kinds and their consumers
+
+| Edge | Meaning | Consumer (must exist) | Status |
+|---|---|---|---|
+| `data` | value required | lineage closure, backend scheduling | **exists** |
+| `causal` | changing u can invalidate v | I2 incremental search, cache invalidation | introduce (§8 I2) |
+| `proof` | validity of a claim rests on another | I1 obligation discharge, I3 rewrite admission | introduce (§8 I1) |
+| `resource` | a computation is bounded by a declared resource | I5 cost model typing | introduce (§8 I5) |
+| `temporal` | ordering / temporal validity | *none* | **defer** (§9) |
+
+A proposed edge without a consumer is refused at review. This rule is what
+keeps the graph a semantics rather than a diagram.
+
+---
+
+## 5. Layering inside the repository
+
+Target dependency direction (downward only):
+
+```
+bin/                      CLI: composes, never owns semantics
+  └── tools/              esir print, lineage, cache, crucible driver
+backends/                 rust (bootstrap), future: cranelift / direct
+  └── passes/             search, certify, incremental, saturation, promotion
+core/                     checker, types, units, fold, diagnostics
+  └── ir/                 esir, esir-expr, schema + digest + serializer
+```
+
+Three violations exist today and are named so they are not inherited by v1:
+
+1. **Checker depends on the search engine.** `src/check.mjs` imports
+   `foldConstant` from `src/solver.mjs` — which merely re-exports it from
+   `src/fold.mjs`, so the checker reaches into the search engine for a
+   constant folder it could import directly — and
+   `certifyBlocker`/`DEFAULT_CERTIFY_BUDGET` from `src/certify.mjs`. Fix:
+   extract bounds/strategy validation into `space.mjs` (below both) and let
+   both the checker and the solver read it.
+2. **Backend depends on the checker.** `src/codegen/rust.mjs` imports
+   `assertChecked` from `src/check.mjs`. Fix: a checked-IR marker
+   (`ir.checked`, digest) so the backend validates the IR, not the checker's
+   module.
+3. **A re-export is mistaken for ownership.** `src/solver.mjs` re-exports
+   `foldConstant`, which makes the search engine look like the home of a
+   utility the IR owns. Fix: delete the re-export; import `fold.mjs` directly
+   everywhere.
+
+Enforcement: a test that reads the import graph and fails on any upward edge.
+Physical directory moves are deferred until the layers are stable; the rules
+apply now, in place.
+
+---
+
+## 6. Retain (do not redesign)
+
+| Kept | Why it is load-bearing for v1 |
+|---|---|
+| Dimensional types and one `Convert` node per declared conversion | physics workloads (odderon, spacetime) are where units errors are lethal; the single-node design is what makes parity *provable* rather than hoped |
+| ESIR as the sole backend input | precondition for multiple backends, re-solving under a new profile, and eventually self-hosting |
+| Status lattice + printed statuses | the epistemic honesty that makes autonomous evaluation safe; regime C is impossible without it |
+| Search strategies with guarantee derived from the strategy | the honest core: `certify` is the only path to a claim about unsampled points |
+| Interval arithmetic with outward rounding | reusable by I3 (approximation envelopes), I4 (witness bounds), I6 (uncertainty) |
+| Content digests, closure keys, exact-equality cache | heredity for regime C; reproducibility for A; invalidation substrate for I2 |
+| Capability gating that is checked at call sites | the isolation mechanism any self-improving system needs before it is permissible |
+| Purity-checked memoization with hit/miss parity | the first real instance of work elimination; the model for I2 |
+| Differential + fuzz + snapshot + parity tests | the only reason a v1 rewrite can be trusted |
+| "what is not claimed" sections in `README`, `ESIR-v0.2`, `SYNTAX-v0.2` | the project's most valuable asset |
+
+## 7. Replace
+
+| Replace | With | Why |
+|---|---|---|
+| Two dialects both called `.es` | `.es` = canonical v1 grammar; v0.1 orbit-lab frozen and moved to `legacy/orbit-lab/`, still CI-tested, never extended | ambiguous extensions make tooling and claims ambiguous |
+| `rustc` as "the" backend | `backend = rust` as the *reference bootstrap backend* behind a `Backend` interface (`lowers(node)`, `emit(ir)`, `measure(ir)`) | the host language must not be mistaken for the execution capability |
+| `registered` as a stable status | **probation policy:** a declaration kind is `registered` for at most one minor version, after which it is enforced with tests or refused at check time | the brief's rule, made machine-checkable |
+| Support matrix in prose | support matrix **generated from IR** (`compile --support --json`), CI asserts the docs table equals the code table | prevents documentation drift from becoming capability drift |
+| Refusals as a private kind table | refusals derived from node status + backend capability record | one source of truth |
+| `backendRefusals`-style string tables as contract | typed refusal records (`kind`, `name`, `reason`, `fix`, `specRef`) | diagnostics become data the CLI and tests share |
+
+## 8. Introduce (ordered; each has a consumer and an exit test)
+
+### I1 — Enforced declarations, one kind at a time
+
+**Order: `quantity` → `budget` → `law` → `contract` → `store` → `scope`.**
+Rationale: `quantity` and `budget` have cheap, complete, checkable semantics;
+`law` follows once `quantity` exists; `contract` needs a prover and therefore
+comes after I3; `store`/`scope` need the persistence and isolation layers.
+
+- `quantity q: <dim>` must (a) validate against the unit table
+  (`src/units.mjs`), (b) become a type constructor `real<q>` usable in
+  signatures, and (c) refuse use with an unknown unit factor (already the
+  unit rule).
+- `budget name = N` is enforced in **both** engines: the interpreter and the
+  generated Rust count the configurations the program evaluates, from the same
+  helper (`src/budget.mjs`) and at the same point in the loop, so exceeding it
+  is a typed error with one sentence in both — not a crash, and not a truncated
+  answer. (Shipped as a configuration bound rather than an allocation bound: it
+  is the quantity a search actually controls, and it is checkable in
+  `check --json` before the program runs.)
+- `contract C for f { requires <bool>, ensures <bool> }` is enforced at the
+  function: both engines check `requires` at every call and `ensures` on every
+  returned value, quoting one shared sentence, with a `proof` obligation
+  recorded and not discharged. Static discharge — the prover this kind
+  eventually needs — remains I3; what ships here is an honest runtime check
+  rather than an annotation nothing reads.
+- `law` gets a minimal enforceable form: `law L { quantity q; invariant over
+  (s: T, s2: T) { <predicate> } }` which (a) is dimension-checked, (b)
+  generates a `constraint` for any search that names it, and (c) generates a
+  `proof` obligation for every function declared as a stepper `T -> T`.
+  This is the "laws as constraints, not post-hoc checks" idea, with the
+  obligation recorded rather than discharged (§16).
+
+**Exit test:** a program exists per kind whose violation is refused by the
+checker, and whose acceptance is provable from ESIR status. No kind remains
+`registered` for more than one minor version.
+
+**State:** `quantity`, `budget`, `law` and `contract` are done — `tests/quantities.test.mjs`
+(`ES0307`, `statically_checked`, `module.quantities[]`), `tests/budgets.test.mjs`
+(`ES0403`, `runtime_checked`, `module.budgets[]`, one sentence in both engines,
+`src/budget.mjs` owns the rule), and `tests/laws.test.mjs`
+(`ES0404`, `runtime_checked`, predicate in `module.constraints[]` with
+`origin: "law"`, `law_invariant` discharged by both engines and `proof`
+recorded as undischarged), and `tests/contracts.test.mjs`
+(`ES0405`, `runtime_checked`, `module.contracts[]`, clauses on
+`module.transforms[].contract`, `precondition`/`postcondition` discharged by
+both engines and `proof` recorded as undischarged). The contract slice enforces
+what a *runtime* check can enforce; the static discharge that needs a prover is
+still I3, and §8's ordering note is what that costs: `contract` is enforced at
+run time today, not proved.
+
+`store` and `scope` are the two remaining kinds, and both are blocked by layers
+rather than by effort — which is exactly what this section's ordering rationale
+predicted. `store` already has real interpreter semantics (`src/program.mjs`
+appends declaration records to a chained log and `replay` re-derives the chain,
+throwing on an edit or a deletion), but the native backend refuses it by name,
+so its status cannot honestly become `runtime_checked` until the persistence
+layer (I2) gives the binary the same log. `scope` is refused by the checker
+because no engine executes one; it needs the isolation layer (I5). Until then
+both stay `registered`/refused in ESIR, which is the truthful record — and the
+next slice is `store`: lower the chained log in the native backend, then flip
+the status with a parity test, which is the same shape every slice above had.
+
+**Risk:** law semantics can silently overfit one example. Mitigation: a law
+is only admitted for a search if its invariant is *evaluated* by the search
+(regime B evidence), never merely declared.
+
+### I2 — Incremental computation (highest expected value)
+
+**First slice — constraint-level dependency pruning.** ESIR already carries
+`cfgReads`/`profileReads` per constraint (`src/esir.mjs`). During a grid or
+subsample sweep, a constraint whose read-set does not intersect the dimensions
+that changed since its last evaluation is **not re-evaluated**; the cached
+predicate result is reused, and the reuse is recorded in evidence
+(`constraint_results[].reused`). This is real work elimination, it needs no
+new syntax, and the IR data already exists.
+
+**Second slice — expression-level memoization** over the normalized IR
+(`src/esir-expr.mjs`): a pure subexpression is keyed by (node digest, argument
+digests) and reused within and across evaluations.
+
+**Third slice — demand-driven recomputation** over a persistent evaluation
+graph with the `causal` edge kind: a changed input invalidates exactly its
+`causal` descendants.
+
+**Measurement (regime A):** a harness that counts *evaluated*
+constraint/objective/subexpression nodes with and without reuse on three
+workloads (orbital grid, Pareto thermal, a synthetic 5-dimension space with a
+one-dimension constraint). **Exit test:** ≥10× fewer evaluated nodes on at
+least one real workload at identical results, reported per workload, with the
+reuse counters in the evidence record.
+
+**Non-claim:** this is not "10–100× faster" universally; it is fewer
+*recomputed* nodes on workloads with locality. Some workloads gain nothing,
+and the harness must show that too.
+
+### I3 — Equality saturation under a declared numeric contract
+
+- Introduce a **numeric contract** per function/search: `contract exact`
+  (default; bit-identical results required) or `contract tolerance ε`
+  (approximation permitted with ε enforced).
+- Build an e-graph over normalized IR, with rewrites carrying a legality
+  class: `int` identities (with a defined overflow semantics — currently the
+  language must *state* whether i64 arithmetic is checked or wrapping; it is
+  undefined today and that is a bug to fix before I3), `exact-float`
+  identities (only those provably safe, e.g. `x*1.0`, `x+0.0` under the
+  declared rule for signed zero), and `approx` identities (reassociation,
+  distribution) admissible **only** under `contract tolerance` and only when
+  the resulting expression is validated: interval enclosure over the declared
+  domain plus a differential test at the declared resolution.
+- Rewrite admission is a `proof` edge in ESIR: an optimized realization is
+  admitted only if its witness (rewrite sequence + enclosure/test evidence)
+  is recorded.
+
+**Exit test:** (a) for `contract exact`, egg-derived rewrites must not change a
+single byte of stdout on the differential corpus; (b) for `contract tolerance`,
+the measured maximum deviation over the domain is ≤ ε, and the report says so.
+**Falsifier:** if no safe rewrite set is found that improves a real workload,
+demote I3 to a research branch and keep it out of the admitted pipeline.
+
+### I4 — Representation Evolution with witnesses
+
+Split the brief's single search into two:
+
+1. **Realization search (inside one semantics).** Vary algorithm, sampling,
+   precision, layout, scheduling within a declared `space`. No witness
+   required beyond admissibility and the guarantee. Already exists; extended
+   by arrays and layout-as-a-dimension (§11).
+2. **Representation change (across semantics).** A candidate is
+   `(R1 → R2, φ, φ⁻¹, D, ε)` where `D` is the declared domain, `ε` the error
+   envelope, and `φ` the declared map between representations. Promotion
+   requires: dimensional type-check of `φ`, a differential test over `D` at a
+   declared resolution, an interval or analytic bound on the observable error
+   ≤ ε, and the digest of `φ` in the evidence record. A change without a
+   witness may be recorded as a **hypothesis candidate** and may never be
+   promoted.
+
+Three levels, with only the first two admitted for v1:
+
+| Level | Example | v1 status |
+|---|---|---|
+| Algorithmic | RK4 vs Kepler analytic vs Dormand–Prince | admitted (exists) |
+| Structural | particle-wise → spatial partition / sparse interaction graph | admitted with witness + resource model |
+| Representational invention | discover a conserved quantity that reduces dimensionality | **research frontier**; interface defined, no promise |
+
+**Exit test:** on a declared workload, the search returns a structural
+realization that (a) beats every candidate the author wrote by hand on the
+declared objective, and (b) carries a witness that the differential suite
+validates. **Falsifier:** if this does not occur on three distinct workloads,
+demote representation evolution to a research note — do not present it as a
+capability.
+
+This is the honest version of "the final metric is whether Eigenstate
+discovers better solutions": the discovery must be outside the generator the
+author wrote, and it must be admitted with evidence.
+
+### I5 — Calibrated cost and thermodynamic accounting
+
+- Extend `cost` declarations: `unit`, `calibration`, and — when measured —
+  `measured_on`, `method`, `samples`, `uncertainty`. `calibration: "none"`
+  remains the default and remains printable in every report.
+- Add a measurement driver that records wall time, peak RSS, bytes written,
+  and (where the platform exposes it) energy, per search and per realization.
+- `src/thermo.mjs` gains the **erasure accounting** dimension: for a declared
+  computation, count logical erasures where they are syntactically visible
+  (overwrite of a value that is not otherwise used, dead-state collapse), and
+  report the Landauer-equivalent energy next to measured energy — as a ratio
+  with an explicit "this is a floor under stated assumptions, not a
+  prediction" label.
+- The objective machinery accepts `minimize energy` only when the model is
+  calibrated; otherwise the search refuses with the fix (this is the same
+  discipline as dimension mismatch).
+
+**Exit test:** no report in the repository contains an energy number without
+its measurement profile; one workload has a calibrated model whose predicted
+ranking matches the measured ranking.
+
+### I6 — Epistemic types (minimal, with propagation and decision rules)
+
+Start with exactly one parameterised form:
+
+```
+measured<T, sigma>      // value, uncertainty; provenance recorded
+```
+
+Rules (all enforced by the checker):
+
+1. `exact op measured → measured`, with linear propagation
+   `σ²_out = Σ (∂f/∂x_i)² σ²_i` (Jacobian products for the builtin arithmetic;
+   a declared nonlinear bound where linear propagation is invalid).
+2. `unknown` absorbs: any operation with an unknown input yields unknown, and
+   may not be used where a number is required without an explicit decision.
+3. **Comparisons** involving `measured` are refused unless the program declares
+   a decision rule (e.g. `decide when sigma_ratio <= k`), because otherwise the
+   language launders uncertainty into booleans.
+4. No silent discharge: `measured → exact` requires an explicit assertion that
+   appears in the evidence as an assumption.
+
+**Exit test:** the orbital example accepts a measured initial position and
+propagates σ through the propagator; a comparison without a decision rule is
+refused with the rule named in the message. **Deferred:** the full
+`Exact/Measured/Estimated/Derived/Unknown/Disputed` lattice until one real
+workload (2501 knowledge substrate) exercises it.
+
+### I7 — Candidate promotion and rollback
+
+- A **candidate** is `(ir digest, realization digest, evidence, measurements)`.
+- Promotion requires: all declared obligations at or above their required
+  status; no regression on the Crucible corpus; semantics digest unchanged
+  (for realization changes) or witness-validated (for representation changes);
+  and a recorded admission decision.
+- Rollback is atomic and replayable: the previous realization is retained with
+  its evidence; promotion is a log entry, not a file overwrite. This reuses
+  the `store` design under I1.
+
+**Exit test:** a promoted realization can be rolled back to byte-identical
+behaviour, and the log shows which tests and measurements admitted it.
+**This is the mechanism that makes regime C permissible at all**, and it is
+deliberately built *before* any autonomous variation.
+
+## 9. Defer (with triggers)
+
+| Deferred | Trigger that must be met first |
+|---|---|
+| Independent machine-code backend | support matrix generated from IR; footprint profiles measured; backend interface exercised by a second in-tree backend |
+| `temporal` edge kind | a pass that consumes it (event ordering for hua/odderon event-driven execution) |
+| GPU / distributed / quantum lowerings | one workload with measured bottleneck and a semantics-preserving partition/protocol design |
+| Reversible lowering | erasure accounting (I5) exists and a workload shows erasure dominates cost |
+| SIMD + layout search | arrays/indexing in IR and both engines, with parity tests |
+| Concurrency (`race`/`par` native) | effect/ownership model for aliasing and cancellation |
+| Dependent types / proof discharge | AnTT-class machinery is out of scope; `contract` stays an obligation until a prover is chosen and integrated |
+| Self-hosting | stable v1 spec + independent backend + package manager |
+| Open-ended evolution runtime | I7 promotion, capability isolation, and a novelty measure with a fixed evaluation rule |
+| Package manager, LSP, formatter, debugger | stable grammar and support matrix |
+| Full knowledge lattice (I6) | one workload (2501) proves each variant is needed |
+
+## 10. Execution architecture
+
+Three timescales, with a hard rule for each:
+
+| Timescale | What runs | Artifact produced | Hard rule |
+|---|---|---|---|
+| **Construct** | check, IR, obligations, search, specialize, prove what can be proved | specialised code + evidence bundle (IR digest, lineage, guarantees, cost model) | everything expensive happens here |
+| **Execute** | specialised machine code, static dispatch, measured counters | results + evidence records | **the semantic graph is not in the hot path**; the runtime carries a program counter, a lineage digest, and counters |
+| **Evolve** (offline) | profile, propose candidates, evaluate, admit/rollback | new candidate + admission record | never promotes without I7's gate; never runs in the same process as production execution |
+
+A binary is therefore a **certificate-carrying build**: executable code +
+evidence bundle. Reproduction means re-derivation (IR digest + toolchain
+identity + inputs), not "rebuild and hope". That is the one architectural
+idea this document would put ahead of every other implementation choice,
+because it is what makes the other claims checkable.
+
+Adaptive execution (choosing among pre-admitted realizations at run time) is
+permitted only among realizations **already admitted at construct time**; the
+exploratory tier runs offline. This prevents the failure mode the brief warns
+about: a running system silently swapping in an unverified candidate.
+
+## 11. Memory and layout
+
+- **Ownership, not borrow checking as the centre.** Adopt ownership-style
+  uniqueness for local invariants (records are cloned today; that is a
+  correctness-first placeholder), but do not make Rust's borrow checker the
+  organizing abstraction. The v1 resource model is: regions + declared layout
+  + budgets + causal invalidation.
+- **Arrays first** (`[T; N]`, indexing — delivered; `for` over arrays still
+  refused in favour of `for i in 0..N-1`), because every
+  numeric workload needs them and because they unlock the only *structural*
+  search dimension that is cheap to implement and easy to verify: layout.
+- **Layout as a space dimension:** a declared `layout` choice (AoS / SoA /
+  blocked) is a realization dimension inside one semantics; the witness is a
+  differential test and a byte-level equality check on the produced results,
+  plus resource measurements. This is a genuine differentiator that Rust
+  cannot express without hand-writing each variant.
+- **Persistent structural sharing** is required for I2's third slice and is
+  deferred until I2's first two slices are measured.
+
+## 12. Footprint (the KiB ambition, made precise)
+
+Four definitions; comparisons are only legal within one:
+
+1. **Executable only** (stripped, declared linkage).
+2. **Executable + required runtime.**
+3. **Executable + statically linked dependencies.**
+4. **Complete deployment** (data, models, assets).
+
+Protocol: build with a named profile; report `size` from the linker map and
+from the filesystem; report the profile's flags; keep a golden file so
+regressions are visible.
+
+Ladder of techniques (each measured, each opt-in): no unwinding
+(`panic=abort`), no formatting unless `print` is used (today every binary
+carries a JSON writer — the largest avoidable cost), section GC, LTO, `strip`,
+`opt-level=z` where the workload tolerates it, whole-program specialisation,
+and per-function outlining/deduplication.
+
+Per-class budgets (targets, not claims):
+
+| Class | Budget (definition 1) | First case |
+|---|---|---|
+| fixed-point numeric kernel, no I/O | ≤ 16 KiB | orbital propagator, evidence printing compiled out |
+| minimal CLI | ≤ 32 KiB | `orbital_bin` with evidence emitted on request only |
+| workload with evidence output | ≤ 128 KiB | current binary, measured after stripping |
+
+**Non-negotiable:** a smaller binary that is slower on the same workload is a
+regression, not a win. Every footprint claim ships with the timing.
+
+## 13. Crucible v2
+
+Extend `bench/` into a corpus with a machine-readable result file. Dimensions
+reported separately: T, M, E (where measurable), B (four definitions), I
+(cold/incremental), V (obligations discharged vs recorded), P (declared
+effort, counted in declarations changed and reviewer-visible diff size).
+
+Corpus (minimum): integer/float arithmetic; matrix multiply; sparse linear
+algebra; graph traversal; compression; a crypto primitive; physics
+integration (orbital, with energy/angular-momentum drift); N-body; ray tracing;
+large dependency graph with incremental updates; a reasoning/memory workload
+modelled on 2501's shape; a dynamic world step modelled on hua.
+
+Rules: identical semantics, identical inputs, identical precision
+requirements, release builds, recorded tool versions, median of N ≥ 5,
+Pareto output, never a single score. For Rattle, verified and unverified
+configurations are reported separately. For Blood, the exact compiler version
+and backend. For Eigenstate, both the program's cost and the fabric's own
+overhead (search time, evidence size).
+
+Pre-registered expectations (falsifiable):
+
+| Dimension | Target | Falsifier |
+|---|---|---|
+| Incremental recomputation | ≥10× fewer recomputed nodes, one real workload | <2× on two workloads → demote I2's framing |
+| Compilation | <100 ms incremental check on the example corpus | >1 s on a 1 kLOC program → revisit architecture |
+| Footprint | class budgets met | any budget met only by regressing time |
+| Execution | parity with optimized Rust on selected kernels | >2× slower on a numeric kernel → investigate before claiming |
+| Discovery | one structural realization beating hand-written candidates | none on three workloads → demote I4 |
+| Correctness | no admitted transformation changes exact-contract output | any change → block the pipeline |
+
+## 14. Decisions frozen now
+
+| # | Decision | Rejected alternative and why |
+|---|---|---|
+| 1 | The invariant is checked semantics; realizations are the searchable variable | "the program is a graph that the runtime interprets" — that is an interpreter with overhead |
+| 2 | ESIR v1 is the only inter-package contract, versioned, serialisable, digested | per-backend AST walks — the reason the current backend had to be forced onto the IR |
+| 3 | Edge kinds enter only with a consuming pass and a test | five edge kinds up front — decoration |
+| 4 | Numeric contract (`exact` / `tolerance ε`) is explicit per program | silent reassociation — breaks the parity property that makes the repo trustworthy |
+| 5 | `registered` is a one-version probation status | open-ended registration — capability by parser recognition |
+| 6 | Search guarantees are derived from strategies, and unsampled claims require `certify` | "optimal" for a sample |
+| 7 | Promotion is gated, logged, and reversible; exploration is offline | live self-modification — unverifiable and unreproducible |
+| 8 | Claims are indexed by evidence regime A/B/C and never mixed | marketing aggregation — destroys the project's only real advantage |
+
+## 15. Roadmap against this specification
+
+Current state maps to: M0 largely done (semantics, checker, IR skeleton),
+M1 partially (native backend via rustc; fixed arrays and indexing delivered,
+layout-as-a-space-dimension still open), M2 partial (uncalibrated cost models,
+no resource measurements), M3 not started, M4 partial (`quantity`, `budget` and
+`law` enforced; `contract` needs a prover), M5 partial
+(parameter/algorithm variation only), M6/M7 not started.
+
+| Gate | Exit evidence | First three slices (PR-sized) |
+|---|---|---|
+| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) IR serializer + golden file; (b) refusals derived from status; (c) support-matrix generator + CI equality check |
+| **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) AoS/SoA codegen dimension; (c) differential shapes for arrays |
+| **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) measurement driver (T, RSS, B); (b) strip/LTO/abort profile + budgets; (c) calibrated cost model replacing `calibration: none` on the orbital example |
+| **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |
+| **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
+| **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) witness schema; (b) promotion gate (I7); (c) first structural candidate (spatial partition) |
+| **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver |
+| **M7 — Open-ended evolution** | sustained novelty under fixed rules; **no completion date promised** | capability-isolated organism execution; novelty measure; environment mutation |
+
+Two rules for the roadmap itself: a gate is not open until its exit evidence
+is in the repository (test, measurement, or documented run), and no gate may
+be skipped by adding syntax.
+
+## 16. Risks, falsifiers, and claims this project will never make
+
+**Pre-registered falsifiers** (if these happen, the corresponding claim is
+withdrawn, not reworded):
+
+1. Failure of bit-identical parity under the admitted pipeline → I3 is
+   restricted to the exact contract.
+2. <2× recomputed-node reduction on two distinct real workloads → I2 is
+   demoted to an optimization, not an architectural pillar.
+3. No structural discovery on three workloads → I4 becomes a research note.
+4. Any footprint budget met only by regressing execution time on the same
+   workload → the budget is withdrawn.
+5. Any promoted candidate that fails a declared obligation → I7's gate is
+   proven insufficient and promotion is suspended until fixed.
+
+**Never claimed, in any document, README, talk or commit message:**
+
+- a speedup not measured on named hardware with recorded methodology;
+- "optimal" for a sampled search;
+- a calibrated cost model where none was measured;
+- a runtime observation described as a proof;
+- a discovery that was inside the author's own candidate generator;
+- open-endedness from a finite run;
+- binary-size superiority across unequal functionality or linkage;
+- "orders of magnitude better than Rust/Rattle/Blood" without a Crucible
+  result covering execution, footprint, compilation, correctness and effort.
+
+**Principal risks and their mitigations:** the graph becoming an interpreter
+(§10 rule); proof obligations accumulating without a prover (I1 keeps them
+recorded, never discharged by implication); representation search overfitting
+(witness + differential domain testing); scope explosion (defer table + gate
+evidence rule); the temptation to publish regime A results as regime B/C
+claims (§3 separation rule).
+
+## 17. Open questions for the owner
+
+1. **First workload for M2/M3 measurement:** orbital propagation (already
+   instrumented) or a 2501 knowledge-substrate slice (more representative of
+   the intended value, more work to instrument)? This choice determines
+   whether M2's first honest number is physics or cognition.
+2. **Numeric contract default:** is `exact` (bit-identical, forbidding
+   reassociation) the default for all programs, with `tolerance ε` opt-in?
+   The recommendation here is yes, because it keeps every existing parity
+   guarantee and makes approximation a declared choice.
+3. **Proof ambitions:** is `contract` intentionally an obligation with no
+   prover for v1, or is choosing/integrating a prover (AnTT-class or SMT)
+   in scope? The specification assumes the former.
+4. **`.es` vs `.eigenstate`:** adopt the unambiguous suffix for distributed
+   files now, or keep `.es` project-scoped until v1 freezes?
+5. **Porting order:** orbital kernel first (small, measurable, physics), or
+   holonomy's persistent-document slice (exercises I2/I7 earlier)? The
+   recommendation is orbital first for regime A, then a 2501/ holonomy slice
+   for regime B — because A evidence is cheap to obtain and B evidence is what
+   the project exists for.
+
+---
+
+## Appendix A — file-by-file disposition
+
+| Path | Verdict |
+|---|---|
+| `src/lexer.mjs`, `src/parser.mjs` | retain; grammar frozen for v1; new syntax only with enforcement |
+| `src/check.mjs` | retain, split: `core/types`, `core/dims`, `core/units` usage; remove `solver`/`certify` imports (§5) |
+| `src/units.mjs` | retain; extend with `quantity` declarations (I1) |
+| `src/fold.mjs` | retain; becomes the single fold (remove solver's duplicate) |
+| `src/esir.mjs`, `src/esir-expr.mjs` | retain, version to v1; add edge kinds with consumers, serializer, digest, status-derived refusals |
+| `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; budget and law enforcement are here (I1), reuse counters next (I2) |
+| `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; add constraint pruning (I2), witness handling (I4) |
+| `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage; later a native branch-and-bound backend |
+| `src/lineage.mjs`, `src/cache.mjs` | retain; closure keys become candidate identity (I7); add causal edges (I2) |
+| `src/thermo.mjs` | retain; become erasure accounting (I5) |
+| `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |
+| `src/codegen/native.mjs` | retain; add footprint profiles and measurement |
+| `bin/eigenstate.mjs` | retain; add `--support --json`, `verify` (evidence replay), `promote` (I7) |
+| `src/main.rs`, `Cargo.toml`, `build.rs` | freeze; move to `legacy/orbit-lab/`; keep CI |
+| `tests/*` | retain; add import-graph test, IR golden serialisation, footprint golden, witness tests |
+| `docs/SYNTAX-v0.2.md`, `docs/ESIR-v0.2.md` | retain as historical normative records; v1 documents supersede by version |
+| `docs/VISION.md`, `docs/ROADMAP.md` | retain; reconcile with §3 and §15 |
+| `web/` | retain as v0.1 demo; not part of v1 architecture |
+
+## Appendix B — a representation switch, with its witness
+
+Worked example (concrete, and the first candidate for M5): the two-body state
+represented as Cartesian `(x, y, vx, vy)` versus as orbital elements
+`(a, e, ω, M₀)` advanced by Kepler's equation.
+
+- `D` (domain): bound orbits with `0 ≤ e < 1`, `a` within declared bounds,
+  times within the declared span.
+- `φ`: classical element ↔ Cartesian conversion, typed with `real<km>`,
+  `real<km/s>`, dimensionless `e`.
+- `ε`: maximum position discrepancy over `D` at declared resolution; for the
+  element-wise propagator this is dominated by the Newton convergence
+  tolerance, and is *not* the same for highly eccentric orbits.
+- Witness: differential test over `D` at resolution `r` (grid + seeded
+  subsample) → reported maximum error; interval enclosure of the conversion
+  over each box of `D`; and the recorded `φ` digest.
+- Admission: `ε ≤` the program's declared tolerance; otherwise the candidate
+  is a **hypothesis**, not a promotion.
+
+Note what this buys and what it does not. It buys: fewer propagator
+evaluations, an exact conservation structure, and a *checkable* claim that the
+change preserves the declared observable. It does not buy: permission to call
+the result "the same computation". The evidence record says
+`representation_changed: Cartesian → elements, φ digest …, max error 3.1e-9
+km over D`, which is a sentence a physicist can audit and a marketing
+department cannot inflate.

@@ -1,0 +1,390 @@
+// Eigenstate — offline guide
+//
+// The reason this exists: an AI coding agent (or a person with no network)
+// should not have to grep three normative documents to find out what the
+// language accepts, what the backend refuses, and what it may never claim.
+// Every topic here is short, points at the normative document for detail, and
+// is printed by `eigenstate guide <topic>`.
+//
+// Honesty rule for this file: a topic may summarise a guarantee, but it may
+// not add one. When a statement here disagrees with SYNTAX-v0.2.md or
+// ESIR-v0.2.md, those documents win and this file is a bug.
+
+const TOPICS = {
+  start: {
+    title: 'Start here',
+    body: `# Start here
+
+Eigenstate is a language whose program is a *declared design space*. You write
+what must be true (constraints), what may vary (a space), and what to optimise;
+the engine searches the space and returns admissible configurations with
+evidence.
+
+Two dialects share the \`.es\` extension in this checkout:
+
+  * the general language (v0.2) — this CLI (run/check/solve/compile/esir/lineage)
+  * the line-oriented orbit-lab pilot (v0.1) — the Rust binary, \`cargo run -- file.es\`
+
+The loop you will live in:
+
+  node bin/eigenstate.mjs check examples/orbital_design.es --json
+  node bin/eigenstate.mjs solve examples/orbital_design.es
+  node bin/eigenstate.mjs compile examples/orbital_design.es --out /tmp/app && /tmp/app
+
+Before you change the compiler, run the fast suite:
+
+  npm run test:fast     # checker, units, lineage, IR, certified search (~2 s)
+  npm test              # everything, including native parity (~45 s)
+
+Topics: syntax · types · units · space · strategies · capabilities · memo ·
+native · diagnostics · workflow · claims`,
+  },
+
+  workflow: {
+    title: 'The agent loop',
+    body: `# The agent loop
+
+1. Read the signature of what you are touching before editing.
+2. \`node bin/eigenstate.mjs check <file> --json\` — parse, type, dimension and
+   capability errors come back as records with a stable \`code\`, a \`line\`, and
+   a \`fix\` when the message already contains one.
+3. \`node bin/eigenstate.mjs esir <file>\` — what the program means: transforms,
+   dependency edges, effects, obligations, declaration statuses.
+4. \`node bin/eigenstate.mjs compile <file> --support\` — would the native backend
+   lower this? Answered from the IR, no Rust toolchain needed.
+5. \`npm run test:fast\` while iterating; \`npm test\` before you claim anything.
+
+Rules that save you a wasted turn:
+
+  * A construct the checker accepts may still be refused by the native backend.
+    \`check --json\` reports \`native.lowers\` and the refused names.
+  * \`registered\` is not \`checked\`. \`capability\` and \`store\` are parsed and
+    recorded, not enforced. \`quantity\`, \`budget\`, \`law\` and \`contract\` are the
+    exceptions: a quantity is checked as a type alias, a budget is counted by
+    both engines with one sentence when crossed, a law's invariant is evaluated
+    per configuration by both engines, and a contract's requires/ensures are
+    checked at every call and return. Neither a law nor a contract is *proved*,
+    and the IR keeps a \`proof\` obligation open to say so.
+  * Do not add syntax to satisfy an example. Add a test that fails without the
+    change, then make it pass, then update the normative document that owns the
+    behaviour.
+  * Native parity is the invariant: the same program must produce the same
+    numbers and the same evidence JSON in the interpreter and the compiled
+    binary. If it does not, that is the bug, not a tolerance to widen.`,
+  },
+
+  syntax: {
+    title: 'Surface syntax (v0.2)',
+    body: `# Surface syntax (v0.2 summary)
+
+Declarations: space · constraint · eigenstate · record · profile · cost ·
+fn / task · service · capability · quantity (a checked dimension alias) ·
+store (registered, not enforced) · budget (a program-wide bound on
+configurations both engines count) · law (a named predicate both engines
+evaluate for every configuration a search visits) · and contract (requires/
+ensures on one named function, checked at every call and return).
+\`@derive Memo\` prefixes a function.
+
+A search is a declaration, not a statement: \`fn go() { eigenstate { ... } }\` is
+refused (no engine runs a search statement, and it has no value an expression
+could read), so the search goes at top level.
+
+Statements: let (optionally annotated) · assignment · element assignment
+(\`a[i] = e\`) · if/else · while · for x in lo..hi (inclusive) · return ·
+print · expression statements, plus the interpreter-only
+admit/refuse/observe/fit/replay/provide/race/par.
+
+Expressions: literals, identifiers, field access, record literals, array
+literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,
+binary || && == != < > <= >= + - * / %. PI is a builtin constant.
+
+Fixed arrays: type \`[T; N]\` with a literal length, elements int/real/bool/
+enum. Length mismatch, an empty literal, a constant out-of-range index and a
+non-int index are all refused at check time; a computed out-of-range index is
+the same error sentence in both engines. An array is a value: assignment,
+argument passing and return copy it. Printing an array, \`for x in xs\`, len and
+push do not exist — the refusals name the alternative.
+
+Builtins: abs min max floor ceil round sqrt pow sin cos exp log print
+(checker + native); len push (interpreter only).
+
+Normative: docs/SYNTAX-v0.2.md. This summary is not a spec.`,
+  },
+
+  types: {
+    title: 'Types and values',
+    body: `# Types and values
+
+int · real · bool · string · enum dimensions · record types · fixed arrays
+\`[T; N]\` (int/real/bool/enum elements, literal length, value semantics) ·
+named quantities (\`real<q>\` where a \`quantity\` declares one dimension and
+its checked constants).
+There are **no generics, no modules, no dynamic or jagged arrays** — a program
+that needs them is outside the language, not a syntax problem to work around.
+
+int -> real promotion is implicit at a real position and becomes an explicit
+Cast node, so both engines agree. A literal that cannot fit i64 is refused.
+
+Void rules are enforced: no printing a record or a void call, no \`let x = f()\`
+where f returns nothing, and a non-void function that can complete without
+returning is refused.
+
+Records are cloned at call sites in the native backend; there is no aliasing
+model yet, so do not rely on reference identity anywhere.`,
+  },
+
+  units: {
+    title: 'Units and dimensions',
+    body: `# Units and dimensions
+
+A dimension says what a number *is*; a unit says what it is written in.
+\`real<km>\` and \`real<m>\` are both dimension L and are never silently
+interchanged.
+
+Where a type declares a unit — a let annotation, an argument, a return, a
+record field, a space bound, either side of a comparison — the checker inserts
+exactly one multiplication by a compile-time constant (an explicit Convert
+node). Both engines and the certified search's intervals execute that same
+constant.
+
+Where no type declares it — \`+\` and \`-\` — the program is refused:
+
+  cannot combine real<km> and real<m> — same dimension, different units;
+  convert one of them first, e.g. 'let b_in_km: real<km> = b'
+
+A unit whose factor is unknown is refused rather than treated as 1. A
+conversion into an int target is refused because it would truncate. Offset
+units (degC) do not exist. There is no conversion *function* to call: a
+conversion exists only where a type declares one.
+
+Normative: docs/SYNTAX-v0.2.md §3, docs/ESIR-v0.2.md §1.14.`,
+  },
+
+  space: {
+    title: 'Design spaces and searches',
+    body: `# Design spaces and searches
+
+space name {
+    kind: enum { a, b }
+    steps: int in [100, 4000]
+    x: real in [0.5, 4.0]
+    flag: bool
+}
+
+Bounds must be compile-time constants and finite; an empty range is refused.
+A continuous dimension is sampled on the declared resolution grid
+(default 16, i.e. 17 points inclusive), identically in both engines.
+
+constraint name { <predicate over cfg.<field> and profile.<field>> }
+
+eigenstate {
+    space orbital
+    profile workstation
+    subject to [c1, c2]
+    cost work_model
+    minimize f(cfg.solver, cfg.steps) as work
+    mode one            // all | one | pareto
+    limit 1
+    evidence full
+}
+
+A search names its algorithm with \`strategy grid\` (default),
+\`strategy subsample 64\`, or \`strategy certify <tolerance> [budget]\`, and the
+guarantee follows from the name. \`mode one\` with two objectives is a checker
+error; \`mode pareto\` is how you keep a trade-off instead of collapsing it.
+Objectives must be finite: a NaN or infinite objective is refused.`,
+  },
+
+  strategies: {
+    title: 'Strategies and what they guarantee',
+    body: `# Strategies and what they guarantee
+
+  grid                  evaluates every enumerated point
+                        guarantee: optimal_over_sampled_points
+  subsample k           evaluates k seeded points, without materialising the
+                        space (positions are decoded)
+                        guarantee: best_of_k_sampled_points
+  budget work = 64      a program-wide cap on configurations evaluated (both
+                        engines count; crossing it stops the run with one
+                        sentence). Refused beside certify, which counts boxes.
+
+  contract positive for step {
+    requires x >= 0.0
+    ensures result >= x
+  }
+                        requires/ensures on the function named by 'for';
+                        both engines check the clause at every call and on
+                        every returned value. Never proved.
+
+  law margin { invariant { cfg.x <= 2.0 * cfg.y } }
+                        a named predicate: a search that lists it in
+                        subject to [margin] only returns configurations where
+                        it holds, in both engines. Never proved.
+
+  certify <tol> [budget] interval branch and bound over the whole space
+                        guarantee: certified_optimal_within_tolerance, or an
+                        honest certified_gap when the budget runs out
+
+Total, considered and admissible are reported separately, so "how big is the
+space" and "how much did we look at" are never the same number.
+
+The native backend implements grid and subsample and refuses \`certify\` by
+name: a proof is not a knob on a sampler. If a program's only acceptable
+answer is a certified one, run it in the interpreter.
+
+The enclosures cover + - * / sqrt; exp/sin/cos/log/floor/ceil are not
+enclosable yet, and a certified search refuses a program that needs them.`,
+  },
+
+  capabilities: {
+    title: 'Authority: capability and requires',
+    body: `# Authority: capability and requires
+
+  capability net { connect(url) }
+  service db requires [net] { fn get(k: int) -> int { return k } }
+  fn audited(k: int) requires [net] -> int { return k * 2 }
+
+The program's authority is the set of capabilities it declares. A \`requires\`
+list on a function *narrows* what its body holds and states what a caller must
+already have; \`requires []\` holds nothing, so authority cannot be manufactured
+by a call.
+
+A gated call from a body that does not hold the capability is refused, with
+the fix in the message. Declared grants inside a \`capability\` block are
+recorded, never enforced. A \`store\` is a declaration no engine enforces yet,
+and the status table says \`registered\` rather than implying otherwise. A
+\`scope\` block is refused at check time: no engine executes one, and running a
+body while ignoring its capabilities would imply enforcement that does not
+exist.`,
+  },
+
+  memo: {
+    title: '@derive Memo',
+    body: `# @derive Memo
+
+\`@derive Memo\` memoizes a *pure* function. The checker refuses it on a function
+that prints, calls an impure function, or otherwise depends on more than its
+arguments.
+
+Hits and misses are printed as evidence by both engines, and the counts must
+agree (tests/differential.test.mjs asserts that). On the orbital example the
+search performs 18 propagator executions instead of 120, with identical
+results.
+
+Memoization reuses pure results; it does not change what is computed. If a
+memoized result ever differed from the unmemoized one, that is a bug in the
+pure-function analysis, not a numerical tolerance.`,
+  },
+
+  native: {
+    title: 'The native backend',
+    body: `# The native backend
+
+\`compile\` lowers a checked program to Rust and compiles it with rustc (system
+rustc, or the @rustbin toolchain installed by npm). The backend reads the IR,
+not the AST.
+
+Lowers: fn/task (int, real, bool, string, enum, record), let/assign/if/while/
+for ranges, arithmetic with checker-inserted promotions, unit conversions,
+records and field access, print, @derive Memo, and the whole design-space core
+(space structs, samplers, constraint predicates, objective, mode reduction,
+JSON evidence).
+
+Refused by name, never silently dropped: admit, refuse, observe, fit, replay,
+provide, race, par, service, store, len, push, non-range for iterables, and
+\`strategy certify\`. Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do
+lower; what the checker refuses is an element type the backend cannot copy
+element-wise (records, strings).
+
+Ask before you write: \`compile <file> --support\` (add --json) answers "would
+this lower, and what would be refused" from the IR, with no Rust toolchain.`,
+  },
+
+  diagnostics: {
+    title: 'Diagnostics and exit codes',
+    body: `# Diagnostics and exit codes
+
+\`check --json\` returns:
+
+  { tool, version, esir, file, ok, exit,
+    diagnostics: [{ severity, code, category, message, fix, line, declaration }],
+    declarations: [{ kind, name, status, line }],
+    obligations: { <status>: count },
+    native: { backend, lowers, refused: [...], inert: [...] } | null,
+    summary: { declarations, transforms, dependencies } }
+
+Codes (docs/DIAGNOSTICS.md is normative):
+
+  ES0100  parse failure                    ES0201  unbound identifier
+  ES0202  unknown declaration              ES0203  declaration used as a value
+  ES0204  wrong argument count             ES0205  duplicate/missing name or field
+  ES0301  type error                       ES0302  dimension mismatch
+  ES0303  same dimension, different units   ES0304  unknown unit factor
+  ES0306  array length/type/index           ES0307  quantity declaration
+  ES0303  same dimension, different units  ES0304  unit with no known factor
+  ES0305  conversion into an int truncates ES0401  design-space constant invalid
+  ES0402  strategy or mode unusable        ES0501  @derive Memo on an impure fn
+  ES0502  capability required, not held    ES0601  no engine executes it
+  ES0701  reserved eig_ prefix             ES0900  other
+
+Example: real<km> + real<m> is ES0303 with the fix
+'let b_in_km: real<km> = b'; real<km> + real<s> is ES0302, because no unit
+conversion can repair it.
+
+\`line\` is the enclosing declaration or statement: the AST carries those lines,
+not per-expression spans. \`fix\` is present only when the message already names
+an action; it is never invented.
+
+Exit codes: 0 success · 1 any error (parse, check, runtime refusal, non-finite
+objective, cache that will not parse).`,
+  },
+
+  claims: {
+    title: 'What may never be claimed',
+    body: `# What may never be claimed
+
+This repository's value is that its claims are indexed by evidence. Do not
+write, in a README, comment, commit message or report:
+
+  * a speedup that was not measured on named hardware with a recorded method;
+  * "optimal" for a sampled search (say which strategy and which guarantee);
+  * a calibrated cost model where nothing was measured — every cost model
+    carries \`calibration\`, and "none" is a claim of honesty;
+  * a runtime observation as a proof (constraint outcomes are
+    \`constraint_results\`, not \`proofs\`);
+  * a \`budget\` described as a timeout, a deadline or a partial answer — it is a
+    bound the author states on configurations evaluated, and crossing it is an
+    error in both engines, never a truncated result;
+  * a \`contract\` or a \`law\` called proved. A contract's clauses are checked
+    at run time on the arguments and results that occur — an assertion layer,
+    not a prover — and a law's invariant is evaluated per configuration, so a
+    true result says nothing about configurations the search never visited.
+    Both keep a \`proof\` obligation open in the IR. Do not describe
+    \`contract\` as static verification, and note that \`fit\` (a search over law
+    forms) does not exist;
+  * a discovery that was inside the candidate generator the author wrote;
+  * open-endedness from a finite run;
+  * binary-size superiority across unequal functionality or linkage;
+  * "orders of magnitude better than Rust/Rattle/Blood" without a Crucible
+    result covering execution, footprint, compilation, correctness and effort.
+
+When you fix a bug found by a differential test, add the seed or the shape to
+the generator so it cannot come back.`,
+  },
+};
+
+export const GUIDE_TOPICS = Object.freeze(Object.keys(TOPICS));
+
+export function guideIndex() {
+  return GUIDE_TOPICS.map((name) => ({ name, title: TOPICS[name].title }));
+}
+
+export function guide(name) {
+  const topic = TOPICS[name];
+  if (!topic) return null;
+  return { name, ...topic };
+}
+
+export function guideNames() {
+  return [...GUIDE_TOPICS];
+}

@@ -151,8 +151,11 @@ primitive.
     silently allowed.
 
 13. **`budget` — resource bounds (2501).**
-    A statement may build/pass a bounded number of values; past the bound the
-    run stops with an error rather than aborting.
+    A program may evaluate a bounded number of configurations, counted across
+    all its searches; past the bound the run stops with a named error rather
+    than aborting, and both engines report the crossing in the same sentence.
+    (Implemented: `budget name = N` — see `docs/SYNTAX-v0.2.md` §4.7 and
+    `docs/ESIR-v0.2.md` §1.18.)
 
 14. **`law` / `fit` — derived-not-authored, with a search over forms (odderon/2501).**
     Declare a law family and fit it to observations under a gate; the search
@@ -190,9 +193,10 @@ lexer → parser → AST
 - **Native backend:** lowers checked programs — functions, records, and the
   full design-space search (samplers, constraint predicates, objective,
   mode reduction, JSON evidence) — to Rust, compiled by a system `rustc`
-  or the `@rustbin` packages. Constructs without a lowering (`admit`,
-  `race`, services, stores, indexing) are refused by name, never silently
-  dropped. Rust is the bootstrap, never the product.
+  or the `@rustbin` packages. Fixed arrays `[T; N]` and element indexing are
+  lowered (bounds checked with the interpreter's wording); constructs without
+  a lowering (`admit`, `race`, services, stores) are refused by name, never
+  silently dropped. Rust is the bootstrap, never the product.
 - **CI is the compiler:** the GitHub Actions workflow compiles the Rust
   backend and runs the test suite (Cargo job for the v0.1 orbit-lab,
   Node job for the v0.2 interpreter, checker, and native parity).

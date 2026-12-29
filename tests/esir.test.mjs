@@ -92,21 +92,57 @@ test('esir: cfg and profile reads are attributed to the constraint', () => {
   assert.equal(c.status, STATUS.RUNTIME_CHECKED);
 });
 
-test('esir: inert declarations are registered, never claimed as checked', () => {
+test('esir: a budget is enforced at run time, not registered', () => {
   const ir = esirOf(`
-    law conservation { energy = mu_earth tolerance 1e-9 }
     budget small = 5
     space s { x: int in [1, 2] }
     eigenstate { space s minimize cfg.x as o mode one }
     fn main { print "m" }
   `);
-  assert.equal(ir.status['law:conservation'], STATUS.REGISTERED);
-  assert.equal(ir.status['budget:small'], STATUS.REGISTERED);
-  const ob = ir.obligations.find((o) => o.kind === 'declared_semantics' && /conservation/.test(o.subject));
-  assert.ok(ob, 'a law must produce a declared_semantics obligation');
+  assert.equal(ir.status['budget:small'], STATUS.RUNTIME_CHECKED);
+  assert.ok(!ir.module.inert.some((i) => i.kind === 'budget'), 'a budget lowers to a counter');
+  assert.deepEqual(ir.module.budgets, [{ name: 'small', limit: 5, status: STATUS.RUNTIME_CHECKED }]);
+});
+
+test('esir: inert declarations are registered, never claimed as checked', () => {
+  const ir = esirOf(`
+    capability net { connect(url) }
+    space s { x: int in [1, 2] }
+    eigenstate { space s minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
+  assert.equal(ir.status['capability:net'], STATUS.REGISTERED);
+  const ob = ir.obligations.find((o) => o.kind === 'declared_semantics' && /net/.test(o.subject));
+  assert.ok(ob, 'an unenforced declaration must produce a declared_semantics obligation');
   assert.equal(ob.status, STATUS.REGISTERED);
   assert.equal(ob.discharger, 'none');
   assert.match(ob.note, /not enforced/);
+});
+
+test('esir: a law is a named predicate the engines discharge, with a proof left open', () => {
+  const ir = esirOf(`
+    law bounded { invariant { cfg.x <= 2 } }
+    space s { x: int in [1, 3] }
+    eigenstate { space s subject to [bounded] minimize cfg.x as o mode one }
+    fn main { print "m" }
+  `);
+  assert.equal(ir.status['law:bounded'], STATUS.RUNTIME_CHECKED);
+  assert.ok(!ir.module.inert.some((i) => i.kind === 'law'), 'a law is not inert: both engines evaluate it');
+  assert.deepEqual(ir.module.laws.map((l) => l.name), ['bounded']);
+  assert.deepEqual(ir.module.laws[0].namedBy, ['s']);
+  // One shape for predicates: the law appears in module.constraints with its
+  // origin recorded, which is why the native backend needs no law-specific path.
+  const asPredicate = ir.module.constraints.find((c) => c.name === 'bounded');
+  assert.equal(asPredicate.origin, 'law');
+  const inv = ir.obligations.find((o) => o.kind === 'law_invariant');
+  assert.equal(inv.discharger, 'both_engines');
+  assert.equal(inv.status, STATUS.RUNTIME_CHECKED);
+  const proof = ir.obligations.find((o) => o.kind === 'proof');
+  assert.equal(proof.status, STATUS.REGISTERED);
+  assert.equal(proof.discharger, 'none');
+  assert.match(proof.note, /not .*proof|evidence, not a universal/);
+  assert.deepEqual(ir.support.native.inert.includes('law'), false);
+  assert.deepEqual(ir.support.native.lowered.includes('law'), true);
 });
 
 test('esir: search records strategy, guarantee and uncalibrated cost by default', () => {
@@ -203,7 +239,7 @@ test('cost model: empty unit or calibration is refused', () => {
 
 test('check CLI prints a status per declaration and marks inert ones registered', () => {
   const src = `
-    law conservation { energy = mu tolerance 1e-9 }
+    capability net { connect(url) }
     space s { x: int in [1, 2] }
     eigenstate { space s minimize cfg.x as o mode one }
     fn main { print "m" }
@@ -212,10 +248,10 @@ test('check CLI prints a status per declaration and marks inert ones registered'
   const { errors } = checkProgram(ast);
   assert.deepEqual(errors, []);
   const ir = buildEsir(ast, { checked: true });
-  assert.equal(ir.status['law:conservation'], 'registered');
+  assert.equal(ir.status['capability:net'], 'registered');
   assert.equal(ir.status['space:s'], 'statically_checked');
   const text = describeEsir(ir);
-  assert.match(text, /registered but unenforced: law conservation/);
+  assert.match(text, /registered but unenforced: capability net/);
 });
 
 test('strategy: subsample records its budget and a weaker guarantee', () => {
