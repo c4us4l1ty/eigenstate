@@ -320,12 +320,12 @@ same commit. It is now taken:
   requires the checker to have annotated declarations (`decl._name`), so
   `compileRust` refuses an unchecked AST instead of guessing.
 
-**What still travels as AST, stated precisely:** expression bodies. Arithmetic,
-calls, casts, field access and statement sequencing are emitted by walking the
-checker-annotated AST — the IR carries search-level structure and metadata, not
-an expression tree. So gate 1's exit condition is met for *structure and
-metadata* and not yet for *expressions*; a backend could not be written against
-ESIR alone.
+**What still travelled as AST at that point:** expression bodies. Arithmetic,
+calls, casts, field access and statement sequencing were emitted by walking the
+checker-annotated AST, so gate 1 was met for *structure and metadata* and not for
+*expressions*, and a backend could not yet be written against ESIR alone. §1.12
+closes that gap; the sentence is kept here because it was the accurate status for
+one commit and the gate table only means something if the difference is visible.
 
 **The measurement, not the claim.** A copy of `src/codegen/rust.mjs` from
 `651e5a3` (the AST-walking version) and the IR-driven version were run over
@@ -391,6 +391,58 @@ capability cannot be attenuated by argument, delegated, or revoked; and `scope`
 remains refused rather than executed with its capabilities enforced. Authority
 is a static property of a call graph, not a runtime object.
 
+### 1.12 Expressions in the IR: the backend now reads nothing else
+
+The last thing standing between ESIR and gate 1's exit condition was that
+expressions and statements lived only in the annotated AST. `src/esir-expr.mjs`
+lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
+
+```
+{ k: 'binary', op: '+', l: {k:'ident', name:'a', t:{base:'int',dimension:'1'}},
+  r: {k:'num', v:1, t:{base:'int',dimension:'1'}}, t:{base:'int',dimension:'1'} }
+```
+
+- **Ambiguity is resolved once.** The AST's `Ident` is four things (a local, an
+  enum variant, `PI`, a record constructor in progress) and its `Call` is two (a
+  user function, a builtin); the IR has `ident`, `enumlit`, `const`, `recordlit`,
+  `call`, `builtin`, and a service call is `svcmethod` — never a function call.
+  Types ride on the nodes, so integer-vs-float literals, `{:?}` printing and
+  clone-at-call-site are decisions about data, not about annotations.
+- **The IR carries what a backend needs and nothing it must re-derive.** Space
+  dimensions carry folded `bounds`, so `-1.0` is a number in the IR rather than a
+  unary-minus AST node that every backend folds for itself (that spot produced
+  the first failure of this rewrite: `foldLimit` only accepted bare literals).
+  Constraint predicates carry the source text of each check, because the
+  evidence record names a check by what the author wrote.
+- **Totality.** Every construct the parser can produce lowers or throws by name.
+  That includes what the native backend refuses (`admit`, `observe`, `fit`,
+  `replay`, `refuse`, `provide`, service calls, index, range): ESIR describes the
+  language, and a backend's refusal is a backend decision — which is why
+  `support.native.refused` is data on top of a complete description rather than a
+  hole in it.
+
+**The exit condition, measured two ways.**
+
+1. *Byte-identical output.* A copy of `src/codegen/rust.mjs` from `c5e5bee` (the
+   AST-walking version) and the IR-driven version emit the same bytes for
+   `orbital_design.es` (17 954 chars), `design_space.es` (7 521),
+   `pareto_thermal.es` (8 538), `cost_and_strategy.es` (7 032) and
+   `capability_gate.es`. The five golden files in `tests/snapshots/` were already
+   committed, so they were not regenerated for this change: they had to match.
+2. *The strong form.* `tests/esir_expr.test.mjs` builds the IR, then calls
+   `compileRust` with the IR **and an AST whose declarations have been emptied**.
+   The bytes are identical. That is the check that could not have passed before
+   this section existed: it fails if any part of codegen still reaches into the
+   AST, no matter how indirectly.
+
+Writing the totality test also revealed three things the language does *not*
+have, which the tests had to be rewritten around: `as` exists only in
+`minimize <expr> as <name>`, not as a cast operator anywhere in an expression;
+there are no array literals; and a record literal requires the record name to
+start uppercase (`SYNTAX-v0.2` §2), so `record point { … }` can be declared but
+never constructed. None of these is a regression from this work; all three are
+now known rather than assumed.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -410,7 +462,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 
 | §13 gate | Status |
 |---|---|
-| 1. ESIR construction | **Partial, and the boundary is exact.** Construction exists, is total and tested; the backend's supported subset is now IR data (`BACKEND_SUPPORT`, `support.native`), and refusal, objective names, strategy, sample budget, guarantee and cost model all come from ESIR. Byte-identical Rust output is pinned by four golden snapshots and was checked against the pre-change generator. **Not met:** expression bodies still travel as the checker-annotated AST, so ESIR alone is not yet sufficient to lower a program. |
+| 1. ESIR construction | **Done.** Construction is total (every construct lowers or throws by name), and the Rust backend consumes ESIR alone: expressions and statements are IR nodes (§1.12), as are the support contract, objective names, strategy, sample budget, guarantee, cost model, dimension bounds and type information. Exit condition met twice over: byte-identical output against the last AST-walking generator on five programs, and byte-identical output when compiling from the IR while the AST's declarations are emptied. Five golden snapshots pin it. |
 | 2. Status lattice | **Done** for printing and refusal-by-name. The backend's refusals now come from the IR rather than a private list, but the refusal is still a *kind* table (`BACKEND_SUPPORT.refusedKinds`), not a read of each node's status lattice entry. |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No objective is calibrated against measurement anywhere in the repo, and none is labelled as if it were. |
@@ -437,7 +489,7 @@ node --test tests/eigenstate.test.mjs tests/checker.test.mjs \
             tests/differential.test.mjs        # 131 tests
 node tests/differential.test.mjs --fuzz 250    # ~84 s, 0 divergences
 node bench/crucible_orbital.mjs                # PASS, memo parity
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 4 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 5 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
@@ -448,7 +500,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **148/148 tests**, 250 fuzz
+Measured on this machine at the time of writing: **154/154 tests**, 250 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

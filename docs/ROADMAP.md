@@ -707,6 +707,51 @@ diagnostic.
 
 Suite: 148/148 (was 138). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
+### 2026-12-29 — the expression tree lands: gate 1 is done, not "approached"
+
+Gate 1's exit condition is "the Rust backend consumes ESIR nodes, not AST nodes,
+with byte-identical output to today on the existing suite". Two PRs ago the
+backend read ESIR for structure, metadata and its own support contract, but
+emitted every expression by walking the checker-annotated AST — the boundary was
+precise and it was short of the gate. It is now closed.
+
+- **`src/esir-expr.mjs`** lowers expressions and statements to a normalized tree:
+  `num`/`str`/`bool`/`ident`/`enumlit`/`const`/`cast`/`unary`/`binary`/`field`/
+  `recordlit`/`call`/`builtin`/`svcmethod`/`range`/`index`, and
+  `let`/`assign`/`expr`/`print`/`return`/`if`/`while`/`for`. Types ride on the
+  nodes, so the backend never asks "what was this annotated with?".
+- **`Ident` and `Call` are disambiguated at lowering, not at emission.** The AST's
+  `Ident` is a local, an enum variant, `PI`, or a record name; its `Call` is a
+  function, a builtin, or a service method. Those were four and three decisions
+  scattered through codegen; they are now one place.
+- **`src/codegen/rust.mjs` reads only the IR** — bodies, predicates, objective
+  expressions, dimension bounds (folded), records, profiles, transforms' memo
+  flags. `cfgFieldsOf`, the local `foldConstant` usage and the last `ast.decls`
+  reads are gone.
+- **`refusal` stays data on top of a complete description.** `admit`, `observe`,
+  `fit`, `replay`, `refuse`, `provide`, services, index and range all *lower*;
+  they are refused by `support.native`, which is a backend decision rather than a
+  hole in the IR.
+
+**Measured.** Byte-identical Rust against a copy of the AST-walking generator
+(`c5e5bee`) on five programs — 17 954 / 7 521 / 8 538 / 7 032 / 426 chars — with
+the already-committed golden snapshots matching unchanged. And the strong form:
+`compileRust` given the IR plus an AST with **no declarations** emits the same
+bytes, which is the check that fails the moment anything in codegen reaches back
+into the AST.
+
+Two things fell out of the work. `foldLimit` only accepted bare literals, so
+`real in [-1.0, 4.0]` produced IR bounds of `null` and the backend refused a
+program the interpreter ran — found immediately by the parity suite, fixed by
+moving constant folding into `src/fold.mjs` where the IR can share it without
+importing the solver (which imports the IR). And writing the totality test
+revealed three things the language does not have: `as` is only the objective
+naming syntax, never a cast operator; there are no array literals; and a record
+literal requires an uppercase record name, so `record point { … }` can be
+declared but never constructed.
+
+Suite: 154/154 (was 148). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -714,13 +759,12 @@ Suite: 148/148 (was 138). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
 evidence consolidation, and ESIR v0.2 construction all landed the same day.
-Next, in dependency order: (a) an expression tree in ESIR, so the backend stops
-reading AST nodes at all — the remaining half of gate 1, now scoped precisely:
-the IR already carries structure, metadata and the support contract, and only
-expression bodies are missing; (b) a strategy whose guarantee does not come from
+Next, in dependency order: (a) a strategy whose guarantee does not come from
 sampling grid positions at all (interval arithmetic or branch-and-bound), which
 is the only way a search can claim more than "best of the points I looked at";
-(c) unit conversion and lineage, the two v0.1 gaps that no gate has touched:
-`km` and `m` share dimension `L` with no factor between them, and nothing
-records which measurement a candidate's evidence descends from. MLIR/LLVM investigation comes after that, not
+(b) unit conversion and lineage, the two v0.1 gaps that no gate has touched:
+`km` and `m` share dimension `L` with no factor between them, and nothing records
+which measurement a candidate's evidence descends from; (c) a backend that is
+not Rust, now that the IR is actually sufficient — MLIR/LLVM belongs here, after
+the semantic layer rather than before it. MLIR/LLVM investigation comes after that, not
 before — a downstream backend cannot compensate for a missing semantic layer.

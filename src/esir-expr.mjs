@@ -1,0 +1,200 @@
+// Eigenstate — IR types, expressions and statements
+//
+// ESIR has described a program's *structure* since v0.2: transforms, their
+// effects and calls, constraints, searches, spaces, records, profiles. What it
+// never carried was the thing a backend actually has to emit — the expressions
+// and statements inside a body. So `src/codegen/rust.mjs` walked the
+// checker-annotated AST, and "a backend could be written against ESIR alone"
+// was false in exactly one place (ESIR-v0.2 §1.9 said so).
+//
+// This module is that missing layer. Every expression and statement is lowered
+// into a small normalized tree:
+//
+//   { k: 'binary', op: '+', l: {k:'ident', name:'a'}, r: {k:'num', v:1}, t: type }
+//
+// Two rules make it a *lowering* rather than an AST alias:
+//
+//   1. Nothing in the output is optional-by-convention. `Ident` in the AST is
+//      several different things depending on check-time annotations (a local, an
+//      enum variant, `PI`); here they are separate node kinds, decided once.
+//      `Call` likewise becomes `call` (a user function) or `builtin`.
+//   2. Types are resolved into the node (`t`, `from`/`to`, `lt`/`rt`), because a
+//      backend needs them for integer/float literals, `{:?}` vs `{}`, and
+//      `.clone()` at call sites. Whoever consumes the IR never asks "what was
+//      this annotated with?".
+//
+// Totality (ESIR-v0.1 S2): every kind the parser can produce is either lowered
+// or refused *by name* here. A throw means "this lowering does not exist", never
+// a silent fallback, and `tests/esir_expr.test.mjs` walks every construct the
+// language has to assert that none of them throws.
+
+import { unitToString } from './units.mjs';
+
+function renderDim(dim) {
+  if (!dim || dim.size === 0) return '1';
+  const s = unitToString(dim);
+  return s && s.length ? s : '1';
+}
+
+/**
+ * A type as the IR carries it.
+ *
+ * Dimensionality becomes a string (`'L T^-2'`): the IR is data, and a `Map` of
+ * base units is not something a backend, a serializer or a test wants to poke
+ * at. The Rust type of a dimensioned value is `f64` either way, so nothing is
+ * lost to the backend; a checker reading these sees the same units the
+ * declaration names.
+ */
+export function typeToEsir(t) {
+  if (!t) return { base: 'void', dimension: '1' };
+  if (t.base === 'any') return { base: 'unknown', dimension: 'unknown' };
+  if (t.base === 'record') return { base: 'record', name: t.record || t.name };
+  if (t.base === 'enum' || t.base === 'enumlit') return { base: 'enum', name: t.enumType };
+  if (t.base === 'int' || t.base === 'real') {
+    return { base: t.base, dimension: t.dim ? renderDim(t.dim) : '1' };
+  }
+  return { base: t.base };
+}
+
+/** Builtins the language provides. Shared with the checker (single list). */
+export const BUILTIN_NAMES = new Set([
+  'abs', 'min', 'max', 'floor', 'ceil', 'round', 'sqrt', 'pow',
+  'sin', 'cos', 'exp', 'log', 'len', 'push', 'print',
+]);
+
+/**
+ * A lowering context. The only decision it needs help with is "is this callee a
+ * builtin or a user function?" — the AST does not record it, and guessing from
+ * the name at emission time is exactly the kind of late decision this module
+ * exists to remove.
+ */
+export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
+  function expr(node) {
+    if (node === null || node === undefined) return null;
+    switch (node.kind) {
+      case 'Number':
+        return { k: 'num', v: node.value, t: typeToEsir(node._type) };
+      case 'String':
+        return { k: 'str', v: node.value, t: typeToEsir(node._type) };
+      case 'Bool':
+        return { k: 'bool', v: node.value, t: typeToEsir(node._type) };
+      case 'Ident': {
+        // The AST's `Ident` is several things; the IR picks one.
+        if (node._type && node._type.base === 'enumlit') return { k: 'enumlit', variant: node.name, t: typeToEsir(node._type) };
+        if (node.name === 'PI') return { k: 'const', name: 'PI', t: typeToEsir(node._type) };
+        return { k: 'ident', name: node.name, t: typeToEsir(node._type) };
+      }
+      case 'Cast':
+        // The checker inserts casts to insert numeric promotion; a backend must
+        // render them, so they are a node rather than an implicit widening.
+        return { k: 'cast', e: expr(node.expr), from: typeToEsir(node.expr && node.expr._type), to: typeToEsir(node._type) };
+      case 'Unary':
+        return { k: 'unary', op: node.op, e: expr(node.operand), t: typeToEsir(node._type) };
+      case 'Binary':
+        return {
+          k: 'binary',
+          op: node.op,
+          l: expr(node.left),
+          r: expr(node.right),
+          // Operand types are kept: `pow` folding and integer-vs-float
+          // arithmetic depend on them, and re-deriving them is the backend's
+          // whole problem in the first place.
+          lt: typeToEsir(node.left && node.left._type),
+          rt: typeToEsir(node.right && node.right._type),
+          t: typeToEsir(node._type),
+        };
+      case 'Field':
+        return { k: 'field', obj: expr(node.object), name: node.field, t: typeToEsir(node._type) };
+      case 'RecordLit':
+        return {
+          k: 'recordlit',
+          name: node.name,
+          fields: (node.fields || []).map((f) => ({ name: f.name, e: expr(f.expr) })),
+          t: typeToEsir(node._type),
+        };
+      case 'Call': {
+        const callee = node.callee;
+        if (callee && callee.kind === 'Field') {
+          // A service method call: the IR keeps it distinct from a function
+          // call, because it is not one — the native backend refuses the
+          // `service` declaration rather than lowering the call.
+          const obj = callee.object;
+          if (!obj || obj.kind !== 'Ident') {
+            throw new Error(`IR: cannot lower a call to '${callee.field}' on something that is not a service name`);
+          }
+          return {
+            k: 'svcmethod',
+            service: obj.name,
+            method: callee.field,
+            args: (node.args || []).map(expr),
+            argTypes: (node.args || []).map((a) => typeToEsir(a._type)),
+            t: typeToEsir(node._type),
+          };
+        }
+        if (!callee || callee.kind !== 'Ident') {
+          throw new Error(`IR: cannot lower a call whose target is '${callee && callee.kind}' — only named functions, builtins and service methods are callable`);
+        }
+        return {
+          k: builtins.has(callee.name) ? 'builtin' : 'call',
+          name: callee.name,
+          args: (node.args || []).map(expr),
+          argTypes: (node.args || []).map((a) => typeToEsir(a._type)),
+          t: typeToEsir(node._type),
+        };
+      }
+      case 'Range':
+        return { k: 'range', lo: expr(node.lo), hi: expr(node.hi), t: typeToEsir(node._type) };
+      case 'Index':
+        return { k: 'index', obj: expr(node.object), idx: expr(node.index), t: typeToEsir(node._type) };
+      default:
+        throw new Error(`IR: cannot lower expression kind '${node.kind}'`);
+    }
+  }
+
+  function stmt(node) {
+    switch (node.kind) {
+      case 'Let':
+        return { k: 'let', name: node.name, t: typeToEsir(node._type), e: expr(node.expr) };
+      case 'Assign':
+        return { k: 'assign', name: node.name, e: expr(node.expr) };
+      case 'ExprStmt':
+        return { k: 'expr', e: expr(node.expr) };
+      case 'PrintStmt':
+        return { k: 'print', e: expr(node.expr), t: typeToEsir(node.expr && node.expr._type) };
+      case 'Return':
+        return { k: 'return', e: node.expr ? expr(node.expr) : null };
+      case 'If':
+        return {
+          k: 'if',
+          test: expr(node.test),
+          then: block(node.then),
+          else: node.else_ ? block(node.else_) : null,
+        };
+      case 'While':
+        return { k: 'while', test: expr(node.test), body: block(node.body) };
+      case 'For':
+        return { k: 'for', name: node.name, iter: expr(node.iter), body: block(node.body) };
+      // Constructs the native backend refuses by name still have to *lower*, so
+      // that ESIR describes the whole language rather than one backend's subset.
+      case 'Admit': case 'Refuse': case 'Observe': case 'Fit': case 'Replay': case 'Provide':
+        return {
+          k: node.kind.toLowerCase(),
+          name: node.name,
+          ...(node.expr ? { e: expr(node.expr) } : {}),
+        };
+      default:
+        throw new Error(`IR: cannot lower statement kind '${node.kind}'`);
+    }
+  }
+
+  function block(stmts) {
+    return (stmts || []).map(stmt);
+  }
+
+  /** A constraint body is a list of expressions, not a block. */
+  function exprs(list) {
+    return (list || []).map(expr);
+  }
+
+  return { expr, stmt, block, exprs };
+}
