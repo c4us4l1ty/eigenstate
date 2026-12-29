@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
 // Subcommands: run · check · solve · compile · esir · lineage
-//   eigenstate run <file.es> [--resolution N] [--json]
+//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>]
 //   eigenstate check <file.es>
-//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>]
+//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>]
 //   eigenstate lineage <file.es> [--json]
 //   eigenstate compile <file.es> [--backend rust] [--out <binary>]
 //                             [--resolution N] [--emit-rust <path.rs>]
@@ -63,15 +63,15 @@ function usage() {
   console.log(`Eigenstate v0.2.0
 
 Usage:
-  eigenstate run <file.es> [--resolution N] [--json]
+  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>]
      Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
      Parse and statically check (types, dimensions, names) without running.
-  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>]
+  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>]
      Check, then run the eigenstate design-space searches. With --cache, a
      search is reused only when the digest of its whole dependency closure is
      unchanged (src/cache.mjs); otherwise the report names what changed.
-  eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>]
+  eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>]
      Compile to a standalone native binary via the Rust backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
@@ -92,6 +92,10 @@ For agents: also see skills/eigenstate/SKILL.md and AGENTS.md. The check
 command with --json returns stable diagnostic codes, lines and fixes, plus
 whether the native backend lowers the program.
 
+  --store <dir> makes a 'store' durable: its log is <dir>/<name>.log, written
+     and verified identically by the interpreter and the compiled binary
+     (docs/SYNTAX-v0.2.md §4.10). Without it the log lives for one run.
+
 The line-oriented v0.1 orbit-lab dialect (examples/kepler_period.es) is
 evaluated by the Rust binary instead: cargo run -- examples/kepler_period.es
 `);
@@ -110,6 +114,7 @@ function parseFlags(args) {
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
     else if (a === '--cache') { flags.cache = args[++i]; }
+    else if (a === '--store') { flags.store = args[++i]; }
     else files.push(a);
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
@@ -209,6 +214,7 @@ async function runCmd(args) {
     report = await evaluateProgram(ast, {
       resolution: flags.resolution ?? 16,
       source: files[0],
+      storeDir: flags.store || null,
       cache: flags.cache || null,
     });
   } catch (e) {
@@ -444,6 +450,7 @@ async function solveCmd(args) {
     report = await evaluateProgram(ast, {
       resolution: flags.resolution ?? 16,
       source: files[0],
+      storeDir: flags.store || null,
       cache: flags.cache || null,
     });
   } catch (e) {
@@ -535,7 +542,7 @@ async function compileCmd(args) {
   const resolution = flags.resolution ?? 16;
   let rustSrc;
   try {
-    rustSrc = compileRust(ast, { resolution, source: files[0] });
+    rustSrc = compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null });
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);

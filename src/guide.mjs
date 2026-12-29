@@ -79,7 +79,7 @@ Rules that save you a wasted turn:
 
 Declarations: space · constraint · eigenstate · record · profile · cost ·
 fn / task · service · capability · quantity (a checked dimension alias) ·
-store (registered, not enforced) · budget (a program-wide bound on
+store (a chained log both engines keep, in the same file) · budget (a program-wide bound on
 configurations both engines count) · law (a named predicate both engines
 evaluate for every configuration a search visits) · and contract (requires/
 ensures on one named function, checked at every call and return).
@@ -258,8 +258,9 @@ by a call.
 
 A gated call from a body that does not hold the capability is refused, with
 the fix in the message. Declared grants inside a \`capability\` block are
-recorded, never enforced. A \`store\` is a declaration no engine enforces yet,
-and the status table says \`registered\` rather than implying otherwise. A
+recorded, never enforced. A \`store\` is enforced by both engines — the same chain
+rule, the same file, the same sentences (\`docs/SYNTAX-v0.2.md\` §4.10) — with
+\`--store <dir>\` for durability. A
 \`scope\` block is refused at check time: no engine executes one, and running a
 body while ignoring its capabilities would imply enforcement that does not
 exist.`,
@@ -334,6 +335,7 @@ Codes (docs/DIAGNOSTICS.md is normative):
   ES0402  strategy or mode unusable        ES0403  budget invalid or nothing to bound
   ES0404  law has nothing to check         ES0405  contract names no function
   ES0406  clause false for the whole domain (warning, not an error)
+  ES0407  store record holds a real (only int, bool, string encode)
   ES0501  @derive Memo on an impure fn     ES0502  capability required, not held
   ES0601  no engine executes it            ES0701  reserved eig_ prefix
   ES0900  other

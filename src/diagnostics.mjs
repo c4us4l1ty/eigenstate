@@ -44,6 +44,7 @@ export const CODES = Object.freeze({
   ES0403: { category: 'resource', summary: 'a budget declaration is invalid, or has nothing it can bound' },
   ES0404: { category: 'laws', summary: 'a law has no invariant both engines can check, or no search names it' },
   ES0405: { category: 'contracts', summary: 'a contract names no function, an unknown one, or a second contract for the same function' },
+  ES0407: { category: 'store', summary: 'a store record holds a value the chain cannot encode (only int, bool, string)' },
   // proofs (a warning, not a refusal: the analysis covers a fragment, and the
   // runtime check still enforces the clause)
   ES0406: { category: 'proofs', summary: 'a clause or invariant is false for every input in the analysed domain' },
@@ -100,6 +101,9 @@ const RULES = [
   [/^eigenstate search reads profile\./, 'ES0401'],
   [/^cfg has no dimension/, 'ES0205'],
   [/^eigenstate search inside /, 'ES0601'],
+  // A store record's value is bytes in a chain both engines must compute
+  // identically; a real has no text form they agree on (src/store.mjs).
+  [/^store '.*record '.*': a store holds/, 'ES0407'],
   [/reserved 'eig_'|reserved for the native backend/, 'ES0701'],
   [/no engine executes|no execution mode/, 'ES0601'],
   [/^operator |^unary |requires numbers|may complete without returning|non-boolean|cannot compare|used where|void/, 'ES0301'],

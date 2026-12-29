@@ -175,6 +175,8 @@ export function compileRust(ast, options = {}) {
       // error in both engines (the interpreter throws; this panics with the
       // identical message) rather than a Rust panic with its own wording.
       case 'index': return `eig_index_get(&${expr(node.obj)}, ${expr(node.idx)})`;
+      // `replay log` as a value: the chain head as an int (docs/ESIR-v0.2.md §1.23).
+      case 'replay': return `eig_store_replay("${escString(node.store)}")`;
       // These lower into the IR (the language has them) but this backend does
       // not emit them; the refusal table stops such a program before it gets
       // here, so reaching this case would be a bug in `support.native`.
@@ -255,6 +257,10 @@ export function compileRust(ast, options = {}) {
         return `${pad}{ let __es_i = ${expr(node.idx)}; let __es_v = ${expr(node.e)}; `
           + `eig_index_set(&mut ${escIdent(node.name)}, __es_i, __es_v); }`;
       case 'expr': return `${pad}${expr(node.e)};`;
+      // `replay log` on its own line: the chain is verified (and the run stops
+      // with the same sentence as the interpreter if it does not), and the head
+      // is discarded, exactly as the interpreter discards the statement's value.
+      case 'replay': return `${pad}let _ = eig_store_replay("${escString(node.store)}");`;
       case 'print': {
         // `{:?}` for a record: the interpreter prints the value, and Rust's
         // Display is not implemented for generated structs.
@@ -497,6 +503,107 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
+  // ---- the store chain (docs/ESIR-v0.2.md §1.23) ----
+  //
+  // `src/store.mjs` owns the rule; this is its Rust spelling, and the two are
+  // compared byte for byte by tests/persistence.test.mjs. Emitted only for
+  // programs that declare a store, so every other prelude stays byte-identical.
+  const stores = module.stores || [];
+  if (stores.length > 0) {
+    lines.push('fn eig_fnv1a32(text: &str) -> u32 {');
+    lines.push('    let mut h: u32 = 2166136261;');
+    lines.push('    for b in text.as_bytes() { h ^= *b as u32; h = h.wrapping_mul(16777619); }');
+    lines.push('    h');
+    lines.push('}');
+    lines.push('fn eig_hex_bytes(s: &str) -> String {');
+    lines.push('    let mut out = String::new();');
+    lines.push('    for b in s.as_bytes() { out.push_str(&format!("{:02x}", b)); }');
+    lines.push('    out');
+    lines.push('}');
+    lines.push('fn eig_store_digest(prev: &str, namehex: &str, tag: &str, payload: &str) -> String {');
+    lines.push('    let text = format!("{}|{}|{}|{}", prev, namehex, tag, payload);');
+    lines.push('    format!("{:08x}", eig_fnv1a32(&text))');
+    lines.push('}');
+    lines.push('fn eig_store_fail(msg: &str) -> ! { eprintln!("{}", msg); std::process::exit(1); }');
+    lines.push('fn eig_store_verify(name: &str, lines: &[String]) -> (usize, String) {');
+    lines.push('    let mut prev = "--------".to_string();');
+    lines.push('    let mut head = "--------".to_string();');
+    lines.push('    let mut count = 0usize;');
+    lines.push('    for (i, line) in lines.iter().enumerate() {');
+    lines.push('        let parts: Vec<&str> = line.trim().split(\' \').collect();');
+    lines.push('        if parts.len() != 5 { eig_store_fail(&format!("store \'{}\': unreadable record at record {}", name, i + 1)); }');
+    lines.push('        let (digest, p, namehex, tag, payload) = (parts[0], parts[1], parts[2].to_lowercase(), parts[3], parts[4]);');
+    lines.push('        if p != prev { eig_store_fail(&format!("store \'{}\': the chain does not link (record {} follows \'{}\', not \'{}\') at record {}", name, i + 1, prev, p, i + 1)); }');
+    lines.push('        if eig_store_digest(p, &namehex, tag, payload) != digest { eig_store_fail(&format!("store \'{}\': an edit was detected at record {}", name, i + 1)); }');
+    lines.push('        prev = digest.to_string();');
+    lines.push('        head = digest.to_string();');
+    lines.push('        count += 1;');
+    lines.push('    }');
+    lines.push('    (count, head)');
+    lines.push('}');
+    lines.push('fn eig_store_read(path: &str, name: &str) -> Vec<String> {');
+    lines.push('    let file = std::path::Path::new(path).join(format!("{}.log", name));');
+    lines.push('    if !file.exists() { return Vec::new(); }');
+    lines.push('    match std::fs::read_to_string(&file) {');
+    lines.push('        Ok(text) => text.lines().map(|l| l.to_string()).filter(|l| !l.trim().is_empty()).collect(),');
+    lines.push('        Err(e) => eig_store_fail(&format!("store \'{}\': cannot read {}: {}", name, file.display(), e)),');
+    lines.push('    }');
+    lines.push('}');
+    lines.push('struct EigStore { name: &\'static str, path: Option<&\'static str>, lines: Vec<String>, prev: String }');
+    lines.push('impl EigStore {');
+    lines.push('    fn new(name: &\'static str, path: Option<&\'static str>, seeds: Vec<(String, String, String)>) -> EigStore {');
+    lines.push('        let mut lines: Vec<String> = Vec::new();');
+    lines.push('        let mut prev = "--------".to_string();');
+    lines.push('        for (n, tag, payload) in seeds.iter() {');
+    lines.push('            let digest = eig_store_digest(&prev, &eig_hex_bytes(n), tag, payload);');
+    lines.push('            lines.push(format!("{} {} {} {} {}", digest, prev, eig_hex_bytes(n), tag, payload));');
+    lines.push('            prev = digest;');
+    lines.push('        }');
+    lines.push('        if let Some(p) = path {');
+    lines.push('            let file = std::path::Path::new(p).join(format!("{}.log", name));');
+    lines.push('            if file.exists() {');
+    lines.push('                let existing = eig_store_read(p, name);');
+    lines.push('                eig_store_verify(name, &existing);');
+    lines.push('                for i in 0..lines.len() {');
+    lines.push('                    if existing.len() <= i || existing[i] != lines[i] {');
+    lines.push('                        eig_store_fail(&format!("store \'{}\': the log at {} was written by a different program (record {} is \'{}\' here and not in the file) — delete the file to start over", name, file.display(), i + 1, seeds[i].0));');
+    lines.push('                    }');
+    lines.push('                }');
+    lines.push('                let (_, head) = eig_store_verify(name, &existing);');
+    lines.push('                return EigStore { name, path, lines: existing, prev: head };');
+    lines.push('            }');
+    lines.push('            if let Err(e) = std::fs::create_dir_all(p) { eig_store_fail(&format!("store \'{}\': cannot create {}: {}", name, p, e)); }');
+    lines.push('            let mut f = std::fs::File::create(&file).unwrap_or_else(|e| eig_store_fail(&format!("store \'{}\': cannot write {}: {}", name, file.display(), e)));');
+    lines.push('            { use std::io::Write; for l in &lines { let _ = writeln!(f, "{}", l); } }');
+    lines.push('        }');
+    lines.push('        EigStore { name, path, lines, prev }');
+    lines.push('    }');
+    lines.push('    fn replay(&self) -> i64 {');
+    lines.push('        let source = match self.path { Some(p) => eig_store_read(p, self.name), None => self.lines.clone() };');
+    lines.push('        let (_, head) = eig_store_verify(self.name, &source);');
+    lines.push('        if head == "--------" { 0 } else { i64::from_str_radix(&head, 16).unwrap_or(0) }');
+    lines.push('    }');
+    lines.push('}');
+    // One thread-local per store, so `replay` reaches it the way the budget
+    // counter is reached, without threading a parameter through every function.
+    for (const st of stores) {
+      const lhs = `EIG_STORE_${st.name}`;
+      const pathLit = options.storeDir ? `Some("${escString(String(options.storeDir))}")` : 'None';
+      const seeds = st.records.map((r) => `("${escString(r.name)}".to_string(), "${r.type}".to_string(), ${
+        r.type === 'str' ? `eig_hex_bytes(&${expr(r.value)})`
+          : r.type === 'bool' ? `(if ${expr(r.value)} { "true".to_string() } else { "false".to_string() })`
+            : `format!("{}", ${expr(r.value)})`})`).join(', ');
+      lines.push(`thread_local! { static ${lhs}: std::cell::RefCell<EigStore> = std::cell::RefCell::new(EigStore::new("${escString(st.name)}", ${pathLit}, vec![${seeds}])); }`);
+    }
+    lines.push('fn eig_store_replay(name: &str) -> i64 {');
+    for (const st of stores) {
+      lines.push(`    if name == "${escString(st.name)}" { return EIG_STORE_${st.name}.with(|s| s.borrow().replay()); }`);
+    }
+    lines.push('    eig_store_fail(&format!("store \'{}\': no such store", name))');
+    lines.push('}');
+    lines.push('');
+  }
+
   // Bounds checks with the interpreter's exact wording. Rust's own panic is
   // equally fatal but says something different, and a divergence in an error
   // message is still a divergence. Emitted only for programs that index, so
@@ -663,6 +770,12 @@ export function compileRust(ast, options = {}) {
 
   // ---- main ----
   lines.push('fn main() {');
+  // Seeding happens when the store is first touched; touch every store here so
+  // a program that declares one but never replays it still writes and verifies
+  // its log, which is what the interpreter does at binding time.
+  for (const st of stores) {
+    lines.push(`    ${`EIG_STORE_${st.name}`}.with(|s| { let _ = s.borrow().lines.len(); });`);
+  }
   const hasUserMain = transforms.some((t) => t.name === 'main');
   if (hasUserMain) lines.push('    eig_user_main();');
   searches.forEach((decl, idx) => {

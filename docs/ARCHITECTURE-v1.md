@@ -350,7 +350,29 @@ reasoning (so a branched body can be proved), a call graph (so a proved callee
 can discharge a caller), and a machine-checked kernel (so `formally_proven`
 could be claimed). Each of those is a project, not a slice.
 
-`store` and `scope` are the two remaining kinds, and both are blocked by layers
+### I2, for `store`
+
+The blocker recorded above was exact: "the native backend refuses it by name, so
+its status cannot honestly become `runtime_checked` until the persistence layer
+(I2) gives the binary the same log." That layer shipped, and `store` is now
+`runtime_checked` in both engines:
+
+- `src/store.mjs` owns the encoding, the chain and the sentences: FNV-1a over
+  `prev|name|type|payload`, tags and exact payloads (int, bool, string — a real
+  is refused with a reason), one record per line in `<dir>/<store>.log`.
+- Both engines write that file, verify it on `replay`, and use the same
+  sentences — byte-identical logs, compared by `tests/persistence.test.mjs`.
+- `replay <store>` became an expression, so the chain head is observable. That
+  was the missing piece: a feature whose only trace is "no crash" cannot be shown
+  to be enforced, which is why this kind sat in `registered` for so long.
+- Seeding is idempotent: a second run reads the same head; a log written by a
+  different program is refused rather than adopted.
+
+What I2 still does not carry: candidate lineage inside the evidence record
+(§1.15 of `docs/ESIR-v0.2.md`), concurrency control, compaction, and migration
+of an existing log to a new format.
+
+`scope` is the remaining kind, and it is blocked by a layer rather than by effort
 rather than by effort — which is exactly what this section's ordering rationale
 predicted. `store` already has real interpreter semantics (`src/program.mjs`
 appends declaration records to a chained log and `replay` re-derives the chain,

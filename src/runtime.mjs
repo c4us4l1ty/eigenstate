@@ -4,6 +4,7 @@
 // execution semantics.
 
 import { contractMessage } from './contract.mjs';
+import { headAsInt } from './store.mjs';
 
 // ---------------------------------------------------------------------------
 // Printed form of a value
@@ -198,6 +199,10 @@ export async function evalExpr(node, env, services, rt) {
       return out;
     }
     default:
+      // `replay <store>` in expression position: the chain head as an int
+      // (docs/SYNTAX-v0.2.md §4.10). The statement form below uses the same
+      // handler, so the two spellings cannot disagree about the chain.
+      if (node.kind === 'Replay') return rt.replay(node, env, services);
       throw new RuntimeError(`Cannot evaluate node kind '${node.kind}'`);
   }
 }
@@ -646,7 +651,10 @@ export class Runtime {
   replay(node, env, services) {
     const store = this.stores.get(node.store);
     if (!store) throw new RuntimeError(`Unknown store '${node.store}'`);
-    return store.replay();
+    // The head digest as an int, so `print replay log` is an observable both
+    // engines can be compared on (docs/SYNTAX-v0.2.md §4.10). A failure to
+    // verify the chain throws before this returns anything.
+    return headAsInt(store.replay().head);
   }
 
   async runScope(node, env, services) {

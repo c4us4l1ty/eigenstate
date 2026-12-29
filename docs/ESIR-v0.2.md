@@ -543,6 +543,51 @@ of exactness, which made `ensures result <= 2.0` on `x + 1.0` `open` by one ulp 
 a prover that cannot decide the boundary case a contract is written against is
 not worth the name, so the kernel was rebuilt around error-free transformations.
 
+### 1.23 Stores: the chain rule both engines compute
+
+`store` was the last kind in the `inert` list that anybody expected to leave it
+by accident: the interpreter had real semantics (records chained, `replay`
+re-deriving the chain), and the emitted binary refused `store` by name. The
+obstacle was not effort but *placement* — the chain was JavaScript over
+`JSON.stringify`, so no Rust program could reproduce it.
+
+`src/store.mjs` now owns it, and the rule was chosen so that parity is
+structural rather than a coincidence of two formatters:
+
+- **Tags and exact payloads.** A record value is an int (decimal), a bool
+  (`true`/`false`) or a string (hex of its UTF-8 bytes). A real is refused by
+  the checker (`ES0407`) — `1e21`, `1e-7` and `0.1` have no text form both
+  languages agree on, and a digest over a drifting rendering is a chain that
+  breaks for no reason. This is a real language restriction, and it exists for a
+  real reason.
+- **FNV-1a 32 over ASCII.** `digest = fnv1a32(prev|name|type|payload)`, eight
+  lowercase hex digits, `prev = --------` for the first record. Two operations,
+  no rounding, no locale.
+- **A log is a file** (`<dir>/<store>.log`, one record per line) behind
+  `--store <dir>` / `run --store <dir>` / `compile --store <dir>`. A record
+  edited in place stops hashing to its own digest; a deleted record breaks the
+  `prev` link. One sentence each, identical in both engines, and no stack trace
+  on either side.
+- **Seeded once.** If the file exists its first records must equal the
+  program's own; a log written by a different program is refused rather than
+  adopted, and a re-run reads the same head instead of appending.
+- **Observable, at last.** `replay <store>` is now an expression as well as a
+  statement: its value is the head digest as an int, so the two engines can be
+  compared on something other than "both did not crash". That was the missing
+  half — a feature with no observable result cannot be shown to be enforced.
+
+IR: `module.stores[]` carries `{name, chained, encoding, records[{name, type,
+value}], status}`; `status['store:<name>']` is `runtime_checked`; the obligation
+is `persistence`, discharged by `both_engines`; `store` leaves `module.inert`
+and `support.native.lowered`.
+
+**The honest non-claims.** The digest is not cryptographic — it detects an edit
+or a deletion, not a rewrite by someone who can rewrite the chain. Durability
+needs `--store <dir>`; without it the log lives for the length of the run, and
+the note says so. There is no concurrency control, no compaction and no
+migration: a log's format is its format, and a store whose records changed is
+refused rather than upgraded.
+
 ### 1.21 A search inside a function body: refused, not skipped
 
 `fn go() { eigenstate { ... } }` parsed, checked — and then did nothing. The
@@ -962,7 +1007,10 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and it is the interpreter's alone — the native backend refuses it by name. Still missing: enclosures for the rest of the builtin surface (`exp`, `sin`, `cos`, `log`, `floor`, `ceil`), constraint *propagation* (constraints prune, they do not narrow boxes), branch and bound in the native backend, and any gradient-based strategy. |
 | 6. Differential testing | **Done** across thirteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
-Also still absent, listed so it is not forgotten: a *complete* prover
+Also still absent, listed so it is not forgotten: candidate lineage inside the
+evidence record (§1.15's named next step — declaration lineage is built and
+consumed by the cache, but a run's JSON does not carry it yet), a *complete*
+prover
 (§1.22 discharges contract postconditions and law invariants over straight-line
 arithmetic and declared boxes, and refuses everything else by name — branches,
 loops, calls, arrays and the rest of the builtin surface are not analysed, and

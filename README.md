@@ -88,9 +88,17 @@ than pretending the invariant was proved
 `contract non_negative for step { requires x >= 0.0, ensures result >= x }`
 names the function it constrains, so both engines check the clause at every call
 and on every value returned — the failing clause is quoted in one sentence, and
-the IR keeps the `proof` obligation open rather than implying one
-([`examples/contract_checked.es`](examples/contract_checked.es)). `store` and
-`scope` are still registered-only, and the status table says so.
+and — over straight-line arithmetic — `src/discharge.mjs` *proves* the
+postcondition for every input in the domain the precondition allows, while the
+runtime check stays in place rather than being removed
+([`examples/contract_checked.es`](examples/contract_checked.es)).
+
+`store log chained { ... }` is a chained log both engines keep, in the same file
+with the same rule: FNV-1a over tagged records, byte-identical between the
+interpreter and the binary, seeded once, and refused on replay if a record was
+edited or deleted ([`examples/store_chain.es`](examples/store_chain.es),
+`--store <dir>` for durability). `scope` and `capability` grants are still
+registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend

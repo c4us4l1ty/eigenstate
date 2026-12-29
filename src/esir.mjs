@@ -26,6 +26,7 @@ import { unitToString } from './units.mjs';
 import { typeToEsir, makeLowering } from './esir-expr.mjs';
 import { describeExpr } from './exprtext.mjs';
 import { provePostcondition, proveInvariant } from './discharge.mjs';
+import { STORE_ENCODING } from './store.mjs';
 import { allSearches } from './search-index.mjs';
 import { foldConstant } from './fold.mjs';
 
@@ -145,6 +146,10 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'RecordLit': (e.fields || []).forEach((f) => visitExpr(f.expr)); return;
       case 'ArrayLit': (e.elements || []).forEach(visitExpr); return;
       case 'Index': visitExpr(e.object); visitExpr(e.index); return;
+      // `replay log` reads a store's chain: it calls no user function and has
+      // no side effect the fact walk needs to record beyond being an effect on
+      // the log, which the statement form already names.
+      case 'Replay': return;
       case 'Call': {
         if (e.callee) {
           if (e.callee.kind === 'Ident' && userFns.has(e.callee.name)) calls.add(e.callee.name);
@@ -188,8 +193,11 @@ export const BACKEND_SUPPORT = Object.freeze({
     // AST node kind -> the name used in the refusal message
     refusedKinds: Object.freeze({
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
-      Replay: 'replay', Provide: 'provide', Scope: 'scope',
-      Race: 'race', Par: 'par', Service: 'service', Store: 'store',
+      Provide: 'provide', Scope: 'scope',
+      Race: 'race', Par: 'par', Service: 'service',
+      // `store` and `replay` left this table with the persistence slice
+      // (docs/ESIR-v0.2.md §1.23): the emitted binary keeps the same chained
+      // log, in the same file, with the same sentences.
       // Indexing is lowered now (fixed arrays). What is still refused is
       // value-typed elements, and the checker refuses those with a reason.
     }),
@@ -495,8 +503,27 @@ export function buildEsir(ast, options = {}) {
 
   // `scope` is deliberately absent: the checker refuses a scope block, so it
   // cannot appear in a program that reaches this point.
+  // A store is no longer inert: both engines keep the same chained log
+  // (src/store.mjs owns the rule) and `replay` verifies it. What stays
+  // registered is what a store cannot do — see docs/ESIR-v0.2.md §1.23.
+  const stores = ast.decls.filter((d) => d.kind === 'Store').map((d) => ({
+    name: d.name,
+    chained: d.chained,
+    encoding: STORE_ENCODING,
+    records: (d.records || []).map((rec) => ({
+      name: rec.name,
+      // The tag the chain encodes, taken from the type the checker resolved:
+      // int, bool or str (a real is refused before it gets here, because its
+      // text form differs between JavaScript and Rust).
+      type: rec.expr && rec.expr._type && rec.expr._type.base === 'string' ? 'str'
+        : rec.expr && rec.expr._type && rec.expr._type.base === 'bool' ? 'bool' : 'int',
+      value: lower.expr(rec.expr),
+    })),
+    status: checked ? STATUS.RUNTIME_CHECKED : STATUS.UNCHECKED,
+  }));
+
   const inert = ast.decls
-    .filter((d) => ['Capability', 'Store'].includes(d.kind))
+    .filter((d) => ['Capability'].includes(d.kind))
     .map((d) => ({
       kind: d.kind.toLowerCase(),
       name: d.name || null,
@@ -571,7 +598,7 @@ export function buildEsir(ast, options = {}) {
 
   const obligations = buildObligations({
     transforms, constraintNodes, searchNodes, inert, laws: lawNodes, contracts: contractNodes,
-    services: serviceNodes, quantities: quantityNodes, budgets: budgetNodes, checked,
+    stores, services: serviceNodes, quantities: quantityNodes, budgets: budgetNodes, checked,
   });
 
   // Declaration status index (rule S1): one entry per named declaration.
@@ -592,6 +619,7 @@ export function buildEsir(ast, options = {}) {
   }
   for (const b of budgetNodes) status[`budget:${b.name}`] = b.status;
   for (const c of contractNodes) status[`contract:${c.name}`] = c.status;
+  for (const st of stores) status[`store:${st.name}`] = st.status;
 
   const ir = {
     esir: ESIR_VERSION,
@@ -608,6 +636,7 @@ export function buildEsir(ast, options = {}) {
       constraints: constraintNodes,
       laws: lawNodes,
       contracts: contractNodes,
+      stores,
       searches: searchNodes,
       costModels,
       inert,
@@ -621,7 +650,7 @@ export function buildEsir(ast, options = {}) {
     support: {
       native: {
         refused: backendRefusals(ast, 'native'),
-        lowered: ['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget'],
+        lowered: ['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store'],
         // `quantity` is inert for *codegen* (a fact is a literal by the time a
         // body is emitted) but statically checked as a declaration; the status
         // record says which.
@@ -680,7 +709,7 @@ function proofNote(proof, fallback) {
   return `not proved: ${proof.reason}; the runtime check in both engines is what enforces it`;
 }
 
-function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], contracts = [], checked }) {
+function buildObligations({ transforms, constraintNodes, searchNodes, inert, services, quantities = [], budgets = [], laws = [], contracts = [], stores = [], checked }) {
   const out = [];
   let n = 0;
   const add = (kind, subject, status, discharger, note) => {
@@ -754,6 +783,13 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
         : s.strategy === 'certify'
           ? `certified within ${s.tolerance} over the whole space by interval branch and bound; the proven gap is reported per run`
           : 'optimal over the sampled grid only; no claim about unsampled points');
+  }
+  for (const st of stores) {
+    add('persistence', st.name, st.status, 'both_engines',
+      `the ${st.records.length} record(s) of '${st.name}' are chained with ${st.encoding} and appended to the `
+      + 'same log file by the interpreter and by the emitted binary; `replay` re-derives the chain from the file '
+      + 'and refuses an edit or a deletion with one sentence (durability needs --store <dir>; without it the log '
+      + 'lives for the length of the run)');
   }
   for (const svc of services) {
     add('effects', svc.name, STATUS.RUNTIME_CHECKED, 'interpreter',

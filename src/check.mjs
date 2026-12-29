@@ -1072,6 +1072,14 @@ export function checkProgram(ast) {
         node._type = { base: 'record', record: node.name };
         return node;
       }
+      // `replay log` in expression position: the chain head as an int, or 0 for
+      // an empty log (docs/SYNTAX-v0.2.md §4.10). A replay that cannot verify the
+      // chain stops the run before it has a value to give.
+      case 'Replay': {
+        if (!ctx.stores.has(node.store)) err(`replay of unknown store '${node.store}'`);
+        node._type = T_INT();
+        return node;
+      }
       case 'Call': return checkCall(node, env, opaque);
       default:
         err(`checker: unsupported expression kind '${node.kind}'`);
@@ -2085,7 +2093,23 @@ export function checkProgram(ast) {
         // Validated and typed in the law pass; nothing is left to check here.
         break;
       case 'Store': {
-        for (const rec of decl.records || []) rec.expr = checkExpr(rec.expr, new Map());
+        // A record's value must be encodable by the chain rule both engines
+        // share (src/store.mjs): int, bool or string. A real is refused here,
+        // where the author can see it, because a float has no text form
+        // JavaScript and Rust agree on — `1e21`, `1e-7` and `0.1` all render
+        // differently — and a digest computed from a drifting rendering is a
+        // chain that breaks for no reason. This is the one place the encoding
+        // reaches back into the language, and it says so.
+        for (const rec of decl.records || []) {
+          rec.expr = checkExpr(rec.expr, new Map());
+          const base = rec.expr._type ? rec.expr._type.base : null;
+          if (base === 'real') {
+            err(`store '${decl.name}' record '${rec.name}': a store holds int, bool or string values — `
+              + 'a real has no encoding both engines render identically; record an int, or a string');
+          } else if (base !== null && !['int', 'bool', 'string'].includes(base)) {
+            err(`store '${decl.name}' record '${rec.name}': a store holds int, bool or string values, not ${typeToString(rec.expr._type)}`);
+          }
+        }
         break;
       }
       case 'Budget':

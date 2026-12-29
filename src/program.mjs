@@ -8,6 +8,11 @@ import { foldConstant } from './fold.mjs';
 import { thermoReport } from './thermo.mjs';
 import { buildLineage, searchKey, searchParts } from './lineage.mjs';
 import { openCache } from './cache.mjs';
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  GENESIS, STORE_ENCODING, StoreError, encodeRecord, verifyLines, headAsInt, seedOf, typeTag,
+} from './store.mjs';
 
 export async function evaluateProgram(ast, options = {}) {
   const rt = new Runtime();
@@ -67,9 +72,34 @@ export async function evaluateProgram(ast, options = {}) {
         rt.laws.set(decl.name, decl);
         if ((decl.body || []).length > 0) rt.constraints.set(decl.name, decl);
         break;
-      case 'Store':
-        rt.stores.set(decl.name, await makeStore(rt, decl));
+      case 'Store': {
+        // A durable store is verified while it is bound: a log that does not
+        // chain, or one written by a different program, stops the run here
+        // rather than at the first `replay`. The failure is a report entry (one
+        // sentence, no stack trace), and the store stays bound to a log that
+        // refuses every read, so a later `replay` repeats the same sentence
+        // instead of throwing something else.
+        try {
+          rt.stores.set(decl.name, await makeStore(rt, decl, { dir: options.storeDir || null }));
+        } catch (e) {
+          if (e.name !== 'StoreError') throw e;
+          // One sentence, no `Name:` prefix: the emitted binary prints exactly
+          // this line, and a store divergence in an error message is still a
+          // divergence (`tests/persistence.test.mjs` compares them).
+          report.errors.push(e.message);
+          // The binding failure is already a report entry. The stub repeats the
+          // same error so a later `replay` cannot look like a success, and marks
+          // it reported so the run does not print the sentence twice (the
+          // emitted binary prints it once and exits).
+          e.reported = true;
+          rt.stores.set(decl.name, {
+            name: decl.name, chained: decl.chained, path: null, encoding: STORE_ENCODING, records: [],
+            append() { throw e; },
+            replay() { throw e; },
+          });
+        }
         break;
+      }
       case 'Capability':
         rt.capabilities.set(decl.name, makeCapability(decl));
         rt.rootCapabilities.add(decl.name);
@@ -128,6 +158,8 @@ export async function evaluateProgram(ast, options = {}) {
         report.returns.push({ function: 'main', value: e.value });
       } else if (e && typeof e === 'object' && '__return' in e) {
         report.returns.push({ function: 'main', value: e.__return });
+      } else if (e && e.name === 'StoreError') {
+        if (!e.reported) report.errors.push(e.message);
       } else {
         report.errors.push(`${e.name || 'Error'}: ${e.message}`);
       }
@@ -225,53 +257,76 @@ function bindQuantity(rt, decl) {
   rt.states.set(decl.name, q);
 }
 
-async function makeStore(rt, decl) {
-  const records = [];
-  let prevDigest = null;
+/**
+ * Build one store.
+ *
+ * The chain rule, the encoding and the sentences are `src/store.mjs`'s; this
+ * function is only where the log *lives*. With `options.dir` the log is a file
+ * (`<dir>/<store>.log`) that outlives the run, so `replay` reads what is on
+ * disk — which is what makes an edit or a deletion detectable at all, and what
+ * the emitted binary does too. Without it the log is in memory and `replay`
+ * verifies exactly the process's own records.
+ *
+ * A durable store is *seeded once*: if the file exists, the program's
+ * declaration records must match its first records (a different program than
+ * the one that wrote it is refused), and re-running does not append a second
+ * copy. That is what makes a second run print the same head as the first.
+ */
+async function makeStore(rt, decl, options = {}) {
+  const values = [];
+  for (const rec of decl.records || []) {
+    values.push(await evalExpr(rec.expr, {}, rt.services, rt));
+  }
+  const seed = seedOf(decl, values);
+  const path = options.dir ? join(options.dir, `${decl.name}.log`) : null;
+  let lines = seed.records.map((r) => r.line);
+
+  if (path) {
+    mkdirSync(options.dir, { recursive: true });
+    if (existsSync(path)) {
+      // Replay what is there, and require it to begin with this program's own
+      // records: a log is state, and state belongs to the program that wrote it.
+      const existing = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '');
+      verifyLines(existing, decl.name);
+      for (let i = 0; i < seed.records.length; i += 1) {
+        if (existing[i] !== seed.records[i].line) {
+          throw new StoreError(`store '${decl.name}': the log at ${path} was written by a different program `
+            + `(record ${i + 1} is '${seed.records[i].name}' here and not in the file) — delete the file to start over`);
+        }
+      }
+      lines = existing;
+    } else {
+      writeFileSync(path, `${lines.join('\n')}${lines.length ? '\n' : ''}`);
+    }
+  }
+
   const store = {
     name: decl.name,
     chained: decl.chained,
+    path,
+    encoding: STORE_ENCODING,
     append(record) {
-      // chain: each record's digest includes the prior record's digest
-      const digest = hashRecord(record, prevDigest);
-      records.push({ ...record, prev: prevDigest, digest });
-      prevDigest = digest;
-      return digest;
+      const prev = lines.length ? parsePrev(lines[lines.length - 1]) : GENESIS;
+      const encoded = encodeRecord(record, prev);
+      lines.push(encoded.line);
+      if (path) appendFileSync(path, `${encoded.line}\n`);
+      return encoded.digest;
     },
     replay() {
-      // Re-derive state by replaying the chain; a broken chain throws.
-      let digest = null;
-      for (const r of records) {
-        const expected = hashRecord(r, r.prev);
-        if (expected !== r.digest) {
-          throw new RuntimeError(`Store '${decl.name}': broken chain at record (edit or deletion detected)`);
-        }
-        digest = r.digest;
-      }
-      return { records: records.length, head: digest };
+      // Re-derive the chain from where it actually lives.
+      const source = path ? readFileSync(path, 'utf8').split('\n') : lines;
+      const verified = verifyLines(source, decl.name);
+      return { records: verified.records, head: verified.head, durable: Boolean(path), encoding: STORE_ENCODING };
     },
-    records,
+    records: lines,
   };
-  // Ingest declaration records, evaluating each expression in an empty env.
-  for (const rec of decl.records || []) {
-    const value = await evalExpr(rec.expr, {}, rt.services, rt);
-    store.append({ name: rec.name, value });
-  }
   return store;
 }
 
-function hashRecord(record, prev) {
-  // Simple deterministic chained digest (not cryptographic; the principle is
-  // what matters: an edit or deletion breaks the chain on replay). Hash only
-  // the stable content fields (name + value), not the prev/digest metadata.
-  const content = { name: record.name, value: record.value };
-  const s = JSON.stringify({ content, prev });
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
+/** The digest on the last field of a log line is the first. */
+function parsePrev(line) {
+  const parts = line.trim().split(' ');
+  return parts[0] || GENESIS;
 }
 
 function makeCapability(decl) {

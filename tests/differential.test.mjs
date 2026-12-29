@@ -265,9 +265,9 @@ test('differential: every effects variant is actually generated', () => {
     const g = generate(s);
     if (g.shape === 'effects') seen.add(g.constructs.join(','));
   }
-  const required = ['admit', 'observe', 'fit', 'replay', 'service', 'admit,observe,fit,replay,service,store'];
+  const required = ['admit', 'observe', 'fit', 'service', 'admit,observe,fit,service'];
   for (const r of required) {
-    if (r === 'admit,observe,fit,replay,service,store') continue; // 'all' also names store
+    if (r === 'admit,observe,fit,service') continue; // 'all' names every variant at once
     assert.ok([...seen].some((k) => k.includes(r)), `effects variant '${r}' never generated (saw: ${[...seen].join(' | ')})`);
   }
 });
