@@ -149,32 +149,42 @@ export function objectiveName(objective, index) {
 // Pareto dominance (multi-objective)
 // ---------------------------------------------------------------------------
 
+// Total order on objective values: -1 iff a ranks before (is better than)
+// b for this objective's direction. NaN is worse than every number in
+// either direction (equal only to NaN), so ranking is total and
+// deterministic even when an objective expression goes non-finite
+// (e.g. sqrt of a negative). The native backend mirrors this exactly
+// (eig_cmp in generated Rust); without it, JS sort with a NaN-inconsistent
+// comparator and Rust partial_cmp->Equal disagree on the winner.
+export function cmpObjectiveValue(a, b, dir) {
+  const aNaN = Number.isNaN(a);
+  const bNaN = Number.isNaN(b);
+  if (aNaN || bNaN) {
+    if (aNaN && bNaN) return 0;
+    return aNaN ? 1 : -1;
+  }
+  if (a === b) return 0;
+  const better = dir === 'maximize' ? a > b : a < b;
+  return better ? -1 : 1;
+}
+
 // a dominates b iff a is at least as good as b on every objective
 // (respecting each objective's direction) and strictly better on one.
 // With a single objective this reduces to the previous semantics.
 function dominates(aValues, bValues, objectives) {
   let strict = false;
   for (let i = 0; i < objectives.length; i++) {
-    const a = aValues[i];
-    const b = bValues[i];
-    if (objectives[i].dir === 'maximize') {
-      if (a < b) return false;
-      if (a > b) strict = true;
-    } else {
-      if (a > b) return false;
-      if (a < b) strict = true;
-    }
+    const c = cmpObjectiveValue(aValues[i], bValues[i], objectives[i].dir);
+    if (c > 0) return false;
+    if (c < 0) strict = true;
   }
   return strict;
 }
 
 function compareValues(aValues, bValues, objectives) {
   for (let i = 0; i < objectives.length; i++) {
-    const a = aValues[i];
-    const b = bValues[i];
-    if (a === b) continue;
-    const less = objectives[i].dir === 'maximize' ? a > b : a < b;
-    return less ? -1 : 1;
+    const c = cmpObjectiveValue(aValues[i], bValues[i], objectives[i].dir);
+    if (c !== 0) return c;
   }
   return 0;
 }
@@ -248,13 +258,8 @@ export async function solveEigenstate(decl, rt, options = {}) {
       break;
     case 'one': {
       const first = objectives[0];
-      const sorted = [...scored].sort((a, b) => {
-        if (!first) return 0;
-        const av = a.values[0];
-        const bv = b.values[0];
-        if (av === bv) return 0;
-        return first.dir === 'maximize' ? (av > bv ? -1 : 1) : (av < bv ? -1 : 1);
-      });
+      const sorted = [...scored].sort((a, b) =>
+        first ? cmpObjectiveValue(a.values[0], b.values[0], first.dir) : 0);
       result = sorted.slice(0, 1);
       break;
     }

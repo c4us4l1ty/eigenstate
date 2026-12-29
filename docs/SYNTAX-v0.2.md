@@ -184,7 +184,12 @@ profile phone { energy_bound: real = 0.0000001, agreement_bound_km: real<km> = 0
 
 Profile fields must be finite compile-time constants (int/real/bool,
 optionally dimensioned); a profile is a contract about the target, not a
-computation. The checker refuses a search that reads `profile.<field>`
+computation. A field name must have the same type in every profile (and a
+`cfg` field name the same type in every space): constraints are
+type-checked once against the union of fields, so a conflicting name
+would otherwise be typed by declaration order — accepted under one
+profile/space and refused under another. The checker refuses the
+conflict itself. The checker refuses a search that reads `profile.<field>`
 without declaring a profile, or whose declared profile lacks the field.
 The same search declared once can be evaluated under different profiles
 by naming a different one (the flagship `examples/orbital_design.es`
@@ -211,6 +216,16 @@ is the first declared objective, kept for compatibility.
 
 In both directions, if nothing is admissible the search returns nothing:
 hard constraints are never silently weakened to manufacture a winner.
+
+Objective ranking is a total order in both engines: a NaN objective value
+(e.g. `sqrt` of a negative) ranks **worst** for its direction — under both
+`minimize` and `maximize` — and equal only to another NaN. A NaN-scored
+configuration therefore never wins while a finite-scored admissible
+candidate exists, and never dominates anything. (This was not always so:
+an audit found the interpreter's sort and Rust's `partial_cmp` disagreeing
+on NaN winners, and native JSON emitting bare `NaN`, which is not JSON.
+Non-finite objective values now serialize as `null` in native output,
+matching `JSON.stringify` in the interpreter report.)
 
 Worked example: `examples/pareto_thermal.es` (resistance vs material
 tradeoff; nine-point front at resolution 8).
@@ -287,7 +302,7 @@ interpreter's order — then prints one JSON object per line per
 `eigenstate` search:
 
 ```json
-{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"work":5.0},"proofs":[{"constraint":"energy_fidelity","satisfied":true}]}]}
+{"space":"orbital","profile":"workstation","mode":"one","resolution":16,"total":34,"admissible":33,"returned":1,"eigenstates":[{"config":{"solver":"analytic","steps":100},"objective":5.0,"objectives":{"objective":5.0},"proofs":[{"constraint":"energy_fidelity","satisfied":true},{"constraint":"trajectory_fidelity","satisfied":true}]}]}
 ```
 
 When the program uses `@derive Memo`, one further line follows the search

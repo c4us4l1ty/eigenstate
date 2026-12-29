@@ -129,7 +129,12 @@ export function checkProgram(ast) {
           if (!ctx.cfgFields.has(dim.name)) {
             ctx.cfgFields.set(dim.name, dim._type);
           } else if (typeToString(ctx.cfgFields.get(dim.name)) !== typeToString(dim._type)) {
-            warnings.push(`cfg field '${dim.name}' has conflicting types across spaces; first declaration wins in constraints`);
+            // Same rule as profile fields: constraint bodies are typed once
+            // against the union of cfg fields, so a field with different
+            // types in different spaces would be typed by declaration
+            // order — silently unsound under one space, spuriously refused
+            // under another. Refuse the conflict itself.
+            err(`cfg field '${dim.name}' has conflicting types across spaces (${typeToString(ctx.cfgFields.get(dim.name))} vs ${typeToString(dim._type)}); a field name must have the same type in every space`);
           }
         }
         break;
@@ -210,6 +215,7 @@ export function checkProgram(ast) {
             }
             if (type.base === 'bool') err(`profile '${decl.name}': field '${f.name}' declares bool but has a numeric value`);
             else if (type.base === 'int' && !Number.isInteger(value)) err(`profile '${decl.name}': field '${f.name}' declares int but value ${value} is not an integer`);
+            else if (type.base === 'int' && (value < -9223372036854775808 || value >= 9223372036854775808)) err(`profile '${decl.name}': field '${f.name}' declares int but value ${value} is outside the i64 range`);
             else if (!isNumeric(type)) err(`profile '${decl.name}': field '${f.name}' has unsupported type ${typeToString(type)} (profiles hold int/real/bool constants)`);
           }
           f._type = type;
@@ -218,7 +224,13 @@ export function checkProgram(ast) {
           values.set(f.name, value);
           if (!ctx.profileFields.has(f.name)) ctx.profileFields.set(f.name, type);
           else if (typeToString(ctx.profileFields.get(f.name)) !== typeToString(type)) {
-            warnings.push(`profile field '${f.name}' has conflicting types across profiles; first declaration wins in constraints`);
+            // Constraint bodies are type-checked once against the union of
+            // profile fields, so a field whose type differs between
+            // profiles would be typed by declaration order — silently
+            // accepting dimensionally wrong code under one profile and
+            // spuriously refusing valid code under another. Refuse the
+            // conflict itself: a field name has one type in every profile.
+            err(`profile field '${f.name}' has conflicting types across profiles (${typeToString(ctx.profileFields.get(f.name))} vs ${typeToString(type)}); a field name must have the same type in every profile`);
           }
         }
         ctx.profiles.set(decl.name, { fields, values, decl });

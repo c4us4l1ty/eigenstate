@@ -217,3 +217,65 @@ test('native+pareto: interpreter and native produce the identical front', async 
   for (const objs of interpFront) assert.deepEqual(Object.keys(objs).sort(), ['material', 'resistance']);
 });
 
+// ---- Non-finite objective values: NaN ranks worst in both engines;
+//      native JSON must stay valid (non-finite -> null) ----
+
+const NAN_MIN_SRC = `
+space s { x: real in [-1.0, 4.0] }
+constraint any { cfg.x >= -1.0 }
+eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r mode one evidence full }
+fn main { print "x" }
+`;
+const NAN_MAX_SRC = NAN_MIN_SRC.replace('minimize', 'maximize');
+
+test('native+nan: minimize with NaN scores picks the finite best, valid JSON', async () => {
+  const interp = (await evaluateProgram(parse(NAN_MIN_SRC), { resolution: 8 })).eigenstates[0];
+  const result = compileEs(NAN_MIN_SRC, { resolution: 8, name: 'nan_min' });
+  const parsed = jsonLine(runBinary(result.binary)); // JSON.parse inside: invalid JSON would throw
+  assert.equal(parsed.admissible, interp.admissible);
+  assert.deepEqual(parsed.eigenstates[0].config, interp.eigenstates[0].config);
+  assert.equal(parsed.eigenstates[0].config.x, 0.25);
+  assert.equal(parsed.eigenstates[0].objectives.r, 0.5);
+});
+
+test('native+nan: maximize with NaN scores picks the finite best (not a NaN point)', async () => {
+  const interp = (await evaluateProgram(parse(NAN_MAX_SRC), { resolution: 8 })).eigenstates[0];
+  const result = compileEs(NAN_MAX_SRC, { resolution: 8, name: 'nan_max' });
+  const parsed = jsonLine(runBinary(result.binary));
+  assert.deepEqual(parsed.eigenstates[0].config, interp.eigenstates[0].config);
+  assert.equal(parsed.eigenstates[0].config.x, 4);
+  assert.equal(parsed.eigenstates[0].objectives.r, 2);
+});
+
+test('native+nan: mixed-direction pareto front with NaN on the minimize axis matches the interpreter', async () => {
+  const src = `
+space s { x: real in [-1.0, 4.0] y: real in [0.0, 2.0] }
+constraint any { cfg.x >= -1.0 }
+eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r maximize cfg.y as m mode pareto evidence full }
+fn main { print "x" }
+`;
+  const interp = (await evaluateProgram(parse(src), { resolution: 4 })).eigenstates[0];
+  const result = compileEs(src, { resolution: 4, name: 'nan_pareto' });
+  const parsed = jsonLine(runBinary(result.binary));
+  assert.equal(parsed.returned, interp.returned);
+  const key = (cfg, objs) => JSON.stringify(cfg) + '|' + JSON.stringify(objs);
+  const a = interp.eigenstates.map((e) => key(e.config, e.objectives)).sort();
+  const b = parsed.eigenstates.map((e) => key(e.config, e.objectives)).sort();
+  assert.deepEqual(a, b); // NaN objectives serialize as null on both engines
+});
+
+test('native+inf: overflowing objective (huge literal) compiles and matches', async () => {
+  const src = `
+space s { x: real in [0.0, 4.0] }
+constraint any { cfg.x >= 0 }
+eigenstate { space s subject to [any] minimize cfg.x * 1e308 as big mode one evidence full }
+fn main { print "x" }
+`;
+  const interp = (await evaluateProgram(parse(src), { resolution: 8 })).eigenstates[0];
+  const result = compileEs(src, { resolution: 8, name: 'inf_objective' });
+  const parsed = jsonLine(runBinary(result.binary));
+  assert.deepEqual(parsed.eigenstates[0].config, interp.eigenstates[0].config);
+  assert.equal(parsed.eigenstates[0].config.x, 0);
+  assert.equal(parsed.eigenstates[0].objectives.big, 0);
+});
+

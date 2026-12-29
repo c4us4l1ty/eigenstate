@@ -163,8 +163,10 @@ export function compileRust(ast, options = {}) {
     switch (node.kind) {
       case 'Number': {
         if (node._type?.base === 'real') return f64lit(node.value);
-        if (!Number.isSafeInteger(node.value)) throw new Error(`codegen: integer literal ${node.value} out of i64 range`);
-        return `${node.value}i64`;
+        if (Number.isInteger(node.value) && node.value >= -9223372036854775808 && node.value < 9223372036854775808) {
+          return `${BigInt(node.value)}i64`;
+        }
+        return f64lit(node.value);
       }
       case 'String': return `"${escString(node.value)}".to_string()`;
       case 'Bool': return node.value ? 'true' : 'false';
@@ -373,6 +375,30 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
+  // ---- ordering + JSON helpers (shared by searches and main) ----
+  if (searches.length > 0) {
+    // Per-objective comparison in "better first" orientation: Less iff a
+    // ranks before b for this direction. NaN is worse than every number in
+    // EITHER direction (Greater / Less respectively), mirroring
+    // cmpObjectiveValue in src/solver.mjs so both engines rank non-finite
+    // objective values identically.
+    lines.push('fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {');
+    lines.push('    match (a.is_nan(), b.is_nan()) {');
+    lines.push('        (true, true) => std::cmp::Ordering::Equal,');
+    lines.push('        (true, false) => std::cmp::Ordering::Greater,');
+    lines.push('        (false, true) => std::cmp::Ordering::Less,');
+    lines.push('        (false, false) => {');
+    lines.push('            let ord = a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal);');
+    lines.push('            if maximize { ord.reverse() } else { ord }');
+    lines.push('        }');
+    lines.push('    }');
+    lines.push('}');
+    // JSON numbers must be finite: non-finite f64 -> null (the same value
+    // JSON.stringify produces for NaN/Infinity in the interpreter report).
+    lines.push('fn eig_json_f64(v: f64) -> String { if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+    lines.push('');
+  }
+
   // ---- searches ----
   searches.forEach((decl, idx) => {
     const space = spaces.get(decl.space);
@@ -415,13 +441,13 @@ export function compileRust(ast, options = {}) {
     lines.push(`    let admissible = scored.len();`);
     if (decl.mode === 'one') {
       if (objectives.length > 0) {
-        const rev = objectives[0].dir === 'maximize' ? 'b.1[0].partial_cmp(&a.1[0])' : 'a.1[0].partial_cmp(&b.1[0])';
-        lines.push(`    scored.sort_by(|a, b| ${rev}.unwrap_or(std::cmp::Ordering::Equal));`);
+        const cmp1 = objectives[0].dir === 'maximize' ? 'eig_cmp(a.1[0], b.1[0], true)' : 'eig_cmp(a.1[0], b.1[0], false)';
+        lines.push(`    scored.sort_by(|a, b| ${cmp1});`);
       }
       lines.push(`    scored.truncate(1);`);
     } else if (decl.mode === 'pareto' && objectives.length > 0) {
-      const ve = objectives.map((o, j) => o.dir === 'maximize' ? `o.1[${j}] >= c.1[${j}]` : `o.1[${j}] <= c.1[${j}]`).join(' && ');
-      const strict = objectives.map((o, j) => o.dir === 'maximize' ? `o.1[${j}] > c.1[${j}]` : `o.1[${j}] < c.1[${j}]`).join(' || ');
+      const ve = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.dir === 'maximize'}) != std::cmp::Ordering::Greater`).join(' && ');
+      const strict = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.dir === 'maximize'}) == std::cmp::Ordering::Less`).join(' || ');
       lines.push(`    let mut front: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
       lines.push(`    for c in &scored {`);
       lines.push(`        let dominated = scored.iter().any(|o| (${ve}) && (${strict}));`);
@@ -430,8 +456,8 @@ export function compileRust(ast, options = {}) {
       lines.push(`    front.sort_by(|a, b| {`);
       lines.push(`        let mut ord = std::cmp::Ordering::Equal;`);
       objectives.forEach((o, j) => {
-        const cmp = o.dir === 'maximize' ? `b.1[${j}].partial_cmp(&a.1[${j}])` : `a.1[${j}].partial_cmp(&b.1[${j}])`;
-        lines.push(`        if ord == std::cmp::Ordering::Equal { ord = ${cmp}.unwrap_or(std::cmp::Ordering::Equal); }`);
+        const cmp = `eig_cmp(a.1[${j}], b.1[${j}], ${o.dir === 'maximize'})`;
+        lines.push(`        if ord == std::cmp::Ordering::Equal { ord = ${cmp}; }`);
       });
       lines.push(`        ord`);
       lines.push(`    });`);
@@ -474,7 +500,7 @@ export function compileRust(ast, options = {}) {
       if (dim._type.base === 'enum') {
         lines.push(`            js.push_str("\\"${escString(dim.name)}\\":\\""); js.push_str(${access}); js.push('"');`);
       } else if (dim._type.base === 'real') {
-        lines.push(`            js.push_str("\\"${escString(dim.name)}\\":"); js.push_str(&format!("{:?}", ${access}));`);
+        lines.push(`            js.push_str("\\"${escString(dim.name)}\\":"); js.push_str(&eig_json_f64(${access}));`);
       } else {
         lines.push(`            js.push_str("\\"${escString(dim.name)}\\":"); js.push_str(&${access}.to_string());`);
       }
@@ -482,12 +508,12 @@ export function compileRust(ast, options = {}) {
     const objectives = decl._objectives || decl.objectives || (decl.objective ? [decl.objective] : []);
     const objName = (o, j) => o._name || o.name || (j === 0 ? 'objective' : `objective_${j + 1}`);
     lines.push(`            js.push_str("},\\"objective\\":");`);
-    lines.push(`            js.push_str(&format!("{:?}", values.first().copied().unwrap_or(0.0)));`);
+    lines.push(`            js.push_str(&eig_json_f64(values.first().copied().unwrap_or(0.0)));`);
     lines.push(`            js.push_str(",\\"objectives\\":{");`);
     objectives.forEach((o, j) => {
       if (j > 0) lines.push(`            js.push(',');`);
       lines.push(`            js.push_str("\\"${escString(objName(o, j))}\\":");`);
-      lines.push(`            js.push_str(&format!("{:?}", values[${j}]));`);
+      lines.push(`            js.push_str(&eig_json_f64(values[${j}]));`);
     });
     lines.push(`            js.push_str("},\\"proofs\\":[");`);
     decl.subjectTo.forEach((cname, ci) => {

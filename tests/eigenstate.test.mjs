@@ -396,6 +396,51 @@ test('profile: no admissible candidate is returned as-is, never by weakening a c
   assert.equal(es.returned, 0);
 });
 
+// ---- non-finite objective values (NaN ranks worst, both directions) ----
+
+test('nan: NaN objective values rank worst under minimize (finite best wins)', async () => {
+  const rep = await evaluateProgram(parse(`
+    space s { x: real in [-1.0, 4.0] }
+    constraint any { cfg.x >= -1.0 }
+    eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r mode one evidence full }
+    fn main { print "x" }
+  `), { resolution: 8 });
+  assert.deepEqual(rep.errors, []);
+  const es = rep.eigenstates[0];
+  // sampled grid over [-1, 4] at resolution 8 starts -1, -0.375, 0.25, ...;
+  // the two negative points score NaN and must lose to the first finite one
+  assert.equal(es.eigenstates[0].config.x, 0.25);
+  assert.equal(es.eigenstates[0].objectives.r, 0.5);
+});
+
+test('nan: NaN objective values rank worst under maximize too', async () => {
+  const rep = await evaluateProgram(parse(`
+    space s { x: real in [-1.0, 4.0] }
+    constraint any { cfg.x >= -1.0 }
+    eigenstate { space s subject to [any] maximize sqrt(cfg.x) as r mode one evidence full }
+    fn main { print "x" }
+  `), { resolution: 8 });
+  assert.deepEqual(rep.errors, []);
+  const es = rep.eigenstates[0];
+  assert.equal(es.eigenstates[0].config.x, 4);
+  assert.equal(es.eigenstates[0].objectives.r, 2);
+});
+
+test('nan: an all-NaN pareto search returns every admissible point (none dominates)', async () => {
+  const rep = await evaluateProgram(parse(`
+    space s { x: real in [-4.0, -1.0] y: real in [0.0, 1.0] }
+    constraint any { cfg.x <= -1.0 }
+    eigenstate { space s subject to [any] minimize sqrt(cfg.x) as r minimize cfg.y as m mode pareto evidence full }
+    fn main { print "x" }
+  `), { resolution: 4 });
+  assert.deepEqual(rep.errors, []);
+  const es = rep.eigenstates[0];
+  // y=0 row: five points, tied on r=NaN and m=0 — none dominates another
+  const rowY0 = es.eigenstates.filter((e) => e.config.y === 0);
+  assert.equal(rowY0.length, 5);
+  for (const e of es.eigenstates) assert.ok(Number.isNaN(e.objectives.r));
+});
+
 // ---- regression: native compile round-trip ----
 test('regression: native compile produces a runnable binary', async () => {
   const { compileRust } = await import('../src/codegen/rust.mjs');

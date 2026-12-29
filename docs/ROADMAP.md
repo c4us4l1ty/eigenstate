@@ -281,6 +281,20 @@ target detection, no resource measurement); Pareto selection is exact
 over the enumerated set — no stochastic or surrogate-guided search; the
 front is reported in enumeration order, not pruned incrementally.
 
+**Post-gate audit (same day, pre-merge):** an adversarial
+interpreter-vs-native probe over edge cases the happy-path tests missed
+found and fixed four divergences: NaN objective ranking (JS sort placed
+NaN points first under minimize; Rust `partial_cmp` treated NaN as equal
+to everything) — now NaN ranks worst in both engines and serializes as
+`null` in native JSON instead of bare `NaN`; direction-aware comparison
+had the same flaw inverted for `maximize`; huge integer-valued literals
+(1e308) threw in codegen despite a checker Cast to real — now emitted as
+f64 literals; and same-named profile/`cfg` fields with conflicting types
+across profiles/spaces were union-typed by declaration order — now a
+checker error. Regression tests added in all three suites (75 total);
+the only remaining probe difference is by design (the raw interpreter
+API is lenient where the checker-enforcing CLI/codegen refuse).
+
 
 ## Working order
 

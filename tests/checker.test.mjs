@@ -231,3 +231,26 @@ test('checker: @derive Memo on an admitting function is refused', () => {
     fn main { print f(1.0) }
   `, /not pure/);
 });
+
+test('profile: same field name with different types across profiles is refused (union typing would be order-dependent)', () => {
+  const { errors } = checkProgram(parse(`
+    space s { x: real in [0.0, 4.0] }
+    profile a { bound: real<km> = 2.0 }
+    profile b { bound: real = 2.0 }
+    constraint small { cfg.x <= profile.bound }
+    eigenstate { space s profile a subject to [small] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /conflicting types across profiles/);
+});
+
+test('checker: same cfg field name with different types across spaces is refused', () => {
+  const { errors } = checkProgram(parse(`
+    space a { x: int in [0, 4] }
+    space b { x: real in [0.0, 4.0] }
+    constraint ok { cfg.x >= 0 }
+    eigenstate { space a subject to [ok] minimize cfg.x mode one evidence full }
+    fn main { print "x" }
+  `));
+  assert.match(errors.join('\n'), /conflicting types across spaces/);
+});
