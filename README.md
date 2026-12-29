@@ -19,11 +19,13 @@ constraints and a least-work objective.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, differential (189 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential (209 tests)
 node bin/eigenstate.mjs check examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: length + km^3/s^2
 node bin/eigenstate.mjs check examples/units_mixed_refused.es    # refused: km + m (same dimension)
 node bin/eigenstate.mjs solve examples/units_and_conversion.es   # conversions + a unit-typed space
+node bin/eigenstate.mjs lineage examples/orbital_design.es       # dependency graph + content digests
+node bin/eigenstate.mjs solve examples/orbital_design.es --cache /tmp/es-cache   # exact-digest reuse
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
 node bin/eigenstate.mjs compile --support examples/orbital_design.es   # what would be lowered, inert, refused (no Rust needed)
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
@@ -61,6 +63,17 @@ no type declares it, the sum is refused with the fix in the message:
 one of them first`. A unit with no known factor is refused rather than treated as
 1. See `examples/units_and_conversion.es`, `examples/units_mixed_refused.es`,
 `docs/SYNTAX-v0.2.md` §3 and `docs/ESIR-v0.2.md` §1.14.
+
+A result knows what it is a function of. `eigenstate lineage` prints a content
+digest per declaration and the closure each one folds in; `eigenstate solve
+<file> --cache <dir>` reuses a stored search result **only** when the digest of
+its whole dependency closure — every declaration it reaches, the resolution and
+the tool identity — is unchanged, and otherwise names what changed
+(`profile workstation changed`, `resolution changed (16 → 8)`) rather than
+calling the result stale. There is no time-based or filename-based reuse: those
+are ways to return a number that was true of a different program. A cache entry
+that will not parse is an error, not a silent recompute. See
+`docs/ESIR-v0.2.md` §1.15.
 
 Three search strategies exist and none of them lies about what it did: `grid`
 evaluates the enumerated space, `subsample k` evaluates `k` seeded points, and
@@ -109,7 +122,10 @@ local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,
 `race`, services, stores), which the native backend refuses by name. Units have
 no offset form (`degC`) and no conversion function to call explicitly: a
-conversion exists only where a type declares one. See
+conversion exists only where a type declares one. Lineage covers *declarations*,
+not candidates: nothing promotes or versions a candidate, and the compiled
+binary's JSON does not carry lineage yet — only the interpreter's `--cache` path
+does. See
 `docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
 
 ## Orbit-lab v0.1 (Rust) — the original design-space pilot

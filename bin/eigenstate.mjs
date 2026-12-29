@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
-// Subcommands: run · check · solve · compile
+// Subcommands: run · check · solve · compile · esir · lineage
 //   eigenstate run <file.es> [--resolution N] [--json]
 //   eigenstate check <file.es>
-//   eigenstate solve <file.es> [--resolution N] [--json]
+//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>]
+//   eigenstate lineage <file.es> [--json]
 //   eigenstate compile <file.es> [--backend rust] [--out <binary>]
 //                             [--resolution N] [--emit-rust <path.rs>]
 //
@@ -23,6 +24,7 @@ import { checkProgram } from '../src/check.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
 import { compileNative } from '../src/codegen/native.mjs';
 import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
+import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
 
 function main(argv) {
   const args = argv.slice(2);
@@ -39,6 +41,7 @@ function main(argv) {
     case 'solve': return solveCmd(rest);
     case 'compile': return compileCmd(rest);
     case 'esir': return esirCmd(rest);
+    case 'lineage': return lineageCmd(rest);
     case '-h':
     case '--help':
       usage();
@@ -58,12 +61,17 @@ Usage:
      Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
      Parse and statically check (types, dimensions, names) without running.
-  eigenstate solve <file.es> [--resolution N] [--json]
-     Check, then run the eigenstate design-space searches.
+  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>]
+     Check, then run the eigenstate design-space searches. With --cache, a
+     search is reused only when the digest of its whole dependency closure is
+     unchanged (src/cache.mjs); otherwise the report names what changed.
   eigenstate compile <file.es> [--backend rust] [--out <binary>] [--resolution N] [--emit-rust <path.rs>]
      Compile to a standalone native binary via the Rust backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
+  eigenstate lineage <file.es> [--json]
+     Print the dependency graph and content digest of every declaration, and
+     the key each search's result is stored under (docs/ESIR-v0.2.md §1.15).
   eigenstate esir <file.es> [--json]
      Check, then print the ESIR semantic graph: transforms, dependencies,
      effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
@@ -86,6 +94,7 @@ function parseFlags(args) {
     else if (a === '--backend') { flags.backend = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
+    else if (a === '--cache') { flags.cache = args[++i]; }
     else files.push(a);
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
@@ -147,7 +156,17 @@ async function runCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('run: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
-  const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16, source: files[0] });
+  let report;
+  try {
+    report = await evaluateProgram(ast, {
+      resolution: flags.resolution ?? 16,
+      source: files[0],
+      cache: flags.cache || null,
+    });
+  } catch (e) {
+    if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
+    throw e;
+  }
   if (flags.json) {
     console.log(JSON.stringify(report, null, 2));
   } else if (!flags.quiet) {
@@ -210,11 +229,46 @@ async function esirCmd(args) {
   }
 }
 
+async function lineageCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) { console.error('lineage: missing <file.es>'); process.exit(1); }
+  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  const lineage = buildLineage(ast);
+  if (flags.json) {
+    console.log(JSON.stringify({
+      tool: lineage.tool,
+      nodes: lineage.nodes.map((n) => ({
+        id: n.id, kind: n.kind, name: n.name, self: n.self, closure: n.closure, deps: n.deps,
+      })),
+      searches: lineage.searches.map((s) => ({
+        id: s.id, space: s.space, closure: s.closure, digests: s.digests,
+      })),
+    }, null, 1));
+    return;
+  }
+  console.log(`${files[0]}: ${lineage.nodes.length} declaration(s), ${lineage.edges.length} dependency edge(s)`);
+  for (const node of lineage.nodes) console.log(`  ${describeNode(node)}`);
+  for (const s of lineage.searches) {
+    console.log(`\nsearch ${s.id}: key ${short(searchKey(s, { resolution: flags.resolution ?? 16 }))}`);
+    console.log(`  closure: ${[...s.digests.keys()].map((id) => short(s.digests.get(id)) + ' ' + id).join('\n           ')}`);
+  }
+}
+
 async function solveCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('solve: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
-  const report = await evaluateProgram(ast, { resolution: flags.resolution ?? 16, source: files[0] });
+  let report;
+  try {
+    report = await evaluateProgram(ast, {
+      resolution: flags.resolution ?? 16,
+      source: files[0],
+      cache: flags.cache || null,
+    });
+  } catch (e) {
+    if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
+    throw e;
+  }
   if (flags.json) {
     console.log(JSON.stringify(report.eigenstates, null, 2));
   } else {
@@ -224,6 +278,11 @@ async function solveCmd(args) {
         ? `  space: continuous or uncounted (strategy ${es.strategy}), evaluated: ${es.considered}, feasible: ${es.admissible}, returned: ${es.returned}`
         : `  space: ${es.total} configs, admissible: ${es.admissible}, returned: ${es.returned}`);
       if (es.guarantee) console.log(`  guarantee: ${es.guarantee}`);
+      if (es.cache) {
+        console.log(es.cache.status === 'reused'
+          ? `  cache: reused ${short(es.cache.key)} (stored ${es.cache.stored})`
+          : `  cache: computed ${short(es.cache.key)} — ${es.cache.reason}`);
+      }
       if (es.certified) {
         const c = es.certified;
         console.log(`  certified: ${c.status}, proven gap ${c.gap} (tolerance ${c.tolerance}), ` +
@@ -236,6 +295,11 @@ async function solveCmd(args) {
         console.log(`  [${e.index}] ${cfg}${obj}`);
         console.log(`      evidence: ${e.evidence.strategy}, rank ${e.evidence.rank}, constraint results: ${e.evidence.constraint_results.length}`);
       }
+    }
+    if (report.cache) {
+      const c = report.cache;
+      console.log(`\ncache: ${c.reused} reused, ${c.computed} computed (${c.dir})`);
+      for (const inv of c.invalidated) console.log(`  ${inv.search}: ${inv.reason}`);
     }
     if (report.eigenstates.length === 0) console.log('(no eigenstate directives found)');
   }

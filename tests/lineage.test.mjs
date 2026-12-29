@@ -1,0 +1,341 @@
+// Lineage and incremental invalidation (src/lineage.mjs, src/cache.mjs).
+//
+// The feature is one rule with two consequences, and the tests are shaped that
+// way:
+//
+//   1. *The key is the closure.* Every declaration a search reaches — through
+//      the constraints to the functions they call, through the profile and the
+//      cost model, and through the space — contributes to the digest its result
+//      is stored under. A test that changes a leaf (`mu_earth`) and requires the
+//      search's key to move is testing the "transitive" part; a test that
+//      changes `main` and requires the key to stay is testing that the closure
+//      is not simply "the whole file".
+//   2. *Reuse is exact, and a miss says why.* Computed results are reused only
+//      under an identical digest; when they are not, the report names the
+//      declaration that changed rather than saying "stale".
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parse } from '../src/parser.mjs';
+import { checkProgram } from '../src/check.mjs';
+import { evaluateProgram } from '../src/program.mjs';
+import { buildLineage, searchKey, searchParts, canonical, digest, TOOL } from '../src/lineage.mjs';
+import { openCache, CacheError } from '../src/cache.mjs';
+
+const workDir = mkdtempSync(join(tmpdir(), 'es-lineage-test-'));
+test.after(() => rmSync(workDir, { recursive: true, force: true }));
+
+const pkgs = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+/** A small program with one search; `energy_bound` and `gain` are the knobs. */
+const program = ({ energy_bound = '0.5', gain = '2.0', note = 'search' } = {}) => `
+profile goal {
+    energy_bound: real = ${energy_bound}
+}
+
+fn gain(x: real) -> real {
+    return x * ${gain}
+}
+
+fn scorer(x: real) -> real {
+    return gain(x)
+}
+
+constraint within {
+    scorer(cfg.x) <= profile.energy_bound
+}
+
+space line {
+    x: real in [0.0, 1.0]
+}
+
+eigenstate {
+    space line
+    profile goal
+    subject to [within]
+    minimize scorer(cfg.x) as score
+    mode one
+}
+
+fn main {
+    print "${note}"
+}
+`;
+
+const lineageOf = (src) => buildLineage(parse(src));
+const onlySearch = (lineage) => lineage.searches[0];
+const keyOf = (src, opts) => searchKey(onlySearch(lineageOf(src)), opts);
+
+const runCache = async (src, dir, opts = {}) => {
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const orig = console.log;
+  console.log = () => {};
+  try {
+    return await evaluateProgram(ast, { resolution: 16, source: opts.source ?? 'inline.es', cache: dir });
+  } finally { console.log = orig; }
+};
+
+// ---------------------------------------------------------------------------
+// 1. The digest is content, not text
+// ---------------------------------------------------------------------------
+
+test('lineage: formatting and comments do not change a digest', () => {
+  const a = 'fn f(x: real) -> real { return x * 2.0 }';
+  const b = `// a comment
+  fn f(x: real) -> real {
+
+      return x * 2.0   // trailing note
+  }`;
+  assert.equal(digest(canonical(parse(a).decls[0])), digest(canonical(parse(b).decls[0])));
+  // ...but a changed literal, operator or type does.
+  assert.notEqual(digest(canonical(parse(a).decls[0])), digest(canonical(parse(a.replace('2.0', '2.5')).decls[0])));
+  assert.notEqual(digest(canonical(parse(a).decls[0])), digest(canonical(parse(a.replace('*', '+')).decls[0])));
+  assert.notEqual(digest(canonical(parse(a).decls[0])), digest(canonical(parse(a.replace('real', 'int')).decls[0])));
+});
+
+test('lineage: canonical form is key order independent and refuses non-finite numbers', () => {
+  assert.equal(canonical({ b: 1, a: [{ d: 2, c: 3 }] }), canonical({ a: [{ c: 3, d: 2 }], b: 1 }));
+  assert.throws(() => canonical({ a: NaN }), /non-finite/);
+});
+
+test('lineage: the tool version is pinned to package.json', () => {
+  // A cache key that does not change when the compiler changes is a way to
+  // reuse a result the new build would not have produced.
+  assert.equal(TOOL.version, pkgs.version);
+});
+
+// ---------------------------------------------------------------------------
+// 2. The key is the closure
+// ---------------------------------------------------------------------------
+
+test('lineage: a leaf change moves the search key, through two call levels', () => {
+  const base = keyOf(program());
+  // `within` → `scorer` → `gain`: three edges away from the search.
+  assert.notEqual(keyOf(program({ gain: '3.0' })), base);
+  // `within` → `profile.energy_bound`.
+  assert.notEqual(keyOf(program({ energy_bound: '0.25' })), base);
+});
+
+test('lineage: a change outside the closure does not move the key', () => {
+  const base = keyOf(program());
+  // `main` is not reachable from the search, so editing it must not invalidate.
+  assert.equal(keyOf(program({ note: 'a completely different message' })), base);
+  // Nor does adding a declaration nothing refers to.
+  const extra = `${program()}\nfn unused(x: real) -> real { return x + 1.0 }\n`;
+  assert.equal(keyOf(extra), base);
+});
+
+test('lineage: the resolution and the tool are part of the key', () => {
+  assert.notEqual(keyOf(program(), { resolution: 8 }), keyOf(program(), { resolution: 16 }));
+});
+
+test('lineage: recursion terminates and still digests its dependencies', () => {
+  const src = `
+    fn fib(n: int) -> int { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }
+    fn even(n: int) -> int { if n == 0 { return 1 } return odd(n - 1) }
+    fn odd(n: int) -> int { if n == 0 { return 0 } return even(n - 1) }
+    space s { n: int in [0, 10] }
+    constraint small { fib(cfg.n) <= 100 }
+    eigenstate { space s subject to [small] minimize fib(cfg.n) as w mode one }
+    fn main { print even(4) }
+  `;
+  const lineage = lineageOf(src);
+  const byName = new Map(lineage.nodes.map((n) => [n.name, n]));
+  // Self-recursion and mutual recursion both produce a closure, not a hang.
+  assert.match(byName.get('fib').closure, /^[0-9a-f]{64}$/);
+  assert.match(byName.get('even').closure, /^[0-9a-f]{64}$/);
+  // The mutual pair shares a component, so their closures are equal — the change
+  // of either changes the other.
+  assert.equal(byName.get('even').closure, byName.get('odd').closure);
+  // And the search reaches `fib` through the constraint.
+  const search = onlySearch(lineage);
+  assert.ok(search.digests.has('Fn:fib'));
+  const changed = src.replace('fib(cfg.n) <= 100', 'fib(cfg.n) <= 200');
+  assert.notEqual(keyOf(changed), keyOf(src));
+});
+
+test('lineage: the graph records what a declaration reaches, not what it mentions', () => {
+  const lineage = lineageOf(`
+    fn used() -> real { return 1.0 }
+    fn other() -> real { return 2.0 }
+    fn caller() -> real { return used() + other() }
+    fn talker() -> real { print "used" return 3.0 }
+    fn main { print caller() }
+  `);
+  const byName = new Map(lineage.nodes.map((n) => [n.name, n]));
+  assert.deepEqual(byName.get('caller').deps, ['Fn:other', 'Fn:used']);
+  // A string literal that happens to spell a declared name is not a dependency.
+  assert.deepEqual(byName.get('talker').deps, []);
+});
+
+test('lineage: checking a file does not change its digests', () => {
+  // The checker annotates the tree and resolves defaults onto declarations
+  // (`strategy`, `cost`). If either leaked into the digest, the same file would
+  // key the cache one way when run through the CLI (which checks first) and
+  // another way when solved directly — a cache that misses is merely slow, but a
+  // digest that depends on how you got here is not a definition of anything.
+  const src = program();
+  const checked = parse(src);
+  checkProgram(checked);
+  const plain = parse(src);
+  assert.equal(keyOf(src), keyOf(src)); // control
+  assert.equal(
+    searchKey(buildLineage(checked).searches[0], { resolution: 16 }),
+    searchKey(buildLineage(plain).searches[0], { resolution: 16 }));
+});
+
+test('lineage: the CLI prints the graph and the search key', () => {
+  const out = execFileSync(process.execPath,
+    [new URL('../bin/eigenstate.mjs', import.meta.url).pathname, 'lineage',
+      new URL('../examples/units_and_conversion.es', import.meta.url).pathname],
+    { encoding: 'utf8' });
+  assert.match(out, /\d+ declaration\(s\), \d+ dependency edge\(s\)/);
+  assert.match(out, /Space\s+cruise/);
+  assert.match(out, /search cruise#0: key [0-9a-f]{12}/);
+  // The search reaches both constraints, which is the point of a closure.
+  assert.match(out, /Constraint:fast_enough/);
+  assert.match(out, /Constraint:long_enough/);
+});
+
+// ---------------------------------------------------------------------------
+// 3. The cache: exact reuse, explained misses
+// ---------------------------------------------------------------------------
+
+test('cache: the second run reuses, and the reused result is the computed one', async () => {
+  const dir = join(workDir, 'hit');
+  const first = await runCache(program(), dir);
+  assert.equal(first.cache.computed, 1);
+  assert.equal(first.cache.reused, 0);
+  assert.equal(first.eigenstates[0].cache.status, 'computed');
+  assert.match(first.eigenstates[0].cache.reason, /no stored result/);
+
+  const second = await runCache(program(), dir);
+  assert.equal(second.cache.reused, 1);
+  assert.equal(second.cache.computed, 0);
+  assert.equal(second.eigenstates[0].cache.status, 'reused');
+
+  // Byte-identical apart from the cache block and the (relabelled) source.
+  const strip = (es) => {
+    const { cache, ...rest } = es;
+    return JSON.stringify({ ...rest, provenance: { ...rest.provenance, source: 'x' } });
+  };
+  assert.equal(strip(second.eigenstates[0]), strip(first.eigenstates[0]));
+});
+
+test('cache: a changed profile invalidates and says which profile', async () => {
+  const dir = join(workDir, 'profile');
+  await runCache(program(), dir);
+  const report = await runCache(program({ energy_bound: '0.75' }), dir);
+  assert.equal(report.cache.computed, 1);
+  assert.equal(report.cache.reused, 0);
+  assert.match(report.cache.invalidated[0].reason, /profile goal changed/);
+});
+
+test('cache: a changed leaf function invalidates and names it', async () => {
+  const dir = join(workDir, 'leaf');
+  await runCache(program(), dir);
+  const report = await runCache(program({ gain: '2.5' }), dir);
+  assert.match(report.cache.invalidated[0].reason, /fn gain changed/);
+});
+
+test('cache: a changed resolution invalidates and says both values', async () => {
+  const dir = join(workDir, 'resolution');
+  await runCache(program(), dir);
+  const ast = parse(program());
+  checkProgram(ast);
+  const orig = console.log;
+  console.log = () => {};
+  let report;
+  try {
+    report = await evaluateProgram(ast, { resolution: 8, source: 'inline.es', cache: dir });
+  } finally { console.log = orig; }
+  assert.equal(report.cache.computed, 1);
+  assert.match(report.cache.invalidated[0].reason, /resolution changed \(16 → 8\)/);
+  // Both entries survive: going back to resolution 16 reuses the first one.
+  console.log = () => {};
+  try {
+    report = await evaluateProgram(parse(program()), { resolution: 16, source: 'inline.es', cache: dir });
+  } finally { console.log = orig; }
+  assert.equal(report.cache.reused, 1);
+});
+
+test('cache: an edit outside the closure still reuses', async () => {
+  const dir = join(workDir, 'outside');
+  await runCache(program(), dir);
+  const report = await runCache(program({ note: 'different' }), dir);
+  assert.equal(report.cache.reused, 1);
+  assert.equal(report.cache.computed, 0);
+});
+
+test('cache: identical content at another path is the same program', async () => {
+  const dir = join(workDir, 'path');
+  await runCache(program(), dir, { source: 'a.es' });
+  const report = await runCache(program(), dir, { source: 'b.es' });
+  assert.equal(report.cache.reused, 1);
+  // The stored result is reused, but it is labelled with the file being run.
+  assert.equal(report.eigenstates[0].provenance.source, 'b.es');
+});
+
+test('cache: a corrupt entry is an error, not a silent recompute', async () => {
+  const dir = join(workDir, 'corrupt');
+  await runCache(program(), dir);
+  const [name] = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  assert.ok(name, 'expected a stored entry');
+  writeFileSync(join(dir, name), '{ not json');
+  await assert.rejects(() => runCache(program(), dir), (e) => e instanceof CacheError && /not valid JSON/.test(e.message));
+});
+
+test('cache: an entry whose contents disagree with its name is refused', async () => {
+  const dir = join(workDir, 'tampered');
+  await runCache(program(), dir);
+  const [name] = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  const entry = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+  entry.parts.decl = '0'.repeat(64);
+  writeFileSync(join(dir, name), JSON.stringify(entry, null, 1));
+  await assert.rejects(() => runCache(program(), dir),
+    (e) => e instanceof CacheError && /stored for a different program/.test(e.message));
+});
+
+test('cache: two searches in one file are cached independently', async () => {
+  const dir = join(workDir, 'two');
+  const src = `
+    profile p { cap: real = 0.5 }
+    space a { x: real in [0.0, 1.0] }
+    space b { y: real in [0.0, 1.0] }
+    constraint ka { cfg.x <= profile.cap }
+    constraint kb { cfg.y <= 0.25 }
+    eigenstate { space a profile p subject to [ka] minimize cfg.x as cost_a mode one }
+    eigenstate { space b subject to [kb] minimize cfg.y as cost_b mode one }
+    fn main { print "two" }
+  `;
+  const first = await runCache(src, dir);
+  assert.equal(first.cache.computed, 2);
+  // Editing only the profile of the first search invalidates only that one.
+  const second = await runCache(src.replace('cap: real = 0.5', 'cap: real = 0.75'), dir);
+  assert.equal(second.cache.computed, 1);
+  assert.equal(second.cache.reused, 1);
+  assert.equal(second.cache.invalidated.length, 1);
+  assert.match(second.cache.invalidated[0].search, /^a#/);
+  assert.match(second.cache.invalidated[0].reason, /profile p changed/);
+});
+
+test('cache: the stored entry carries the closure it was computed from', async () => {
+  const dir = join(workDir, 'parts');
+  const src = program();
+  await runCache(src, dir);
+  const entries = openCache(dir).entries();
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  const search = onlySearch(lineageOf(src));
+  assert.equal(entry.parts.decl, search.closure);
+  assert.deepEqual(entry.parts.digests, Object.fromEntries(search.digests));
+  assert.equal(entry.parts.tool.version, pkgs.version);
+  assert.equal(entry.search, search.id);
+  // The key is a function of the parts, not of the file name or the clock.
+  assert.equal(entry.key, searchKey(search, { resolution: 16 }));
+  assert.deepEqual(entry.parts, searchParts(search, { resolution: 16 }));
+});
