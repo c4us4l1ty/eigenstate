@@ -16,10 +16,14 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
 const EXAMPLES = join(ROOT, 'examples');
 
-function check(file) {
-  const r = spawnSync(process.execPath, [CLI, 'check', join('examples', file), '--json'],
+function checkPath(relativePath) {
+  const r = spawnSync(process.execPath, [CLI, 'check', relativePath, '--json'],
     { cwd: ROOT, encoding: 'utf8' });
   return { status: r.status, doc: JSON.parse(r.stdout) };
+}
+
+function check(file) {
+  return checkPath(join('examples', file));
 }
 
 // What each example is for, stated as the outcome a reader is promised.
@@ -57,9 +61,10 @@ const EXPECTED = {
   'capability_scope.es': { ok: true, lowers: false, refuses: /scope/ },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
-  // The v0.1 orbit-lab dialect is a different grammar, and says so.
-  'kepler_period.es': { ok: false, code: 'ES0100', message: /v0\.1 orbit-lab/ },
-  'low_eccentricity_return.es': { ok: false, code: 'ES0100', message: /v0\.1 orbit-lab/ },
+  // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved
+  // for the one canonical v0.2 grammar, and the frozen v0.1 corpus moved to
+  // legacy/orbit-lab/ with the crate that parses it (ARCHITECTURE-v1 §7,
+  // Replace row 1). tests/support_matrix.test.mjs enforces the reservation.
 };
 
 test('examples: every example has a stated outcome', () => {
@@ -87,6 +92,21 @@ for (const [file, expected] of Object.entries(EXPECTED)) {
       assert.equal(d.code, expected.code, `${file}: ${d.message}`);
       if (expected.message) assert.match(d.message, expected.message);
     }
+  });
+}
+
+// The v0.1 corpus is frozen at its new home, not silently dropped from the
+// language boundary tests. The v0.2 CLI must still identify it by name and
+// point at the crate that can evaluate it.
+for (const file of ['kepler_period.es', 'low_eccentricity_return.es']) {
+  test(`legacy orbit-lab: ${file} is refused by the v0.2 CLI`, () => {
+    const { status, doc } = checkPath(join('legacy', 'orbit-lab', 'examples', file));
+    assert.equal(status, 1);
+    assert.equal(doc.ok, false);
+    const d = doc.diagnostics[0];
+    assert.equal(d.code, 'ES0100');
+    assert.match(d.message, /v0\.1 orbit-lab/);
+    assert.match(d.fix, /Cargo\.toml/);
   });
 }
 

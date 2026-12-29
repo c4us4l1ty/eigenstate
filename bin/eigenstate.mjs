@@ -12,10 +12,11 @@
 // (src/check.mjs): unbound identifiers, type errors, and dimensional
 // mismatches fail before evaluation or code generation.
 //
-// Note on dialects: the v0.1 orbit-lab files (examples/kepler_period.es)
-// use a line-oriented grammar evaluated by the Rust binary in src/main.rs
-// (`cargo run`). This CLI speaks the general v0.2 language. Feeding a v0.1
-// file here produces a targeted diagnostic instead of a parse error.
+// Note on dialects: the v0.1 orbit-lab files (legacy/orbit-lab/examples/)
+// use a line-oriented grammar evaluated by the frozen Rust crate in
+// legacy/orbit-lab/ (`cargo run`, CI-tested there). This CLI speaks the
+// general v0.2 language — `.es` is reserved for it. Feeding a v0.1 file here
+// produces a targeted diagnostic instead of a parse error.
 
 import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { parse } from '../src/parser.mjs';
@@ -102,9 +103,10 @@ whether the native backend lowers the program.
      and verified identically by the interpreter and the compiled binary
      (docs/SYNTAX-v0.2.md §4.10). Without it the log lives for one run.
 
-The line-oriented v0.1 orbit-lab dialect (examples/kepler_period.es) is
-evaluated by the Rust binary instead: cargo run -- examples/kepler_period.es
-`);
+The line-oriented v0.1 orbit-lab dialect is frozen under legacy/orbit-lab/
+(its examples moved with the crate). From that directory: cargo test --locked,
+cargo run --locked -- examples/kepler_period.es. This CLI refuses the dialect
+by name and says so.`);
 }
 
 function parseFlags(args) {
@@ -168,7 +170,7 @@ function readProgram(file) {
         severity: 'error', code: 'ES0100', category: 'parse',
         message: `${file} is in the v0.1 orbit-lab dialect (line-oriented .es); `
           + 'this CLI (run/check/solve/compile) speaks the general v0.2 language',
-        fix: `cargo run -- ${file}`, line: null, file,
+        fix: `cargo run --manifest-path legacy/orbit-lab/Cargo.toml -- ${file}`, line: null, file,
       },
     };
   }

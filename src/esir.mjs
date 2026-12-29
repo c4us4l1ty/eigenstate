@@ -240,6 +240,9 @@ export const GRAMMAR_KINDS = Object.freeze({
 //                     a declaration and is a literal by emission time)
 //   unreachedKinds  — kinds that can only occur inside a construct this
 //                     backend refuses, so the enclosing refusal names them
+//   expressionKinds — expression kinds explicitly delegated to this backend's
+//                     printer/lowering path (not inherited from GRAMMAR_KINDS)
+//   structuralKinds — structural forms explicitly accepted by the walk
 //   refusedKinds    — kind -> the exact refusal sentence, wherever the kind
 //                     appears (keys are verified against GRAMMAR_KINDS by the
 //                     support-matrix test, so a dead key cannot survive — the
@@ -247,10 +250,10 @@ export const GRAMMAR_KINDS = Object.freeze({
 //                     both dead once, and the test is what found them)
 //   refusedBuiltins / refusedStrategies / refusedStatements — as named
 //
-// Expression and structural kinds (`GRAMMAR_KINDS.expressions/structural`)
-// take no walk-level decision: the printer lowers them or fails by name.
-// A kind in none of those sets is refused with a default sentence
-// (fail-closed) and fails the support-matrix test until classified.
+// Expression and structural kinds have no blanket exemption. Each backend
+// must list the forms it explicitly delegates to its printer/lowering path or
+// accept as structural. A kind in none of those sets is refused with a default
+// sentence (fail-closed) and fails the support-matrix test until classified.
 // `docs/SUPPORT-MATRIX.md` is generated from GRAMMAR_KINDS and these records;
 // CI asserts the committed file is current (M0 slice c).
 export const BACKEND_SUPPORT = Object.freeze({
@@ -266,6 +269,15 @@ export const BACKEND_SUPPORT = Object.freeze({
       'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
     ]),
+    // These lists are deliberately explicit. Do not derive them from
+    // GRAMMAR_KINDS: a newly added expression or structural kind must require
+    // a backend decision instead of inheriting a blanket pass.
+    expressionKinds: Object.freeze([
+      'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field',
+      'Index', 'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert',
+      // Replay has its own backend disposition below.
+    ]),
+    structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Fn: "fn declarations (the C backend has no statement emitter)",
       Task: 'task declarations (the C backend has no statement emitter)',
@@ -308,6 +320,14 @@ export const BACKEND_SUPPORT = Object.freeze({
     ]),
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
     unreachedKinds: Object.freeze([]),
+    // Keep this list explicit as well: adding a grammar expression must not
+    // silently grant the native printer a pass without a backend decision.
+    expressionKinds: Object.freeze([
+      'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field',
+      'Index', 'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert',
+      // Replay is lowered through lowersKinds above.
+    ]),
+    structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
@@ -343,6 +363,27 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
   }),
 });
+
+/**
+ * The single per-backend kind decision used by both the refusal walk and the
+ * generated support matrix. In particular, membership in GRAMMAR_KINDS is not
+ * a disposition: a new expression or structural kind stays unclassified until
+ * this backend explicitly lists it (or gives it another disposition).
+ */
+export function classifyBackendKind(spec, kind) {
+  if (Object.hasOwn(spec.refusedKinds || {}, kind)) {
+    return { disposition: 'refused', refusal: spec.refusedKinds[kind] };
+  }
+  if ((spec.lowersKinds || []).includes(kind)) return { disposition: 'lowers', refusal: null };
+  if ((spec.inertKinds || []).includes(kind)) return { disposition: 'inert', refusal: null };
+  if ((spec.unreachedKinds || []).includes(kind)) return { disposition: 'unreached', refusal: null };
+  if ((spec.expressionKinds || []).includes(kind)) return { disposition: 'expression', refusal: null };
+  if ((spec.structuralKinds || []).includes(kind)) return { disposition: 'structural', refusal: null };
+  return {
+    disposition: 'unclassified',
+    refusal: `'${kind}' has no ${spec.label} backend decision (fail-closed refusal; classify it in BACKEND_SUPPORT, src/esir.mjs)`,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // What the native backend can enclose
@@ -455,32 +496,25 @@ function certifyNativeBlockers(ast, node) {
 export function backendRefusals(ast, backend = 'native', options = {}) {
   const spec = BACKEND_SUPPORT[backend];
   if (!spec) throw new Error(`ESIR: unknown backend '${backend}'`);
+  return backendRefusalsForSpec(ast, spec, options);
+}
+
+// The pure form lets conformance tests evaluate a candidate backend record
+// without mutating the frozen production registry.
+export function backendRefusalsForSpec(ast, spec, options = {}) {
   const found = [];
   // The decision, for every node kind the walk can meet (this function is the
   // only refusal source — docs/SUPPORT-MATRIX.md is generated from these
-  // records and CI asserts the committed file is current):
+  // records and CI asserts the committed file is current). The shared
+  // classifier is deliberately the only place that interprets the records:
   //   1. `refusedKinds` names it        -> the recorded sentence
-  //   2. a positive set covers it       -> pass (lowers / inert / unreached)
-  //   3. expression or structural form  -> pass (the printer lowers it or
-  //      fails by name; builtin calls are refused by the table)
-  //   4. anything else                  -> fail-closed default sentence: a
+  //   2. an explicit positive set covers it -> pass
+  //   3. anything else                  -> fail-closed default sentence: a
   //      kind the grammar gained without a backend decision cannot travel as
   //      a comment into generated code — the failure mode that put `admit`
-  //      into a Rust string once.
-  const passKinds = new Set([
-    ...(spec.lowersKinds || []),
-    ...(spec.inertKinds || []),
-    ...(spec.unreachedKinds || []),
-    ...GRAMMAR_KINDS.expressions,
-    ...GRAMMAR_KINDS.structural,
-  ]);
-  const decide = (kind) => {
-    if (Object.hasOwn(spec.refusedKinds, kind)) return spec.refusedKinds[kind];
-    if (!passKinds.has(kind)) {
-      return `'${kind}' has no ${spec.label} backend decision (fail-closed refusal; classify it in BACKEND_SUPPORT, src/esir.mjs)`;
-    }
-    return null;
-  };
+  //      into a Rust string once. Expression/structural membership in
+  //      GRAMMAR_KINDS is not itself a pass.
+  const decide = (kind) => classifyBackendKind(spec, kind).refusal;
   // Checker-attached metadata (`_type`, `_proof`, `_value`, …) is not program
   // structure: a law's `_proof` record carries `kind: 'invariant'` and a
   // contract's carries `kind: 'postcondition'`, but those names are evidence

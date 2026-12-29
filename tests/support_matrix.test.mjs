@@ -22,7 +22,7 @@
 // declaration whose S1 status is `registered`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +31,7 @@ import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
 import {
   GRAMMAR_KINDS, BACKEND_SUPPORT, STATUS, buildEsir, backendRefusals,
+  backendRefusalsForSpec, classifyBackendKind,
 } from '../src/esir.mjs';
 import { renderSupportMatrix } from '../src/support-matrix.mjs';
 
@@ -38,21 +39,40 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
 
 const ALL_KINDS = new Set(Object.values(GRAMMAR_KINDS).flat());
-// Expression and structural forms take no walk-level decision in any backend:
-// the printer lowers them or fails by name (the shared pass set inside
-// `backendRefusals`).
-const SHARED_PASS = new Set([...GRAMMAR_KINDS.expressions, ...GRAMMAR_KINDS.structural]);
 
-test('support matrix: every grammar kind has a per-backend disposition', () => {
+function canonicalEsFiles(directory) {
+  return readdirSync(join(ROOT, directory), { withFileTypes: true }).flatMap((entry) => {
+    const relative = join(directory, entry.name);
+    if (entry.isDirectory()) return canonicalEsFiles(relative);
+    return entry.isFile() && entry.name.endsWith('.es') ? [relative] : [];
+  });
+}
+
+test('support matrix: every grammar kind has one unambiguous per-backend disposition', () => {
   for (const [backend, spec] of Object.entries(BACKEND_SUPPORT)) {
+    const assignments = new Map();
+    const assign = (kind, disposition) => {
+      assert.ok(ALL_KINDS.has(kind), `${backend}: '${kind}' is not a grammar kind`);
+      assert.ok(!assignments.has(kind),
+        `${backend}: '${kind}' has conflicting dispositions: ${assignments.get(kind)} and ${disposition}`);
+      assignments.set(kind, disposition);
+    };
+    for (const kind of Object.keys(spec.refusedKinds || {})) assign(kind, 'refused');
+    for (const field of ['lowersKinds', 'inertKinds', 'unreachedKinds', 'expressionKinds', 'structuralKinds']) {
+      for (const kind of spec[field] || []) assign(kind, field);
+    }
     for (const kind of ALL_KINDS) {
-      const decided = Object.hasOwn(spec.refusedKinds, kind)
-        || (spec.lowersKinds || []).includes(kind)
-        || (spec.inertKinds || []).includes(kind)
-        || (spec.unreachedKinds || []).includes(kind)
-        || SHARED_PASS.has(kind);
-      assert.ok(decided,
-        `${backend}: kind '${kind}' has no disposition — classify it in BACKEND_SUPPORT (or it belongs in GRAMMAR_KINDS.expressions/structural)`);
+      assert.ok(assignments.has(kind),
+        `${backend}: kind '${kind}' has no disposition — classify it explicitly in BACKEND_SUPPORT; GRAMMAR_KINDS membership is not a disposition`);
+      assert.notEqual(classifyBackendKind(spec, kind).disposition, 'unclassified');
+    }
+    for (const kind of spec.expressionKinds || []) {
+      assert.ok(GRAMMAR_KINDS.expressions.includes(kind),
+        `${backend}: expressionKinds contains '${kind}', which is not an expression kind`);
+    }
+    for (const kind of spec.structuralKinds || []) {
+      assert.ok(GRAMMAR_KINDS.structural.includes(kind),
+        `${backend}: structuralKinds contains '${kind}', which is not a structural kind`);
     }
   }
   assert.ok(!renderSupportMatrix().includes('UNCLASSIFIED'),
@@ -69,7 +89,11 @@ test('support matrix: no dead keys — refusal tables name only grammar kinds', 
       assert.ok(ALL_KINDS.has(key),
         `${backend}: refusedStatements key '${key}' is a dead row — no parser path produces this kind`);
     }
-    for (const kind of [...(spec.lowersKinds || []), ...(spec.inertKinds || []), ...(spec.unreachedKinds || [])]) {
+    for (const kind of [
+      ...(spec.lowersKinds || []), ...(spec.inertKinds || []),
+      ...(spec.unreachedKinds || []), ...(spec.expressionKinds || []),
+      ...(spec.structuralKinds || []),
+    ]) {
       assert.ok(ALL_KINDS.has(kind),
         `${backend}: positive-set kind '${kind}' is not in GRAMMAR_KINDS — the record and the grammar disagree`);
     }
@@ -90,6 +114,49 @@ test('refusals are fail-closed: an unclassified kind is refused by name', () => 
     assert.ok(refusals.some((r) => r.includes("'Zork'") && r.includes('no')),
       `${backend}: an unclassified kind must produce the fail-closed sentence`);
   }
+});
+
+test('support matrix: new expression and structural kinds cannot inherit a pass', () => {
+  const futureKinds = ['FutureExpr', 'FutureStructural'];
+  const futureGrammar = {
+    ...GRAMMAR_KINDS,
+    expressions: [...GRAMMAR_KINDS.expressions, 'FutureExpr'],
+    structural: [...GRAMMAR_KINDS.structural, 'FutureStructural'],
+  };
+  const futureSupport = Object.fromEntries(
+    Object.entries(BACKEND_SUPPORT).map(([name, spec]) => [name, { ...spec }]),
+  );
+
+  for (const [backend, spec] of Object.entries(futureSupport)) {
+    for (const futureKind of futureKinds) {
+      assert.equal(classifyBackendKind(spec, futureKind).disposition, 'unclassified',
+        `${backend}: a grammar kind without an explicit backend entry must be unclassified`);
+      const refusals = backendRefusalsForSpec({ decls: [{ kind: futureKind }] }, spec);
+      assert.ok(refusals.some((r) => r.includes(`'${futureKind}'`) && r.includes('fail-closed')),
+        `${backend}: the walk must fail closed for new grammar kind '${futureKind}'`);
+    }
+  }
+
+  const rendered = renderSupportMatrix({ grammarKinds: futureGrammar, backendSupport: futureSupport });
+  for (const futureKind of futureKinds) {
+    const rows = rendered.split('\n').filter((line) => line.includes(`\`${futureKind}\``));
+    assert.equal(rows.length, Object.keys(futureSupport).length,
+      `'${futureKind}' must appear once in each backend matrix`);
+    for (const row of rows) assert.match(row, /UNCLASSIFIED/);
+  }
+});
+
+test('support matrix: grammar membership alone does not pass the refusal walk', () => {
+  // Number is already in GRAMMAR_KINDS.expressions. Removing only its explicit
+  // backend entry must therefore be enough to make the walk fail closed.
+  const spec = {
+    ...BACKEND_SUPPORT.native,
+    expressionKinds: BACKEND_SUPPORT.native.expressionKinds.filter((kind) => kind !== 'Number'),
+  };
+  const decision = classifyBackendKind(spec, 'Number');
+  assert.equal(decision.disposition, 'unclassified');
+  const refusals = backendRefusalsForSpec({ decls: [{ kind: 'Number', value: 1 }] }, spec);
+  assert.ok(refusals.some((r) => r.includes("'Number'") && r.includes('fail-closed')));
 });
 
 test('probation rule: a backend does not emit a `registered` declaration', () => {
@@ -184,27 +251,51 @@ eigenstate { space s minimize pick(cfg.n, 2) mode one }
   assert.ok(search.total > 0 && search.admissible > 0);
 });
 
-test('grammar closure: every kind in the examples corpus is in GRAMMAR_KINDS', () => {
-  // examples/kepler_period.es and examples/low_eccentricity_return.es are the
-  // v0.1 orbit-lab dialect (parsed by the Rust crate, not by the Node front
-  // end) — the dual-grammar problem ARCHITECTURE-v1 §7 Replace row 1 exists to
-  // end. They are skipped here, deliberately and by name.
-  const orbitLab = new Set(['kepler_period.es', 'low_eccentricity_return.es']);
-  const files = readdirSync(join(ROOT, 'examples')).filter((f) => f.endsWith('.es') && !orbitLab.has(f));
+test('grammar reservation: canonical .es directories contain only v0.2', () => {
+  // The `.es` reservation (ARCHITECTURE-v1 §7, Replace row 1, and the M0 exit
+  // criterion): one grammar owns the canonical corpus. The v0.1 line-oriented
+  // corpus moved to legacy/orbit-lab/ with the crate that parses it. A v0.1-style
+  // file reappearing under examples/ or tests/fixtures/ must fail here, rather
+  // than silently becoming a second dialect.
+  const legacyFiles = [
+    'examples/kepler_period.es',
+    'examples/low_eccentricity_return.es',
+    'tests/fixtures/dopri_nonconvergent.es',
+    'tests/fixtures/no_admissible.es',
+    'tests/fixtures/partial_candidate_rejection.es',
+  ];
+  for (const legacyPath of legacyFiles) {
+    assert.ok(existsSync(join(ROOT, 'legacy', 'orbit-lab', legacyPath)),
+      `${legacyPath} must remain with the frozen crate under legacy/orbit-lab/`);
+    const name = legacyPath.split('/').pop();
+    assert.ok(!existsSync(join(ROOT, 'examples', name)),
+      `${name} is v0.1 orbit-lab dialect — it must not be in canonical examples/`);
+    assert.ok(!existsSync(join(ROOT, 'tests', 'fixtures', name)),
+      `${name} is v0.1 orbit-lab dialect — it must not be in canonical tests/fixtures/`);
+  }
   const seen = new Set();
-  for (const f of files) {
-    const ast = parse(readFileSync(join(ROOT, 'examples', f), 'utf8'));
-    (function walk(node) {
-      if (!node || typeof node !== 'object') return;
-      if (typeof node.kind === 'string') seen.add(node.kind);
-      for (const [key, v] of Object.entries(node)) {
-        if (key.startsWith('_')) continue; // checker-attached metadata, not structure
-        if (Array.isArray(v)) v.forEach(walk);
-        else if (v && typeof v === 'object') walk(v);
+  for (const dir of ['examples', join('tests', 'fixtures')]) {
+    for (const relative of canonicalEsFiles(dir)) {
+      let ast;
+      try {
+        ast = parse(readFileSync(join(ROOT, relative), 'utf8'));
+      } catch (e) {
+        // A second dialect reusing .es would fail here — exactly the reservation
+        // violation this test exists to prevent.
+        assert.fail(`${relative} does not parse as the canonical v0.2 grammar: ${e.message.slice(0, 80)}`);
       }
-    })(ast);
+      (function walk(node) {
+        if (!node || typeof node !== 'object') return;
+        if (typeof node.kind === 'string') seen.add(node.kind);
+        for (const [key, v] of Object.entries(node)) {
+          if (key.startsWith('_')) continue; // checker-attached metadata, not structure
+          if (Array.isArray(v)) v.forEach(walk);
+          else if (v && typeof v === 'object') walk(v);
+        }
+      })(ast);
+    }
   }
   const unknown = [...seen].filter((k) => !ALL_KINDS.has(k));
   assert.deepEqual(unknown, [],
-    'kinds the corpus exercises but GRAMMAR_KINDS does not list — add them and classify per backend');
+    'kinds the canonical corpus exercises but GRAMMAR_KINDS does not list — add them and classify per backend');
 });

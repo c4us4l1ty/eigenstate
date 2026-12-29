@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
+const orbitLabRoot = path.join(root, 'legacy', 'orbit-lab');
 const port = Number(process.env.PORT || 8080);
-const reportPath = path.join(root, 'eigenstate-report.json');
-const examplePath = path.join(root, 'examples', 'kepler_period.es');
+const reportPath = path.join(orbitLabRoot, 'eigenstate-report.json');
+const examplePath = path.join(orbitLabRoot, 'examples', 'kepler_period.es');
 const maxBodyBytes = 16 * 1024;
 let runInProgress = false;
 
@@ -51,7 +52,7 @@ async function runEvaluator(source) {
 
   return new Promise((resolve) => {
     const child = spawn('cargo', ['run', '--quiet', '--locked', '--', tempPath], {
-      cwd: root,
+      cwd: orbitLabRoot,
       env: process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

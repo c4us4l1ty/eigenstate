@@ -11,19 +11,21 @@
 // emits an **unclassified** marker and the test fails — the same fail-closed
 // stance `backendRefusals` takes at compile time.
 
-import { GRAMMAR_KINDS, BACKEND_SUPPORT, ESIR_VERSION } from './esir.mjs';
-
-const EXPRESSION_KINDS = new Set([...GRAMMAR_KINDS.expressions, ...GRAMMAR_KINDS.structural]);
+import {
+  GRAMMAR_KINDS, BACKEND_SUPPORT, ESIR_VERSION, classifyBackendKind,
+} from './esir.mjs';
 
 function dispositionFor(spec, kind) {
-  if (Object.hasOwn(spec.refusedKinds, kind)) return `refuses — ${spec.refusedKinds[kind]}`;
-  if ((spec.lowersKinds || []).includes(kind)) return 'lowers';
-  if ((spec.inertKinds || []).includes(kind)) return 'inert — registered intent, no codegen effect';
-  if ((spec.unreachedKinds || []).includes(kind)) return 'unreached — only inside refused constructs';
-  if (EXPRESSION_KINDS.has(kind)) {
-    return 'expression — the printer lowers it or fails by name';
+  const decision = classifyBackendKind(spec, kind);
+  switch (decision.disposition) {
+    case 'refused': return `refuses — ${decision.refusal}`;
+    case 'lowers': return 'lowers';
+    case 'inert': return 'inert — registered intent, no codegen effect';
+    case 'unreached': return 'unreached — only inside refused constructs';
+    case 'expression': return 'expression — explicitly covered by the backend printer; it lowers the kind or fails by name';
+    case 'structural': return 'structural — explicitly covered as a structural form; no backend emits it as such';
+    default: return '**UNCLASSIFIED** (fail-closed default refusal; classify it in BACKEND_SUPPORT)';
   }
-  return '**UNCLASSIFIED** (fail-closed default refusal; classify it in BACKEND_SUPPORT)';
 }
 
 function kindTable(title, kinds, spec) {
@@ -46,7 +48,10 @@ function sentenceTable(title, table, emptyNote) {
   return lines;
 }
 
-export function renderSupportMatrix() {
+export function renderSupportMatrix({
+  grammarKinds = GRAMMAR_KINDS,
+  backendSupport = BACKEND_SUPPORT,
+} = {}) {
   const out = [];
   out.push('<!-- GENERATED FILE — do not edit by hand.');
   out.push('     Regenerate: node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md');
@@ -71,11 +76,12 @@ export function renderSupportMatrix() {
   out.push('  construct appears (first use order, deduplicated).');
   out.push('- **unreached** — can only occur inside a construct this backend refuses;');
   out.push('  the enclosing refusal is the answer for it.');
-  out.push('- **expression** — the refusal walk records no decision; the printer');
-  out.push('  lowers it or fails by name (builtin calls are refused by name per the');
-  out.push('  tables below).');
-  out.push('- **structural** — a form the walk visits but no backend emits as such:');
-  out.push('  the program root, type annotations, law `over` clauses.');
+  out.push('- **expression** — explicitly listed in the backend\'s `expressionKinds`;');
+  out.push('  the printer lowers it or fails by name (builtin calls are refused by');
+  out.push('  name per the tables below). Grammar membership alone is not a pass.');
+  out.push('- **structural** — explicitly listed in the backend\'s `structuralKinds`;');
+  out.push('  the walk visits it but no backend emits it as such: the program root,');
+  out.push('  type annotations, law `over` clauses.');
   out.push('');
   out.push('Two rules sit above these tables. The probation rule: a backend does not');
   out.push('emit a declaration whose S1 status is `registered` — "registered is a');
@@ -85,7 +91,7 @@ export function renderSupportMatrix() {
   out.push('a default sentence and fails the support-matrix test — a construct the');
   out.push('grammar gains cannot reach generated code unclassified.');
   out.push('');
-  for (const [name, spec] of Object.entries(BACKEND_SUPPORT)) {
+  for (const [name, spec] of Object.entries(backendSupport)) {
     out.push(`## Backend: ${spec.label} (\`${name}\`)`);
     out.push('');
     if (spec.certifyOverIntervals) {
@@ -97,10 +103,10 @@ export function renderSupportMatrix() {
       out.push('bound is not implemented in this backend.');
     }
     out.push('');
-    out.push(...kindTable(`${spec.label}: declarations`, GRAMMAR_KINDS.declarations, spec));
-    out.push(...kindTable(`${spec.label}: statements`, GRAMMAR_KINDS.statements, spec));
-    out.push(...kindTable(`${spec.label}: expressions`, GRAMMAR_KINDS.expressions, spec));
-    out.push(...kindTable(`${spec.label}: structural forms`, GRAMMAR_KINDS.structural, spec));
+    out.push(...kindTable(`${spec.label}: declarations`, grammarKinds.declarations, spec));
+    out.push(...kindTable(`${spec.label}: statements`, grammarKinds.statements, spec));
+    out.push(...kindTable(`${spec.label}: expressions`, grammarKinds.expressions, spec));
+    out.push(...kindTable(`${spec.label}: structural forms`, grammarKinds.structural, spec));
     out.push(...sentenceTable(`${spec.label}: refused builtins`, spec.refusedBuiltins,
       'None: every builtin call this grammar has is lowered (or refused inside an expression by the printer, by name).'));
     out.push(...sentenceTable(`${spec.label}: refused search strategies`, spec.refusedStrategies,

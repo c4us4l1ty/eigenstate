@@ -1,6 +1,6 @@
 // Eigenstate example: an orbital design space in the general (.es v0.2)
 // language — the general-language counterpart of the v0.1 orbit-lab
-// fixtures (examples/kepler_period.es). Two independent propagators for the
+// fixtures (legacy/orbit-lab/examples/kepler_period.es). Two independent propagators for the
 // same declared two-body case are written in Eigenstate itself:
 //
 //   * analytic — Kepler's equation solved by Newton iteration, then the

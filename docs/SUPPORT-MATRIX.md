@@ -21,11 +21,12 @@ Dispositions:
   construct appears (first use order, deduplicated).
 - **unreached** — can only occur inside a construct this backend refuses;
   the enclosing refusal is the answer for it.
-- **expression** — the refusal walk records no decision; the printer
-  lowers it or fails by name (builtin calls are refused by name per the
-  tables below).
-- **structural** — a form the walk visits but no backend emits as such:
-  the program root, type annotations, law `over` clauses.
+- **expression** — explicitly listed in the backend's `expressionKinds`;
+  the printer lowers it or fails by name (builtin calls are refused by
+  name per the tables below). Grammar membership alone is not a pass.
+- **structural** — explicitly listed in the backend's `structuralKinds`;
+  the walk visits it but no backend emits it as such: the program root,
+  type annotations, law `over` clauses.
 
 Two rules sit above these tables. The probation rule: a backend does not
 emit a declaration whose S1 status is `registered` — "registered is a
@@ -95,30 +96,30 @@ bound is not implemented in this backend.
 
 | Construct | Disposition |
 |---|---|
-| `Number` | expression — the printer lowers it or fails by name |
-| `Bool` | expression — the printer lowers it or fails by name |
-| `String` | expression — the printer lowers it or fails by name |
-| `Ident` | expression — the printer lowers it or fails by name |
-| `Unary` | expression — the printer lowers it or fails by name |
-| `Binary` | expression — the printer lowers it or fails by name |
-| `Field` | expression — the printer lowers it or fails by name |
-| `Index` | expression — the printer lowers it or fails by name |
-| `ArrayLit` | expression — the printer lowers it or fails by name |
-| `RecordLit` | expression — the printer lowers it or fails by name |
-| `Range` | expression — the printer lowers it or fails by name |
+| `Number` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Bool` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `String` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Ident` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Unary` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Binary` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Field` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Index` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `ArrayLit` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `RecordLit` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Range` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 | `Replay` | refuses — replay |
-| `Call` | expression — the printer lowers it or fails by name |
-| `Cast` | expression — the printer lowers it or fails by name |
-| `Convert` | expression — the printer lowers it or fails by name |
+| `Call` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Cast` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Convert` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 
 ### C: structural forms
 
 | Construct | Disposition |
 |---|---|
-| `Program` | expression — the printer lowers it or fails by name |
-| `Dim` | expression — the printer lowers it or fails by name |
-| `pair` | expression — the printer lowers it or fails by name |
-| `target` | expression — the printer lowers it or fails by name |
+| `Program` | structural — explicitly covered as a structural form; no backend emits it as such |
+| `Dim` | structural — explicitly covered as a structural form; no backend emits it as such |
+| `pair` | structural — explicitly covered as a structural form; no backend emits it as such |
+| `target` | structural — explicitly covered as a structural form; no backend emits it as such |
 
 ### C: refused builtins
 
@@ -203,30 +204,30 @@ by `certifyNativeBlockers`, before any toolchain runs.
 
 | Construct | Disposition |
 |---|---|
-| `Number` | expression — the printer lowers it or fails by name |
-| `Bool` | expression — the printer lowers it or fails by name |
-| `String` | expression — the printer lowers it or fails by name |
-| `Ident` | expression — the printer lowers it or fails by name |
-| `Unary` | expression — the printer lowers it or fails by name |
-| `Binary` | expression — the printer lowers it or fails by name |
-| `Field` | expression — the printer lowers it or fails by name |
-| `Index` | expression — the printer lowers it or fails by name |
-| `ArrayLit` | expression — the printer lowers it or fails by name |
-| `RecordLit` | expression — the printer lowers it or fails by name |
-| `Range` | expression — the printer lowers it or fails by name |
+| `Number` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Bool` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `String` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Ident` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Unary` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Binary` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Field` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Index` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `ArrayLit` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `RecordLit` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Range` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 | `Replay` | lowers |
-| `Call` | expression — the printer lowers it or fails by name |
-| `Cast` | expression — the printer lowers it or fails by name |
-| `Convert` | expression — the printer lowers it or fails by name |
+| `Call` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Cast` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
+| `Convert` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 
 ### native (Rust): structural forms
 
 | Construct | Disposition |
 |---|---|
-| `Program` | expression — the printer lowers it or fails by name |
-| `Dim` | expression — the printer lowers it or fails by name |
-| `pair` | expression — the printer lowers it or fails by name |
-| `target` | expression — the printer lowers it or fails by name |
+| `Program` | structural — explicitly covered as a structural form; no backend emits it as such |
+| `Dim` | structural — explicitly covered as a structural form; no backend emits it as such |
+| `pair` | structural — explicitly covered as a structural form; no backend emits it as such |
+| `target` | structural — explicitly covered as a structural form; no backend emits it as such |
 
 ### native (Rust): refused builtins
 

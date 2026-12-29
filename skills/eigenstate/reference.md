@@ -136,7 +136,7 @@ src/cache.mjs           exact-key result reuse with named invalidation
 src/thermo.mjs          Landauer accounting (k_B T ln 2 per erased bit)
 src/codegen/rust.mjs    checked IR -> Rust source
 src/codegen/native.mjs  rustc driver (system, else @rustbin)
-src/main.rs             v0.1 orbit-lab evaluator (frozen; Cargo/CI only)
+legacy/orbit-lab/       frozen v0.1 Rust crate and its historical .es corpus
 tests/                  node:test suites; generator.mjs fuzzes program shapes
 bench/crucible_orbital.mjs  interpreter vs native vs hand-written Rust
 ```
@@ -159,7 +159,7 @@ bench/crucible_orbital.mjs  interpreter vs native vs hand-written Rust
 
 ## Versioning
 
-`.es` currently means the general v0.2 language in this checkout; the v0.1
-orbit-lab dialect is line-oriented and evaluated by the Rust binary. Prefer
-`.eigenstate` for files distributed outside a controlled workspace. See
-`docs/ROADMAP.md` M8.
+`.es` is reserved for the general v0.2 language under canonical `examples/`
+and `tests/fixtures/`; the line-oriented v0.1 orbit-lab corpus is frozen under
+`legacy/orbit-lab/` with its Rust crate. Prefer `.eigenstate` for files
+distributed outside a controlled workspace. See `docs/ROADMAP.md` M8.

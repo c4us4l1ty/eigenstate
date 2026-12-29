@@ -3,12 +3,13 @@
 **Status:** normative for the Node.js implementation in `src/*.mjs`, the
 checker in `src/check.mjs`, and the Rust native backend in
 `src/codegen/`. The line-oriented v0.1 orbit-lab dialect is specified
-separately in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md) and is still evaluated by
-the Rust binary in `src/main.rs`. Both dialects use the `.es` extension in
-this project-scoped checkout; the v0.2 CLI refuses v0.1 files with a
-diagnostic pointing at the orbit-lab binary, and vice versa the v0.1
+separately in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md) and is frozen with its Rust
+crate under `legacy/orbit-lab/`. The canonical `examples/` and
+`tests/fixtures/` directories contain only v0.2 programs; `.es` is reserved
+for this grammar in this project-scoped checkout. The v0.2 CLI refuses a v0.1
+file with a diagnostic pointing at the frozen orbit-lab crate, and the v0.1
 parser rejects v0.2 programs. See the roadmap for the planned
-`.eigenstate` suffix.
+`.eigenstate` suffix for files distributed outside a controlled workspace.
 
 This document records what v0.2 actually accepts, what the checker
 guarantees, what the native backend lowers, and where the engines differ.

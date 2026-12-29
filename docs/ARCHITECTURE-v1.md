@@ -711,7 +711,8 @@ Pre-registered expectations (falsifiable):
 
 ## 15. Roadmap against this specification
 
-Current state maps to: M0 largely done (semantics, checker, IR skeleton),
+Current state maps to: M0 done (semantics, checker, IR skeleton, refusal
+matrix, and one canonical `.es` grammar),
 M1 partially (native backend via rustc; fixed arrays and indexing delivered,
 layout-as-a-space-dimension still open), M2 partial (uncalibrated cost models,
 no resource measurements), M3 not started, M4 partial (`quantity`, `budget` and
@@ -720,7 +721,7 @@ no resource measurements), M3 not started, M4 partial (`quantity`, `budget` and
 
 | Gate | Exit evidence | First three slices (PR-sized) |
 |---|---|---|
-| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`. The gate's remaining exit evidence is the `.es` reservation: the orbit-lab crate moves to `legacy/orbit-lab/` (§Appendix A) |
+| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`; (d) **(done)** `.es` reservation — the orbit-lab crate and historical corpus moved to `legacy/orbit-lab/` (§Appendix A), and `tests/support_matrix.test.mjs` requires every canonical `examples/*.es` and `tests/fixtures/*.es` file to parse as v0.2 |
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) AoS/SoA codegen dimension; (c) differential shapes for arrays |
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) measurement driver (T, RSS, B); (b) strip/LTO/abort profile + budgets; (c) calibrated cost model replacing `calibration: none` on the orbital example |
 | **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |
@@ -808,7 +809,7 @@ claims (§3 separation rule).
 | `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |
 | `src/codegen/native.mjs` | retain; add footprint profiles and measurement |
 | `bin/eigenstate.mjs` | retain; add `--support --json`, `verify` (evidence replay), `promote` (I7) |
-| `src/main.rs`, `Cargo.toml`, `build.rs` | freeze; move to `legacy/orbit-lab/`; keep CI |
+| `legacy/orbit-lab/` (`src/main.rs`, `Cargo.toml`, `build.rs`, moved from the repository root) | freeze; keep CI-tested with `working-directory: legacy/orbit-lab` |
 | `tests/*` | retain; add import-graph test, IR golden serialisation, footprint golden, witness tests |
 | `docs/SYNTAX-v0.2.md`, `docs/ESIR-v0.2.md` | retain as historical normative records; v1 documents supersede by version |
 | `docs/VISION.md`, `docs/ROADMAP.md` | retain; reconcile with §3 and §15 |
