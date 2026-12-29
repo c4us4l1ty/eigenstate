@@ -20,7 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync,
+  mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -264,6 +264,38 @@ test('store: replay works as a statement and as a value', () => {
   const out = run(file);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(out.stdout.trim(), String(parseInt(encodeRecord({ name: 'x', value: 1 }).digest, 16)));
+});
+
+test('store: a directory that cannot be used is one sentence, not a stack trace', () => {
+  // The file system is the one part of a store the program did not choose: a
+  // `--store` that names a file, or a log path that is a directory. Those used
+  // to reach the user as a Node exception with a stack trace out of `mkdirSync`
+  // (and no exit path at all), which is neither a diagnostic nor what the
+  // binary prints. Both engines now name the store and the path, and only the
+  // host's own wording at the end differs — the prefix is compared below.
+  const file = write('fs-errors', PROGRAM);
+  const blocked = join(work, 'not-a-directory');
+  writeFileSync(blocked, '');
+  const interp = run(file, ['--store', blocked]);
+  assert.equal(interp.status, 1, 'a store that cannot be created is a failure');
+  const lines = interp.stderr.trim().split('\n');
+  assert.equal(lines.length, 1, `one sentence, not a trace:\n${interp.stderr}`);
+  assert.match(lines[0], new RegExp(`^store 'log': cannot create ${blocked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: \\S`));
+  assert.ok(!/\n\s+at /.test(interp.stderr), `stack frames leaked:\n${interp.stderr}`);
+
+  // A log path that is a directory fails on the read, in both engines.
+  const dirAsLog = join(work, 'log-is-a-dir');
+  mkdirSync(join(dirAsLog, 'log.log'), { recursive: true });
+  const asDir = run(file, ['--store', dirAsLog]);
+  assert.equal(asDir.status, 1);
+  assert.match(asDir.stderr.trim(), /^store 'log': cannot read \S+log\.log: \S/);
+
+  if (!toolchain) return;
+  const binary = buildNative('fs-errors', PROGRAM, { storeDir: blocked });
+  const native = spawnSync(binary, [], { encoding: 'utf8' });
+  assert.equal(native.status, 1);
+  // Same store, same path, same verdict; the trailing reason is the host's.
+  assert.match(native.stderr.trim(), new RegExp(`^store 'log': cannot create ${blocked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: \\S`));
 });
 
 // ---------------------------------------------------------------------------

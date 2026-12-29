@@ -132,6 +132,10 @@ function referencesOf(node, out = new Set()) {
   }
   if (node.kind === 'Ident' && typeof node.name === 'string') out.add(node.name);
   if (node.kind === 'Call' && node.callee && node.callee.name) out.add(node.callee.name);
+  // `replay log` names a store without using an `Ident` node: `store` is its own
+  // field. A constraint can read a store's head, and the head is a function of
+  // the store's declaration, so the store is a dependency like any other.
+  if (node.kind === 'Replay' && typeof node.store === 'string') out.add(node.store);
   if (typeof node.name === 'string' && node.kind === 'EnumLit') out.add(node.name);
   for (const [k, v] of Object.entries(node)) {
     if (isAnnotation(k)) continue;
@@ -203,6 +207,21 @@ export function buildLineage(program) {
     }
     node.deps = [...new Set(node.deps)].filter((d) => d !== node.id).sort();
     node.unknownDeps = [...new Set(node.unknownDeps)].sort();
+  }
+
+  // A budget is program-wide, not per search: the binding one is the smallest
+  // limit across the whole program (src/budget.mjs), and the counter spans every
+  // search. So it belongs to every search's closure even though no search names
+  // it — and leaving it out was not a theoretical gap: with a warm cache, a
+  // program whose budget was lowered from 64 to 10 reused the result computed
+  // under 64 and reported a winner for a run that is refused as a budget
+  // crossing. tests/lineage.test.mjs pins the fix.
+  const budgetIds = nodes.filter((n) => n.kind === 'Budget').map((n) => n.id);
+  if (budgetIds.length > 0) {
+    for (const node of nodes) {
+      if (node.kind !== 'Eigenstate') continue;
+      node.deps = [...new Set([...node.deps, ...budgetIds])].sort();
+    }
   }
 
   // Closure digests, computed over strongly connected components so that

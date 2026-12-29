@@ -102,7 +102,7 @@ registered-only, and the status table says so.
 
 ```sh
 npm install          # installs the @rustbin Rust toolchain used by the backend
-npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs (368 tests)
+npm test             # checker, interpreter, native parity, ESIR, codegen snapshots, units, lineage, differential, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, persistence, proofs (375 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~4 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents

@@ -295,12 +295,29 @@ async function makeStore(rt, decl, options = {}) {
   const path = options.dir ? join(options.dir, `${decl.name}.log`) : null;
   let lines = seed.records.map((r) => r.line);
 
+  // The file system is the one part of a store that can fail for reasons the
+  // program did not cause: `--store` pointing at a file, a read-only directory,
+  // a full disk. Left alone, those surface as a Node stack trace for a directory
+  // that turns out to be a file — not a sentence, and nothing like what the
+  // emitted binary prints ("store 'log': cannot create /p: File exists (os error
+  // 17)"). The prefix is therefore the same in both engines; only the host's own
+  // reason at the end differs, which is stated in SYNTAX §4.10 rather than
+  // papered over by pretending two languages word the same errno identically.
+  const io = (what, where, op) => {
+    try {
+      return op();
+    } catch (e) {
+      throw new StoreError(`store '${decl.name}': cannot ${what} ${where}: ${e.code || e.message}`);
+    }
+  };
+
   if (path) {
-    mkdirSync(options.dir, { recursive: true });
+    io('create', options.dir, () => mkdirSync(options.dir, { recursive: true }));
     if (existsSync(path)) {
       // Replay what is there, and require it to begin with this program's own
       // records: a log is state, and state belongs to the program that wrote it.
-      const existing = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '');
+      const existing = io('read', path, () => readFileSync(path, 'utf8'))
+        .split('\n').filter((l) => l.trim() !== '');
       verifyLines(existing, decl.name);
       for (let i = 0; i < seed.records.length; i += 1) {
         if (existing[i] !== seed.records[i].line) {
@@ -310,7 +327,7 @@ async function makeStore(rt, decl, options = {}) {
       }
       lines = existing;
     } else {
-      writeFileSync(path, `${lines.join('\n')}${lines.length ? '\n' : ''}`);
+      io('write', path, () => writeFileSync(path, `${lines.join('\n')}${lines.length ? '\n' : ''}`));
     }
   }
 
@@ -323,12 +340,12 @@ async function makeStore(rt, decl, options = {}) {
       const prev = lines.length ? parsePrev(lines[lines.length - 1]) : GENESIS;
       const encoded = encodeRecord(record, prev);
       lines.push(encoded.line);
-      if (path) appendFileSync(path, `${encoded.line}\n`);
+      if (path) io('write', path, () => appendFileSync(path, `${encoded.line}\n`));
       return encoded.digest;
     },
     replay() {
       // Re-derive the chain from where it actually lives.
-      const source = path ? readFileSync(path, 'utf8').split('\n') : lines;
+      const source = path ? io('read', path, () => readFileSync(path, 'utf8')).split('\n') : lines;
       const verified = verifyLines(source, decl.name);
       return { records: verified.records, head: verified.head, durable: Boolean(path), encoding: STORE_ENCODING };
     },

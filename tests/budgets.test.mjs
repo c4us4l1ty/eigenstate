@@ -202,6 +202,24 @@ test('budget: enforced at run time by both engines, and the status says so', () 
   assert.match(ob.note, /both|interpreter/);
 });
 
+test('budget: a crossed budget does not read as "no search in the file"', () => {
+  // `solve` prints "(no eigenstate directives found)" when no search returned —
+  // which is also true when the search failed. Saying there is no search in a
+  // file that has one, in the one run the author is debugging, is the wrong
+  // sentence; the budget error is the right one and it follows on stderr.
+  const file = join(work, 'crossed.es');
+  writeFileSync(file, `budget work = 4\n${SPACE}${SEARCH}`);
+  const out = spawnSync(process.execPath, [CLI, 'solve', file], { encoding: 'utf8' });
+  assert.equal(out.status, 1);
+  assert.doesNotMatch(out.stdout, /no eigenstate directives found/);
+  assert.match(out.stderr, /budget 'work': configuration limit 4 reached/);
+  // A file that genuinely declares no search still says so.
+  const empty = join(work, 'empty.es');
+  writeFileSync(empty, 'fn main { print 1 }\n');
+  const none = spawnSync(process.execPath, [CLI, 'solve', empty], { encoding: 'utf8' });
+  assert.match(none.stdout, /no eigenstate directives found/);
+});
+
 test('budget: cleanup', () => {
   rmSync(work, { recursive: true, force: true });
 });

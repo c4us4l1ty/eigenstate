@@ -942,6 +942,22 @@ Two properties are load-bearing and are tested:
   graph builder. Reformatting and comments change nothing (the lexer dropped them
   already); a literal, operator or type changes the digest.
 
+**The closure is what can change the result, not what the search names.** Two
+declarations were missing from it, and both misses were wrong answers rather than
+slow ones:
+
+- **A budget is program-wide.** The binding limit is the smallest across the
+  program and the counter spans every search (`src/budget.mjs`), so no search
+  names it — and with a warm cache, lowering `budget work` from 64 to 10 reused
+  the result computed under 64, reporting a winner for a run that is refused as a
+  budget crossing.
+- **`replay <store>` names a store without an `Ident` node.** A constraint may
+  read a chain head, which is a function of the store's declaration, so the store
+  is a dependency like any other; the reference now resolves.
+
+Both are in every applicable search's closure, and `tests/lineage.test.mjs`
+holds them there: a lowered budget must miss the cache and fail honestly.
+
 **Reuse is exact; a miss explains itself.** `eigenstate solve <file> --cache <dir>`
 stores each search's result under the digest of *(its closure, the resolution, the
 tool identity)* and reuses it only on equality — there is no time-based staleness
@@ -1060,7 +1076,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 368 tests, native parity included
+npm test                                  # 375 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 12 golden files
@@ -1074,7 +1090,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **368/368 tests**, 200 fuzz
+Measured on this machine at the time of writing: **375/375 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

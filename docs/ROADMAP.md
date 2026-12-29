@@ -945,6 +945,32 @@ carries the same block as the computed one, and that the IR/record split holds.
 `tests/differential.test.mjs` compares the field across both engines, and the
 golden Rust snapshots pin it. Suite: 368/368.
 
+**Bugs found by hunting (same day, after the lineage slice).** Seven, each with the
+test that keeps it found:
+
+1. `compile --out tool.v2` failed inside rustc — the crate name is taken from the
+   scratch source's file stem, and the stem kept the dot (`invalid character '.'
+   in crate name`). The stem is now an identifier; a leading digit too.
+2. `compile --out` into a directory that does not exist reported rustc's
+   *"couldn't create a temp dir"* — a sentence about the compiler's scratch space.
+   It now names the output path and the missing directory, before rustc runs.
+3. A store directory the file system refuses (`--store` naming a file, a log path
+   that is a directory) reached the user as a Node exception **with a stack
+   trace**, from inside `mkdirSync`. Both engines now exit 1 with one sentence
+   naming the store and the path; only the trailing reason is the host's.
+4. **A lowered budget reused a cached result** computed under a higher one, and
+   reported a winner for a run that is refused as a budget crossing. A budget is
+   program-wide, so it belongs to every search's closure — it was in none.
+5. `replay log` inside a constraint did not put `Store:log` in the search's
+   closure, so a store edit could not invalidate a result that reads its head.
+6. `solve` printed *"(no eigenstate directives found)"* when a search failed,
+   telling the author there is no search in a file that has one.
+7. Generated Rust warned `non_upper_case_globals` for every lowercase store name
+   (`EIG_STORE_log`); the crate-level allow covers it now, because the name is
+   generated rather than written.
+
+Suite: 368 → 375, fuzz re-run at 400 seeds with 0 divergences.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.

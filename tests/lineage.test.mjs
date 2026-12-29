@@ -435,3 +435,64 @@ test('lineage: a search statement is refused, so no block is invented for it', (
   assert.ok(errors.some((e) => /no engine runs a search statement/.test(e)), errors.join('\n'));
   assert.equal(closureBlock(buildLineage(ast), { declIndex: 1, in: 'go' }), null);
 });
+
+// ---------------------------------------------------------------------------
+// 5. Everything that can change the result is in the key
+//
+// Two holes found by hunting, both the same species: a declaration that changes
+// what a search *does* without being named by it. A budget is program-wide
+// (src/budget.mjs) and a store can be read by a constraint through `replay`;
+// neither appeared in the closure, so a warm cache reused a result that the run
+// it was being reused for would have refused to compute.
+// ---------------------------------------------------------------------------
+
+test('lineage: a program-wide budget is in every search\'s closure', () => {
+  const src = `
+    budget work = 64
+    space a { x: real in [0.0, 1.0] }
+    space b { y: real in [0.0, 1.0] }
+    constraint small { cfg.x <= 1.0 }
+    eigenstate { space a subject to [small] minimize cfg.x as w mode one }
+    eigenstate { space b minimize cfg.y as w mode one }
+  `;
+  const graph = lineageOf(src);
+  // A later search is hit by the same counter, so it depends on the budget too.
+  for (const s of graph.searches) assert.ok(s.digests.has('Budget:work'), `${s.id} does not reach Budget:work`);
+  assert.notEqual(keyOf(src.replace('budget work = 64', 'budget work = 32')), keyOf(src));
+});
+
+test('cache: a lowered budget does not reuse a result it would refuse to compute', async () => {
+  // The bug: run once under `budget work = 64`, lower it to 8, and the cached
+  // winner came back as a success — a number computed by a run of a program that
+  // is now refused as a budget crossing.
+  const body = (limit) => `
+    budget work = ${limit}
+    space s { x: real in [0.0, 1.0] }
+    constraint c { cfg.x <= 1.0 }
+    eigenstate { space s subject to [c] minimize cfg.x as w mode one strategy subsample 32 }
+  `;
+  const dir = join(workDir, 'budget');
+  const first = await runCache(body(64), dir);
+  assert.equal(first.eigenstates.length, 1);
+  assert.equal(first.cache.computed, 1);
+
+  const lowered = await runCache(body(8), dir);
+  assert.equal(lowered.cache.reused, 0, 'a lowered budget must not reuse the old result');
+  assert.equal(lowered.eigenstates.length, 0);
+  assert.match(lowered.errors.join('\n'), /budget 'work': configuration limit 8 reached/);
+});
+
+test('lineage: a store a constraint reads is in the closure', () => {
+  const src = `
+    store log chained { record n = 1 }
+    space s { x: real in [0.0, 1.0] }
+    constraint head_ok { replay log >= 0 }
+    eigenstate { space s subject to [head_ok] minimize cfg.x as w mode one }
+  `;
+  const graph = lineageOf(src);
+  // `replay log` names a store without an Ident node, so it needed its own case:
+  // a constraint that reads a head is a function of the store's declaration.
+  assert.ok(graph.searches[0].digests.has('Store:log'), [...graph.searches[0].digests.keys()].join(', '));
+  const changed = src.replace('record n = 1', 'record n = 2');
+  assert.notEqual(keyOf(changed), keyOf(src));
+});

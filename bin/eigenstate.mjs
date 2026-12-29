@@ -491,7 +491,13 @@ async function solveCmd(args) {
       console.log(`\ncache: ${c.reused} reused, ${c.computed} computed (${c.dir})`);
       for (const inv of c.invalidated) console.log(`  ${inv.search}: ${inv.reason}`);
     }
-    if (report.eigenstates.length === 0) console.log('(no eigenstate directives found)');
+    // Only when the program really declares none: a search that *failed* (a
+    // crossed budget, an infeasible space) also leaves `eigenstates` empty, and
+    // telling the author there is no search in their file is the wrong sentence
+    // in the one case they are already debugging. The error follows on stderr.
+    if (report.eigenstates.length === 0 && report.errors.length === 0) {
+      console.log('(no eigenstate directives found)');
+    }
   }
   if (report.errors.length > 0) {
     // A runtime error under `solve` was invisible: the loop above prints

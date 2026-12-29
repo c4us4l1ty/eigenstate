@@ -101,6 +101,34 @@ test('native: relative --out resolves against the given cwd', () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('native: a missing --out directory names the path, not rustc internals', () => {
+  const rust = compileRust(parse(`fn main { print 42 }`), {});
+  const dir = mkdtempSync(join(tmpdir(), 'es-out-missing-'));
+  const missing = join(dir, 'no-such-dir', 'bin');
+  // Without a toolchain the check still runs: it is a pure path check, and it
+  // must not depend on rustc being installed to say something useful.
+  assert.throws(() => compileNative(rust, { out: missing }),
+    new RegExp(`cannot write ${missing.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: the directory .* does not exist`));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('native: --out may be any file name, not only an identifier', () => {
+  // rustc takes the crate name from the scratch source's *file stem*, so an
+  // output called `tool.v2` used to fail inside rustc ("invalid character '.'
+  // in crate name: `tool.v2`") even though the path was valid. A leading digit
+  // is the same defect wearing a different hat.
+  if (!toolchain) return;
+  const rust = compileRust(parse(`fn main { print 42 }`), {});
+  const dir = mkdtempSync(join(tmpdir(), 'es-out-name-'));
+  for (const name of ['tool.v2', '9lives', 'with space', 'kebab-case']) {
+    const built = compileNative(rust, { out: name, cwd: dir });
+    assert.ok(existsSync(built.binary), `${name}: no binary at ${built.binary}`);
+    assert.equal(runBinary(built.binary).trim(), '42', `${name}: wrong output`);
+    assert.match(built.source, /[A-Za-z_][A-Za-z0-9_]*\.rs$/, `${name}: scratch name is not an identifier: ${built.source}`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('codegen: constructs without a native lowering are refused by name', () => {
   const src = `
     fn main {

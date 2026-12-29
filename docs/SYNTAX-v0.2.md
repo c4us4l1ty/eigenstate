@@ -820,6 +820,13 @@ over JSON, so the emitted binary could not reproduce it and the backend refused
   equal the program's declaration records — a log written by a different program
   is refused, not adopted — and a second run does not append a second copy, so
   it prints the same head.
+- **The file system is the one part a store does not decide.** A `--store` that
+  names a file, a log path that is a directory, a read-only parent: both engines
+  exit 1 with one sentence naming the store and the path
+  (`store 'log': cannot create /p: …`). The prefix is identical in both; the
+  trailing reason is the host's own wording, because Node and Rust do not word an
+  `errno` the same way and claiming otherwise would be a lie in the one place a
+  reader is already debugging. Nothing is written half-way.
 - **`replay` is a statement and a value.** As a value it yields the head digest
   as an int (0 for an empty log), which is the observable the two engines are
   compared on; as a statement it verifies and discards. A replay re-reads the

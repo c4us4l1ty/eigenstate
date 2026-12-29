@@ -79,8 +79,17 @@ export function detectRustc() {
   return null;
 }
 
+// rustc takes the crate name from the *file stem*, and a crate name may only
+// contain identifier characters. `--out my.tool` or `--out v1.2/bin` therefore
+// used to fail with "invalid character '.' in crate name" — the output path was
+// fine, the scratch source name was not. The path is sanitized to an identifier
+// (and can never start with a digit, which rustc also refuses).
 function sanitizeStem(name) {
-  return basename(name).replace(/[^A-Za-z0-9_.-]/g, '_').replace(/\.rs$/, '') || 'eigenstate-bin';
+  const cleaned = basename(name)
+    .replace(/\.rs$/, '')
+    .replace(/[^A-Za-z0-9_]/g, '_')
+    .replace(/^[^A-Za-z_]+/, 'eig_');
+  return cleaned || 'eigenstate_bin';
 }
 
 export function compileNative(rustSrc, options = {}) {
@@ -88,6 +97,15 @@ export function compileNative(rustSrc, options = {}) {
   const out = options.out || 'eigenstate-bin';
   const outPath = isAbsolute(out) ? out : resolve(cwd, out);
   const optLevel = options.optLevel ?? 2;
+
+  // A missing output directory used to reach the user as rustc's
+  // "couldn't create a temp dir: No such file or directory" — a sentence about
+  // the compiler's scratch space, not about the path that was asked for. The
+  // path is checked here, so the message names what is actually missing.
+  const outDir = dirname(outPath);
+  if (!existsSync(outDir)) {
+    throw new Error(`cannot write ${outPath}: the directory ${outDir} does not exist`);
+  }
 
   const info = detectRustc();
   if (!info) {
