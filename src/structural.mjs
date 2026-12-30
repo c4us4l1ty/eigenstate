@@ -1,43 +1,46 @@
 // Eigenstate — executable M5 structural gate (ARCHITECTURE-v1 §8 I4).
 //
-// I4's exit test has three parts, and only the third was missing an
-// executable judge: "on a declared workload, the search returns a structural
+// I4's exit test: "on a declared workload, the search returns a structural
 // realization that (a) beats every candidate the author wrote by hand on the
 // declared objective, and (b) carries a witness that the differential suite
-// validates."
+// validates. Falsifier: if this does not occur on three distinct workloads,
+// demote representation evolution to a research note."
 //
-// This module is that judge for the first structural workload
-// (`examples/structural_partition.es`): particle-wise interaction summation
-// versus a cell-partitioned traversal of the same particle set. It does not
-// trust the program's own numbers. It
+// This module is the judge for the three declared workloads:
 //
-//   1. re-implements the particle set, the compactly supported kernel and
-//      both realizations in JavaScript (below) and recomputes the work table,
-//      so every number the program prints — work per cell grid, the
-//      reference sum, the partitioned sum, the exercised margin — is checked
-//      against an implementation that is not the one being judged;
-//   2. runs the interpreter through the CLI (`solve --json`, the ground truth
-//      the other parity probes use) and reads the returned configuration and
-//      objective from the search record, then checks the record against the
-//      recomputation;
-//   3. repeats the run through the C backend and requires identical prints,
-//      identical winner and identical objective (the two-lowering claim);
-//   4. checks the witness *discriminates*: the same program with the box
-//      threshold moved inside the kernel's support — one textual
-//      substitution — must lose its partitioned realizations to the `exact`
-//      constraint. A witness that passes the sound program and also passes
-//      the unsound one is not a witness;
-//   5. reports whether the winner beats every hand-written candidate on the
-//      declared objective and is not itself one of them.
+//   1. `examples/structural_partition.es` — particle interaction, particle-wise
+//      pairs → cell-partitioned traversal with box-distance skipping (2-D
+//      geometric structure; the witness is a box-margin safety argument plus a
+//      differential against the pair loop);
+//   2. `examples/structural_index_lookup.es` — keyed lookup, linear scan →
+//      hash-bucket index over a counting-sorted order array (access structure;
+//      the witness is answer equality with the scan);
+//   3. `examples/structural_truncation.es` — a decaying series, sum everything →
+//      sum a prefix and stop (precision structure; the witness is an *analytic*
+//      geometric tail bound plus the differential the bound predicts).
 //
-// What this does not claim: that the M5 exit gate is met (it asks for three
-// workloads; this is one, and the remaining two are named in docs/ROADMAP.md),
-// or that any of this is integrated into the promotion journal — recording a
-// structural candidate there needs a second named witness verifier, which is
-// the next slice. The hidden assumption this gate *does* expose: the skip
-// rule is sound because the box distance lower-bounds every particle distance
-// across two cells, so a conservative threshold makes the traversal exact.
-// The differential check is what would catch a mistake in that reasoning.
+// Each workload declares its own space, its own two realizations and the two
+// or three candidates an author writes by hand. In all three the structural
+// *family* is declared by the author — what the search supplies is the member
+// no author wrote (the tightest safe cell grid, the bucket count nobody picks,
+// the first depth the tolerance permits). That is the honest description of
+// what this gate establishes, and it is stated in the report rather than
+// implied away.
+//
+// The judge does not trust any program's numbers. For each workload it
+// re-implements the data set and *both* realizations in JavaScript, recomputes
+// the whole table the space enumerates, runs the interpreter through the CLI
+// (`solve --json`, the ground truth the parity probes use), runs the C backend
+// on the same source and requires identical prints, winner and objective, and
+// finally proves the witness *discriminates*: a declared textual mutation of
+// the realization must make the winner's own evidence reject it, moving the
+// search to a different (sound) member or leaving nothing admissible. A
+// witness that passes the sound program and the unsound one is decoration.
+//
+// What this does not claim: integration into the promotion journal (recording a
+// structural witness needs a second named verifier — the next slice), any
+// wall-time result (every objective is counted work under an uncalibrated
+// model), or that the search invents structural families.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -45,6 +48,26 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export const STRUCTURAL_GATE_FORMAT = 'structural-gate-v1';
+export const EXIT_WORKLOADS_REQUIRED = 3;
+
+const NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+const within = (a, b, tol = 1e-9) => Math.abs(a - b) <= tol;
+
+/**
+ * A dimension value as a number. Enum dimensions appear in the record as their
+ * literal (`{"buckets": "b32"}`), int dimensions as numbers; the judge keys its
+ * recomputed tables by the number either way.
+ */
+function dimensionValue(value, prefix) {
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return Number.NaN;
+  const match = new RegExp(`^${prefix}(\\d+)$`).exec(value);
+  return match ? Number(match[1]) : Number.NaN;
+}
+
+// ===========================================================================
+// Workload 1 — particle interaction: particle-wise pairs vs cell partition.
+// ===========================================================================
 
 /** The declared particle set, mirrored from the program's `px`/`py`. */
 export const PARTICLE_SET = Object.freeze({
@@ -55,17 +78,7 @@ export const PARTICLE_SET = Object.freeze({
   support_km: 2.0,
 });
 
-export const DECLARED_TOLERANCE = 1e-9;
-
-/**
- * The realizations an author writes by hand for this workload: the reference
- * loop (every pair) and the obvious blocking of a 6×6 lattice into a 2×2 grid
- * of cells. The third candidate — the one the search returns — is neither.
- */
-export const HANDWRITTEN_CANDIDATES = Object.freeze([
-  { name: 'particle_wise', cells: 1, note: 'the reference loop: evaluate every pair' },
-  { name: 'block_2x2', cells: 2, note: 'block a 6x6 lattice into a 2x2 grid of cells' },
-]);
+export const PARTICLE_TOLERANCE = 1e-9;
 
 export function particleX(i) {
   return 0.5 + (i % 6) + 0.25 * Math.sin(2.399963 * i);
@@ -113,8 +126,6 @@ export function boxDistance(ci, cj, cells, s) {
  * cell pairs, testing each pair's boxes and either evaluating the cross pairs
  * or skipping the pair entirely. Work is counted the way the program counts
  * it: one unit per binning, one per kernel evaluation, one per cell-pair test.
- * `thresholdKm` is the box-test threshold; at the kernel's support the
- * traversal is exact, below it the skip discards contributing pairs.
  */
 export function traverseJs(cells, { thresholdKm = 2.0, supportKm = 2.0 } = {}) {
   const s = 6.0 / cells;
@@ -173,7 +184,132 @@ export function workTable(options = {}) {
   return rows;
 }
 
-const NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+// ===========================================================================
+// Workload 2 — keyed lookup: linear scan vs hash-bucket index.
+// ===========================================================================
+
+export const INDEX_ENTRIES = 64;
+export const INDEX_QUERIES = 64;
+/** The bucket counts the declared space offers (`buckets: enum { … }`). */
+export const INDEX_BUCKETS = Object.freeze([8, 12, 16, 24, 32, 48, 64]);
+
+const indexKey = (i) => (i * 37) % 64;
+const indexValue = (i) => (i * 11) % 64;
+const indexQuery = (k) => (k * 29) % 64;
+
+/** Realization A: scan the table from the front, stop at the first match. */
+export function scanLookupJs() {
+  let work = 0;
+  let found = 0;
+  let checksum = 0;
+  for (let k = 0; k < INDEX_QUERIES; k += 1) {
+    const q = indexQuery(k);
+    let done = false;
+    for (let i = 0; i < INDEX_ENTRIES && !done; i += 1) {
+      work += 1;
+      if (indexKey(i) === q) {
+        checksum += indexValue(i);
+        found += 1;
+        done = true;
+      }
+    }
+  }
+  return { work, found, checksum };
+}
+
+/** Realization B: counting-sort index by `key % buckets`, then scan one bucket. */
+export function indexedLookupJs(buckets) {
+  const count = new Array(64).fill(0);
+  let work = 0;
+  for (let b = 0; b < buckets; b += 1) {
+    count[b] = 0;
+    work += 1;
+  }
+  for (let i = 0; i < INDEX_ENTRIES; i += 1) {
+    count[indexKey(i) % buckets] += 1;
+    work += 1;
+  }
+  const start = new Array(65).fill(0);
+  const cursor = new Array(64).fill(0);
+  let acc = 0;
+  for (let b = 0; b < buckets; b += 1) {
+    start[b] = acc;
+    cursor[b] = acc;
+    acc += count[b];
+    work += 1;
+  }
+  start[buckets] = acc;
+  const order = new Array(64).fill(0);
+  for (let i = 0; i < INDEX_ENTRIES; i += 1) {
+    order[cursor[indexKey(i) % buckets]] = i;
+    cursor[indexKey(i) % buckets] += 1;
+    work += 1;
+  }
+  let found = 0;
+  let checksum = 0;
+  for (let k = 0; k < INDEX_QUERIES; k += 1) {
+    const q = indexQuery(k);
+    const bq = q % buckets;
+    work += 1;
+    let done = false;
+    for (let j = start[bq]; j < start[bq + 1] && !done; j += 1) {
+      work += 1;
+      if (indexKey(order[j]) === q) {
+        checksum += indexValue(order[j]);
+        found += 1;
+        done = true;
+      }
+    }
+  }
+  return { buckets, work, found, checksum };
+}
+
+/** Work table for the declared bucket counts, plus the scan's own row. */
+export function indexWorkTable() {
+  const scan = scanLookupJs();
+  return { scan, rows: INDEX_BUCKETS.map((buckets) => indexedLookupJs(buckets)) };
+}
+
+// ===========================================================================
+// Workload 3 — decaying series: sum everything vs sum a prefix.
+// ===========================================================================
+
+export const SERIES_TERMS = 64;
+/** The depths the declared space offers (`depth: enum { … }`). */
+export const SERIES_DEPTHS = Object.freeze([4, 8, 12, 16, 18, 20, 24, 32, 64]);
+export const SERIES_TOLERANCE = 1e-5;
+
+const seriesTerm = (i) => 2 ** -i;
+
+export function fullSumJs() {
+  let sum = 0.0;
+  let work = 0;
+  for (let i = 0; i < SERIES_TERMS; i += 1) {
+    sum += seriesTerm(i);
+    work += 1;
+  }
+  return { work, sum, tail_bound: 0.0 };
+}
+
+export function prefixSumJs(depth) {
+  let sum = 0.0;
+  let work = 0;
+  for (let i = 0; i < depth; i += 1) {
+    sum += seriesTerm(i);
+    work += 1;
+  }
+  const tail_bound = 2.0 * seriesTerm(depth); // sum_{i>=depth} 2^-i = 2^(1-depth)
+  work += 1; // evaluating the bound is work the realization really does
+  return { depth, work, sum, tail_bound };
+}
+
+export function seriesWorkTable() {
+  return { full: fullSumJs(), rows: SERIES_DEPTHS.map((depth) => prefixSumJs(depth)) };
+}
+
+// ===========================================================================
+// Shared plumbing: run a program, split its output, run it through C.
+// ===========================================================================
 
 /**
  * Split a program's stdout into its printed numbers and its search record.
@@ -191,10 +327,9 @@ export function splitSolveOutput(stdout) {
   for (let start = 0; start < lines.length; start += 1) {
     const head = lines[start].trimStart()[0];
     if (head !== '[' && head !== '{') continue;
-    const tail = lines.slice(start).join('\n');
     if (head === '[') {
       try {
-        return { prints: printsOf(start), records: JSON.parse(tail), text: stdout };
+        return { prints: printsOf(start), records: JSON.parse(lines.slice(start).join('\n')), text: stdout };
       } catch {
         continue;
       }
@@ -225,10 +360,10 @@ function runCli(args, cwd) {
   };
 }
 
-function solveRecord(run, label) {
-  const { prints, records } = splitSolveOutput(run.stdout);
+function solveRecord(stdout, label) {
+  const { prints, records } = splitSolveOutput(stdout);
   if (!Array.isArray(records) || records.length === 0) {
-    throw new Error(`structural gate: ${label} produced no search record (${run.text.split('\n')[0]})`);
+    throw new Error(`structural gate: ${label} produced no search record (${stdout.split('\n')[0]})`);
   }
   const record = records[0];
   const winner = (record.eigenstates || [])[0];
@@ -247,190 +382,395 @@ function solveRecord(run, label) {
   };
 }
 
-/** Compile with the C backend and run the binary; returns its prints + record. */
-function runC(sourcePath, cwd, workDir) {
-  const binary = join(workDir, 'workload.bin');
+const constraintSatisfied = (winner, name) => Boolean(
+  (winner?.constraintResults || []).find((entry) => entry.constraint === name)?.allSatisfied);
+
+/** Compile with the C backend, run the binary, and parse its output. */
+function runThroughC(sourcePath, cwd, workDir, label) {
+  const binary = join(workDir, `${label}.bin`);
   const compile = runCli(['compile', '--backend', 'c', sourcePath, '--out', binary], cwd);
   if (compile.status !== 0) {
     return { ok: false, reason: compile.text.trim().split('\n').slice(-1)[0] };
   }
   const result = spawnSync(binary, [], { cwd, encoding: 'utf8' });
   if (result.status !== 0) return { ok: false, reason: `binary exited ${result.status}` };
-  const parsed = solveRecord({ stdout: result.stdout ?? '', text: result.stdout ?? '' }, 'C binary');
-  return { ok: true, ...parsed };
+  return { ok: true, ...solveRecord(result.stdout ?? '', `C ${label}`) };
 }
 
-const within = (a, b, tol = 1e-9) => Math.abs(a - b) <= tol;
+// ===========================================================================
+// The three declared workloads.
+// ===========================================================================
 
-function constraintSatisfied(winner, name) {
-  const found = (winner.constraintResults || []).find((entry) => entry.constraint === name);
-  return Boolean(found && found.allSatisfied);
+const particleWorkload = {
+  id: 'particle-partition',
+  file: 'examples/structural_partition.es',
+  structure: 'particle-wise pairs → cell-partitioned traversal (2-D box-distance skipping)',
+  watchword: 'the tightest safe cell grid',
+  handwritten: Object.freeze([
+    { name: 'particle_wise', cells: 1, note: 'the reference loop: evaluate every pair' },
+    { name: 'block_2x2', cells: 2, note: 'block a 6x6 lattice into a 2x2 grid of cells' },
+  ]),
+
+  judge({ prints, winner }) {
+    const checks = [];
+    const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
+    const table = workTable();
+    const byCells = new Map(table.map((row) => [row.cells, row]));
+    const reference = referenceTotal();
+    const winnerCells = winner?.config?.cells;
+    const winnerRow = byCells.get(winnerCells);
+
+    add('record_names_a_partitioned_realization', Number.isInteger(winnerCells) && winnerCells >= 2,
+      `winner is {cells: ${winnerCells}} — a cell grid, not the pair loop`);
+    add('record_objective_matches_recomputation', winner?.objective === winnerRow?.work,
+      `record objective ${winner?.objective} == recomputed work ${winnerRow?.work}`);
+    add('program_work_counts_match_recomputation',
+      table.every((row, index) => prints[index] === row.work),
+      `prints ${JSON.stringify(prints.slice(0, 6))} vs ${JSON.stringify(table.map((r) => r.work))}`);
+    add('program_reference_sum_matches_recomputation', within(prints[6], reference, 1e-9),
+      `program ${prints[6]} vs independent ${reference}`);
+    add('program_partitioned_sum_matches_recomputation',
+      within(prints[7], byCells.get(3).total, 1e-9),
+      `program ${prints[7]} vs independent ${byCells.get(3).total}`);
+
+    const measuredError = Math.abs(winnerRow.total - reference);
+    add('witness_differential_within_tolerance', measuredError <= PARTICLE_TOLERANCE,
+      `|partitioned − reference| = ${measuredError.toExponential(3)} <= ${PARTICLE_TOLERANCE}`);
+    add('witness_exact_constraint_holds', constraintSatisfied(winner, 'exact'),
+      'the program’s `exact` constraint is satisfied at the winner');
+    add('witness_margin_at_least_one', winnerRow.margin >= 1.0 && constraintSatisfied(winner, 'safe'),
+      `tightest skipped box pair sits at ${winnerRow.margin}× the support (>= 1 required)`);
+
+    const bestHandwritten = Math.min(...particleWorkload.handwritten.map((c) => byCells.get(c.cells).work));
+    add('beats_every_handwritten_candidate', winnerRow.work < bestHandwritten,
+      `${winnerRow.work} < ${bestHandwritten} (${((1 - winnerRow.work / bestHandwritten) * 100).toFixed(1)}% less work)`);
+    add('winner_is_not_a_handwritten_candidate',
+      !particleWorkload.handwritten.some((c) => c.cells === winnerCells),
+      `{cells: ${winnerCells}} is outside ${JSON.stringify(particleWorkload.handwritten.map((c) => c.cells))}`);
+
+    return { checks, metrics: { reference_total: reference, measured_error: measuredError, winner_cells: winnerCells } };
+  },
+
+  // Widen the kernel's support past the box cutoff: the 3x3 realization's skip
+  // rule stops being sound, so `exact` must refuse it and the search must move.
+  mutation: {
+    label: 'kernel support widened from r = 2 to r = 3 with the box cutoff untouched',
+    edits: [
+      ['if r2 >= 4.0 {', 'if r2 >= 9.0 {'],
+      ['return exp(0.0 - r2) - exp(0.0 - 4.0)', 'return exp(0.0 - r2) - exp(0.0 - 9.0)'],
+    ],
+    expect({ before, after }) {
+      const beforeCells = before.winner?.config?.cells;
+      const afterCells = after.winner?.config?.cells;
+      const widenedError = Math.abs(traverseJs(beforeCells, { supportKm: 3.0 }).total
+        - referenceTotal({ supportKm: 3.0 }));
+      return {
+        ok: widenedError > PARTICLE_TOLERANCE && afterCells !== beforeCells
+          && after.record.admissible < before.record.admissible,
+        detail: `the winning {cells: ${beforeCells}} realization's differential grows to `
+          + `${widenedError.toExponential(3)}, so \`exact\` refuses it; the winner moves to `
+          + `{cells: ${afterCells}} and admissible falls ${before.record.admissible} → ${after.record.admissible}`,
+      };
+    },
+  },
+};
+
+const indexWorkload = {
+  id: 'index-lookup',
+  file: 'examples/structural_index_lookup.es',
+  structure: 'linear scan → hash-bucket index (counting sort by key % buckets)',
+  watchword: 'the bucket count nobody picks',
+  handwritten: Object.freeze([
+    { name: 'linear_scan', buckets: null, note: 'the reference: scan the table for every query' },
+    { name: 'byte_table', buckets: 8, note: 'a byte-sized bucket table — the obvious first guess' },
+    { name: 'perfect_hash', buckets: 64, note: 'one bucket per entry — the obvious last guess' },
+  ]),
+
+  judge({ prints, winner }) {
+    const checks = [];
+    const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
+    const { scan, rows } = indexWorkTable();
+    const byBuckets = new Map(rows.map((row) => [row.buckets, row]));
+    const winnerBuckets = dimensionValue(winner?.config?.buckets, 'b');
+    const winnerRow = byBuckets.get(winnerBuckets);
+
+    add('record_names_a_partitioned_realization', Number.isInteger(winnerBuckets) && winnerBuckets > 1,
+      `winner is {buckets: b${winnerBuckets}} — an index, not the scan`);
+    add('record_objective_matches_recomputation', winner?.objective === winnerRow?.work,
+      `record objective ${winner?.objective} == recomputed work ${winnerRow?.work}`);
+
+    const printedTable = [scan.work, ...INDEX_BUCKETS.map((b) => byBuckets.get(b).work)];
+    add('program_work_counts_match_recomputation',
+      printedTable.every((value, index) => prints[index] === value),
+      `prints ${JSON.stringify(prints.slice(0, 8))} vs ${JSON.stringify(printedTable)}`);
+
+    const sameAnswers = winnerRow.found === scan.found && winnerRow.checksum === scan.checksum;
+    add('witness_answers_match_the_reference', sameAnswers && constraintSatisfied(winner, 'exact')
+      && constraintSatisfied(winner, 'complete'),
+      `index returns found=${winnerRow.found} checksum=${winnerRow.checksum}; the scan returns `
+      + `found=${scan.found} checksum=${scan.checksum} — for all ${INDEX_QUERIES} queries`);
+    add('program_reference_answers_match_recomputation',
+      prints[8] === scan.checksum && prints[9] === scan.found,
+      `program prints checksum/found ${prints[8]}/${prints[9]} vs independent ${scan.checksum}/${scan.found}`);
+
+    const handwrittenWork = indexWorkload.handwritten
+      .map((c) => (c.buckets === null ? scan.work : byBuckets.get(c.buckets).work));
+    const bestHandwritten = Math.min(...handwrittenWork);
+    add('beats_every_handwritten_candidate', winnerRow.work < bestHandwritten,
+      `${winnerRow.work} < ${bestHandwritten} (${((1 - winnerRow.work / bestHandwritten) * 100).toFixed(1)}% less work)`);
+    add('winner_is_not_a_handwritten_candidate',
+      !indexWorkload.handwritten.some((c) => c.buckets === winnerBuckets),
+      `{buckets: b${winnerBuckets}} is outside the author's candidates `
+      + JSON.stringify(indexWorkload.handwritten.map((c) => c.name)));
+    add('structural_win_over_the_scan', winnerRow.work * 3 < scan.work,
+      `${winnerRow.work} work vs the scan's ${scan.work} (${(scan.work / winnerRow.work).toFixed(1)}× less)`);
+
+    return {
+      checks,
+      metrics: { scan_work: scan.work, winner_buckets: winnerBuckets, winner_work: winnerRow.work },
+    };
+  },
+
+  // Examine only the first entry of each bucket: coarse buckets start missing
+  // keys, and only the perfect hash survives — the search must retreat to it.
+  mutation: {
+    label: 'bucket scan truncated to its first entry',
+    edits: [['while j < start[bq + 1] {', 'while j < start[bq] + 1 {']],
+    expect({ before, after }) {
+      const beforeBuckets = dimensionValue(before.winner?.config?.buckets, 'b');
+      const afterBuckets = dimensionValue(after.winner?.config?.buckets, 'b');
+      return {
+        ok: afterBuckets !== beforeBuckets && afterBuckets === 64
+          && after.record.admissible < before.record.admissible,
+        detail: `with one entry examined per bucket, admissible falls `
+          + `${before.record.admissible} → ${after.record.admissible} and the winner moves `
+          + `b${beforeBuckets} → b${afterBuckets} (only singleton buckets stay exact)`,
+      };
+    },
+  },
+};
+
+const truncationWorkload = {
+  id: 'series-truncation',
+  file: 'examples/structural_truncation.es',
+  structure: 'sum every term → sum a prefix and stop (precision-driven truncation)',
+  watchword: 'the first depth the tolerance permits',
+  handwritten: Object.freeze([
+    { name: 'round_sixteen', depth: 16, note: 'a round prefix — one term short of what the tolerance needs' },
+    { name: 'sum_everything', depth: 64, note: 'the full series: always sound, always wasteful' },
+  ]),
+
+  judge({ prints, winner }) {
+    const checks = [];
+    const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
+    const { full, rows } = seriesWorkTable();
+    const byDepth = new Map(rows.map((row) => [row.depth, row]));
+    const winnerDepth = dimensionValue(winner?.config?.depth, 'd');
+    const winnerRow = byDepth.get(winnerDepth);
+    const d16 = byDepth.get(16);
+    const d64 = byDepth.get(64);
+
+    add('record_names_a_truncated_realization',
+      Number.isInteger(winnerDepth) && winnerDepth < SERIES_TERMS,
+      `winner is {depth: d${winnerDepth}} — a prefix, not the full series`);
+    add('record_objective_matches_recomputation', winner?.objective === winnerRow?.work,
+      `record objective ${winner?.objective} == recomputed work ${winnerRow?.work}`);
+
+    const expected = [full.work, d16.work, d16.tail_bound, d64.work, d64.tail_bound,
+      full.sum, d16.sum, SERIES_TOLERANCE];
+    add('program_numbers_match_recomputation',
+      expected.every((value, index) => within(prints[index], value, 1e-12)),
+      `prints ${JSON.stringify(prints.slice(0, 8))} vs ${JSON.stringify(expected)}`);
+
+    const measuredError = Math.abs(winnerRow.sum - full.sum);
+    add('witness_tail_bound_within_tolerance',
+      winnerRow.tail_bound <= SERIES_TOLERANCE && constraintSatisfied(winner, 'bounded'),
+      `analytic tail bound ${winnerRow.tail_bound.toExponential(3)} <= ${SERIES_TOLERANCE}`);
+    add('witness_bound_covers_the_differential',
+      measuredError <= winnerRow.tail_bound && measuredError <= SERIES_TOLERANCE
+      && constraintSatisfied(winner, 'exact'),
+      `|prefix − full| = ${measuredError.toExponential(3)} <= the analytic bound `
+      + `${winnerRow.tail_bound.toExponential(3)} (the argument is not looser than the truth, and it holds)`);
+
+    const authorSound = truncationWorkload.handwritten
+      .filter((c) => byDepth.get(c.depth).tail_bound <= SERIES_TOLERANCE);
+    add('author_round_prefix_is_refused', d16.tail_bound > SERIES_TOLERANCE,
+      `d16's tail bound ${d16.tail_bound.toExponential(3)} exceeds the tolerance, so the search refuses it `
+      + 'instead of quietly summing too little');
+    add('beats_every_admissible_handwritten_candidate',
+      authorSound.every((c) => winnerRow.work < byDepth.get(c.depth).work),
+      `winner work ${winnerRow.work} < ${JSON.stringify(authorSound.map((c) => byDepth.get(c.depth).work))}`);
+    add('winner_is_not_a_handwritten_candidate',
+      !truncationWorkload.handwritten.some((c) => c.depth === winnerDepth),
+      `{depth: d${winnerDepth}} is outside ${JSON.stringify(truncationWorkload.handwritten.map((c) => c.depth))}`);
+
+    return {
+      checks,
+      metrics: { full_work: full.work, winner_depth: winnerDepth, measured_error: measuredError },
+    };
+  },
+
+  // Tighten the declared tolerance by four orders of magnitude: the witness must
+  // move the winner to the next depth the argument permits.
+  mutation: {
+    label: 'declared tolerance tightened from 1e-5 to 1e-9',
+    edits: [['return 0.00001', 'return 0.000000001']],
+    expect({ before, after }) {
+      const beforeDepth = dimensionValue(before.winner?.config?.depth, 'd');
+      const afterDepth = dimensionValue(after.winner?.config?.depth, 'd');
+      return {
+        ok: afterDepth !== beforeDepth && afterDepth > beforeDepth
+          && after.record.admissible < before.record.admissible,
+        detail: `the tolerance now admits fewer prefixes (admissible `
+          + `${before.record.admissible} → ${after.record.admissible}) and the winner moves `
+          + `d${beforeDepth} → d${afterDepth} — the witness tracks the standard it is held to`,
+      };
+    },
+  },
+};
+
+export const WORKLOADS = Object.freeze([particleWorkload, indexWorkload, truncationWorkload]);
+
+// ===========================================================================
+// The gate.
+// ===========================================================================
+
+function judgeWorkload(workload, { cwd, workDir }) {
+  const path = resolve(cwd, workload.file);
+  const source = readFileSync(path, 'utf8');
+  const before = solveRecord(runCli(['solve', '--json', path], cwd).stdout, workload.id);
+  const judged = workload.judge({ prints: before.prints, winner: before.winner, record: before.record });
+  const checks = [...judged.checks];
+
+  // The C backend must return the same realization, objective and prints.
+  const c = runThroughC(path, cwd, workDir, workload.id);
+  if (!c.ok) {
+    checks.push({ name: 'c_parity', ok: false, detail: `C backend: ${c.reason}` });
+  } else {
+    const sameObjective = c.winner?.objective === before.winner?.objective;
+    const sameConfig = JSON.stringify(c.winner?.config) === JSON.stringify(before.winner?.config);
+    const samePrints = c.prints.length === before.prints.length
+      && c.prints.every((value, index) => within(value, before.prints[index], 1e-12));
+    checks.push({
+      name: 'c_parity',
+      ok: sameObjective && sameConfig && samePrints,
+      detail: `C ${JSON.stringify(c.winner?.config)} objective ${c.winner?.objective} vs interpreter `
+        + `${JSON.stringify(before.winner?.config)} objective ${before.winner?.objective}; `
+        + `prints ${samePrints ? 'identical' : 'differ'}`,
+    });
+  }
+
+  // And the witness must discriminate: the declared mutation has to make the
+  // winner's own evidence reject it.
+  const missing = workload.mutation.edits.filter(([from]) => !source.includes(from));
+  if (missing.length > 0) {
+    checks.push({
+      name: 'witness_discriminates', ok: false,
+      detail: `workload lost the mutation anchor(s) ${JSON.stringify(missing.map((m) => m[0]))}`,
+    });
+  } else {
+    let mutated = source;
+    for (const [from, to] of workload.mutation.edits) mutated = mutated.replace(from, to);
+    const mutatedPath = join(workDir, `${workload.id}_mutated.es`);
+    writeFileSync(mutatedPath, mutated);
+    const after = solveRecord(runCli(['solve', '--json', mutatedPath], cwd).stdout, `${workload.id} mutated`);
+    const verdict = workload.mutation.expect({ before, after });
+    checks.push({
+      name: 'witness_discriminates',
+      ok: verdict.ok,
+      detail: `${workload.mutation.label}: ${verdict.detail}`,
+    });
+  }
+
+  return {
+    id: workload.id,
+    file: workload.file,
+    structure: workload.structure,
+    watchword: workload.watchword,
+    handwritten: workload.handwritten,
+    winner: before.winner
+      ? { config: before.winner.config, objective: before.winner.objective }
+      : null,
+    admissible: before.record.admissible,
+    total: before.record.total,
+    metrics: judged.metrics,
+    checks,
+    passed: checks.every((entry) => entry.ok),
+  };
 }
 
 /**
- * Judge one workload. Returns a `structural-gate-v1` record; `passed` is true
- * only when every check holds. Fails closed: a workload the judge cannot run
- * (or cannot parse) comes back as a failing record, never as an exception and
- * never as a pass.
+ * Judge the declared structural workloads (all three by default). Fails
+ * closed: a workload the judge cannot run comes back as a failing record,
+ * never as an exception and never as a pass.
  */
 export function runStructuralGate(options = {}) {
-  try {
-    return judgeWorkload(options);
-  } catch (error) {
-    return {
-      format: STRUCTURAL_GATE_FORMAT,
-      workload: options.workload ?? 'examples/structural_partition.es',
-      measured_at: new Date().toISOString().slice(0, 10),
-      particle_set: PARTICLE_SET,
-      tolerance: DECLARED_TOLERANCE,
-      reference_total: null,
-      work_table: [],
-      handwritten_candidates: HANDWRITTEN_CANDIDATES,
-      checks: [{ name: 'gate_ran', ok: false, detail: error.message }],
-      passed: false,
-    };
-  }
-}
-
-function judgeWorkload(options = {}) {
   const cwd = resolve(options.cwd ?? process.cwd());
-  const workload = resolve(cwd, options.workload ?? 'examples/structural_partition.es');
-  const source = readFileSync(workload, 'utf8');
+  const selected = options.only
+    ? WORKLOADS.filter((w) => [options.only].flat().includes(w.id))
+    : WORKLOADS;
   const workDir = mkdtempSync(join(tmpdir(), 'es-structural-'));
-  const checks = [];
-  const check = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
-  const table = workTable();
-  const byCells = new Map(table.map((row) => [row.cells, row]));
-  const reference = referenceTotal();
-
+  const reports = [];
   try {
-    // --- interpreter (ground truth) ---
-    const interpRun = runCli(['solve', '--json', workload], cwd);
-    const interp = solveRecord(interpRun, 'interpreter');
-    const winnerCells = interp.winner?.config?.cells;
-    const winnerObjective = interp.winner?.objective;
-
-    check('record_names_a_partitioned_realization', Number.isInteger(winnerCells) && winnerCells >= 2,
-      `winner is {cells: ${winnerCells}} — a cell grid, not the pair loop`);
-    check('record_objective_matches_recomputation',
-      winnerObjective === byCells.get(winnerCells)?.work,
-      `record objective ${winnerObjective} == recomputed work ${byCells.get(winnerCells)?.work}`);
-
-    // program prints: work for cells 1..6, reference sum, cells-3 total, margin
-    const route = table.map((row) => row.work);
-    check('program_work_counts_match_recomputation',
-      route.every((value, index) => interp.prints[index] === value),
-      `prints ${JSON.stringify(interp.prints.slice(0, 6))} vs ${JSON.stringify(route)}`);
-    check('program_reference_sum_matches_recomputation',
-      within(interp.prints[6], reference, 1e-9),
-      `program ${interp.prints[6]} vs independent ${reference}`);
-    check('program_partitioned_sum_matches_recomputation',
-      within(interp.prints[7], byCells.get(3).total, 1e-9),
-      `program ${interp.prints[7]} vs independent ${byCells.get(3).total}`);
-
-    // --- witness: exactness and the exercised margin ---
-    const winnerRow = byCells.get(winnerCells);
-    const measuredError = Math.abs(winnerRow.total - reference);
-    check('witness_differential_within_tolerance', measuredError <= DECLARED_TOLERANCE,
-      `|partitioned − reference| = ${measuredError.toExponential(3)} <= ${DECLARED_TOLERANCE}`);
-    check('witness_exact_constraint_holds', constraintSatisfied(interp.winner, 'exact'),
-      'the program’s `exact` constraint is satisfied at the winner');
-    check('witness_margin_at_least_one', winnerRow.margin >= 1.0 && constraintSatisfied(interp.winner, 'safe'),
-      `tightest skipped box pair sits at ${winnerRow.margin}× the support (>= 1 required)`);
-
-    // --- beats every hand-written candidate, and is not one of them ---
-    const bestHandwritten = Math.min(...HANDWRITTEN_CANDIDATES.map((c) => byCells.get(c.cells).work));
-    const reduction = 1 - winnerObjective / bestHandwritten;
-    check('beats_every_handwritten_candidate', winnerObjective < bestHandwritten,
-      `${winnerObjective} < ${bestHandwritten} (${(reduction * 100).toFixed(1)}% less work)`);
-    check('winner_is_not_a_handwritten_candidate',
-      !HANDWRITTEN_CANDIDATES.some((c) => c.cells === winnerCells),
-      `{cells: ${winnerCells}} is outside ${JSON.stringify(HANDWRITTEN_CANDIDATES.map((c) => c.cells))}`);
-
-    // --- the same program through the C backend ---
-    const c = runC(workload, cwd, workDir);
-    if (!c.ok) {
-      check('c_parity', false, `C backend: ${c.reason}`);
-    } else {
-      const sameObjective = c.winner?.objective === winnerObjective;
-      const sameConfig = JSON.stringify(c.winner?.config) === JSON.stringify(interp.winner?.config);
-      const samePrints = c.prints.length === interp.prints.length
-        && c.prints.every((value, index) => within(value, interp.prints[index], 1e-12));
-      check('c_parity', sameObjective && sameConfig && samePrints,
-        `C {cells: ${c.winner?.config?.cells}} objective ${c.winner?.objective} vs interpreter `
-        + `{cells: ${winnerCells}} objective ${winnerObjective}; prints ${samePrints ? 'identical' : 'differ'}`);
-    }
-
-    // --- the witness must discriminate: widen the kernel, lose the partition ---
-    // The winning 3x3 realization skips every cell pair exactly one cell apart,
-    // so its soundness rests on nothing contributing beyond r = 2. Widening the
-    // kernel's support to 3 — two textual substitutions, nothing else — must
-    // make every skipping realization fail `exact`. A witness that passed both
-    // the sound and the unsound program would be decoration.
-    const widened = [
-      ['if r2 >= 4.0 {', 'if r2 >= 9.0 {'],
-      ['return exp(0.0 - r2) - exp(0.0 - 4.0)', 'return exp(0.0 - r2) - exp(0.0 - 9.0)'],
-    ];
-    const missing = widened.filter(([from]) => !source.includes(from));
-    if (missing.length > 0) {
-      check('witness_discriminates', false,
-        `workload lost the kernel anchor(s) ${JSON.stringify(missing.map((m) => m[0]))}`);
-    } else {
-      let mutatedSource = source;
-      for (const [from, to] of widened) mutatedSource = mutatedSource.replace(from, to);
-      const mutated = join(workDir, 'widened_kernel.es');
-      writeFileSync(mutated, mutatedSource);
-      const aggressive = solveRecord(runCli(['solve', '--json', mutated], cwd), 'widened kernel');
-      const aggressiveWinner = aggressive.winner?.config?.cells;
-      const aggressiveObjective = aggressive.winner?.objective;
-      const widenedRef = referenceTotal({ supportKm: 3.0 });
-      const widenedError = Math.abs(traverseJs(winnerCells, { supportKm: 3.0 }).total - widenedRef);
-      check('witness_discriminates',
-        widenedError > DECLARED_TOLERANCE
-          && aggressiveWinner !== winnerCells
-          && aggressive.record.admissible < interp.record.admissible,
-        `support widened to r = 3 with the box cutoff untouched: the winning `
-        + `{cells: ${winnerCells}} realization's differential error grows to `
-        + `${widenedError.toExponential(3)} (from ${measuredError.toExponential(3)}), so \`exact\` refuses it; `
-        + `the record's winner moves to {cells: ${aggressiveWinner}} work ${aggressiveObjective} and `
-        + `admissible falls ${interp.record.admissible} -> ${aggressive.record.admissible}`);
+    for (const workload of selected) {
+      try {
+        reports.push(judgeWorkload(workload, { cwd, workDir }));
+      } catch (error) {
+        reports.push({
+          id: workload.id, file: workload.file, structure: workload.structure,
+          checks: [{ name: 'gate_ran', ok: false, detail: error.message }], passed: false,
+        });
+      }
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
 
-  const passed = checks.every((entry) => entry.ok);
+  const passed = reports.filter((report) => report.passed).length;
   return {
     format: STRUCTURAL_GATE_FORMAT,
-    workload: 'examples/structural_partition.es',
     measured_at: new Date().toISOString().slice(0, 10),
-    particle_set: PARTICLE_SET,
-    tolerance: DECLARED_TOLERANCE,
-    reference_total: reference,
-    work_table: table.map((row) => ({
-      cells: row.cells, work: row.work, total: row.total, margin: row.margin,
-    })),
-    handwritten_candidates: HANDWRITTEN_CANDIDATES,
-    checks,
-    passed,
-    // The exit test I4 states (three workloads) is not claimed here.
+    workloads: reports,
+    exit_test: {
+      required: EXIT_WORKLOADS_REQUIRED,
+      declared: WORKLOADS.length,
+      judged: reports.length,
+      passed,
+      structural_realizations_found: reports.filter((report) => report.winner).length,
+      exit_test_met: reports.length >= EXIT_WORKLOADS_REQUIRED && passed === reports.length,
+    },
     claims: {
-      structural_candidate: 'first workload; two more required for the I4 exit test',
-      promotion_journal: 'not integrated: a structural witness needs a second named verifier',
+      what_this_establishes:
+        'on each declared workload the search returns a member of an author-declared structural '
+        + 'family that beats every hand-written member on counted work, carrying a witness that '
+        + 'rejects an unsound mutation of the same realization',
+      what_this_does_not_establish:
+        'that the search invents structural families; any wall-time result (objectives are counted '
+        + 'work under uncalibrated models); promotion-journal integration for a structural witness '
+        + '(needs a second named verifier)',
     },
   };
 }
 
-/** Human-readable verdict. */
+/** Human-readable verdict, one block per workload plus the exit-test line. */
 export function formatStructuralGate(report) {
   const lines = [];
-  lines.push(`structural gate (M5/I4) — ${report.workload} — ${report.passed ? 'PASS' : 'FAIL'}`);
-  lines.push(`  reference sum (particle-wise, independent): ${report.reference_total}`);
-  for (const row of report.work_table) {
-    lines.push(`  cells=${row.cells}: work=${row.work} total=${row.total} margin=${row.margin}`);
+  for (const workload of report.workloads) {
+    lines.push(`${workload.id} — ${workload.file} — ${workload.passed ? 'PASS' : 'FAIL'}`);
+    lines.push(`  structure: ${workload.structure}`);
+    if (workload.winner) {
+      lines.push(`  winner: ${JSON.stringify(workload.winner.config)} objective ${workload.winner.objective}`
+        + ` (admissible ${workload.admissible} of ${workload.total})`);
+    }
+    for (const entry of workload.checks) {
+      lines.push(`  [${entry.ok ? 'ok' : 'FAIL'}] ${entry.name}: ${entry.detail}`);
+    }
   }
-  for (const entry of report.checks) {
-    lines.push(`  [${entry.ok ? 'ok' : 'FAIL'}] ${entry.name}: ${entry.detail}`);
+  const exit = report.exit_test;
+  lines.push(`exit test (I4): ${exit.passed} of ${exit.required} required workloads pass`
+    + ` (${exit.judged} judged) — ${exit.exit_test_met ? 'MET' : 'NOT MET'}`);
+  if (!exit.exit_test_met && exit.judged < exit.required) {
+    lines.push(`  judged ${exit.judged} of ${exit.required} required workloads; the gate stays shut`);
   }
   return lines.join('\n');
 }
