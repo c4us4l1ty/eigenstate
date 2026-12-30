@@ -130,9 +130,18 @@ flowchart LR
    {standard, 2} at 529 bits, 10/15 admissible; hand-Rust counterpart
    mirrors the tokenizer/decoder exactly). Parity pass at
    default/small (sandbox, `--runs 3`: small build 361,208 bytes, median
-   5.86 ms vs counterpart 2.72 ms). Corpus is now 7 workloads. Full
-   ARCH §13 expansion (crypto, memory/cache, concurrency, cognition,
-   simulation) and the budget work remain.
+   5.86 ms vs counterpart 2.72 ms). Corpus is now 7 workloads. *Expanded
+   again 2026-12-30:* + `crypto-cipher` (16-bit-half Feistel cipher over
+   a fixed 32-bit plaintext, searched over (rounds, round-function
+   strength); constraints are exact decrypt-after-encrypt inversion
+   and a 320-of-1024 bit-diffusion bar that the light round function
+   never reaches at any round count — its diffusion plateaus below
+   ~305 — so the winner is {rounds:2, heavy} at work 10, diffusion
+   432, 7/16 admissible; hand-Rust counterpart mirrors the cipher with
+   native u32 ops). Parity pass at default/small (sandbox, `--runs 3`:
+   small build 365,304 bytes, median 7.25 ms vs counterpart 2.23 ms).
+   Corpus is now 8 workloads. Full ARCH §13 expansion (memory/cache,
+   concurrency, cognition, simulation) and the budget work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
