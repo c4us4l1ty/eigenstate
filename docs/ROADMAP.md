@@ -152,6 +152,23 @@ Eigenstate v1 is complete when all of these are true:
 
 ## Progress journal
 
+### 2026-12-29 — Offline I4/I7 candidate and promotion foundation
+
+`src/promotion.mjs` now provides write-once candidate artifacts, origin/source
+and lineage digests, explicit admission decisions, named test and measurement
+evidence, and a SHA-256-chained promotion/rollback log with deterministic
+replay. The CLI adds `candidate`, `promote`, `rollback`, and `verify`, using
+`--promotion <dir>` separately from a program's durable `store`. Representation
+witnesses carry canonical map/domain/differential/bound records and require an
+executable verifier through the library API; the CLI refuses representation
+promotion without one. `docs/PROMOTION-v0.1.md` pins the format and its limits.
+
+This is a foundation, not the M5/I4 exit gate: no structural candidate has been
+proposed or shown to beat hand-written candidates, no autonomous evolution has
+been added. Retained source payloads and executable behavior records now cover
+byte-identical interpreter and Rust promotion/rollback fixtures; real-workload
+Crucible integration remains open.
+
 ### 2026-12-29 — Phase I checker + Phase III native-compile gate (v0.2 track)
 
 The general language (`src/*.mjs`) gained the first concrete deliverable
@@ -1091,6 +1108,8 @@ capabilities were *recorded* rather than enforced — **done**: a scope runs in 
 interpreter with its grant as the authority, the checker refuses a gated call the
 grant does not cover, and the report prints `statically_checked` instead of
 `registered` (`examples/capability_scope.es`, ESIR-v0.2 §3). Delegation by value
-and revocation stay named as absent. MLIR/LLVM investigation comes after that,
-not before, since a downstream backend cannot compensate for a missing semantic
-layer.
+and revocation stay named as absent. The offline candidate/witness/promotion
+journal is now the next foundation slice; its executable representation verifier
+and real-workload admission evidence remain before any structural M5 claim.
+MLIR/LLVM investigation comes after those semantic foundations, not before,
+since a downstream backend cannot compensate for a missing semantic layer.

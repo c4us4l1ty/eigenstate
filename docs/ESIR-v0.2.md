@@ -1012,8 +1012,14 @@ shorthand beyond writing the target type.
 
 ESIR v0.1 §3.1 defines `Dependency` as an edge `u → v` meaning "v's value is a
 function of u" (§12 lists it as *partial: no graph, no invalidation*). This gate
-builds the graph and the invalidation, and keeps the other half of the entity —
-*Candidate* lineage, promotion history — honestly absent.
+builds the graph and the invalidation. Declaration lineage remains the input to
+search-result reuse; candidate lineage and promotion history are a separate
+offline journal, not an ESIR declaration edge. `src/promotion.mjs` and
+`docs/PROMOTION-v0.1.md` now retain content-addressed candidate artifacts,
+origin/lineage digests, explicit admission decisions, and replayable
+promotion/rollback history. Representation witnesses are schema-validated and
+require an executable verifier before promotion; no structural M5 candidate or
+autonomous evolution is implied.
 
 **A digest per declaration, and a digest per closure.** `src/lineage.mjs` hashes a
 canonical projection of each declaration (`sourceShape`: checker annotations and
@@ -1114,15 +1120,17 @@ that one. A reused result is byte-identical to the computed one apart from the
 
 **Not built, and therefore not claimed:**
 
-- **Candidate lineage** in ESIR's sense — parent candidate, transformation
-  history, promotion state. What is built is *declaration* lineage: which
-  declarations a result is a function of. Nothing here promotes a candidate.
+- **Candidate lineage in ESIR's sense** — parent candidate, transformation
+  history, promotion state inside the ESIR evidence record. What is built here
+  is *declaration* lineage: which declarations a result is a function of. The
+  separate offline journal in `docs/PROMOTION-v0.1.md` retains candidate
+  lineage and promotion state, but it is not silently added to ESIR records.
 - The digest is **per file**, not per module graph: there is no multi-file
   lineage because the language has no imports.
 - Searches are cached; `main`'s side effects are not, so `--cache` is a `solve`
   flag and not a property of `run`.
-- The record carries *declaration* lineage only — never candidate lineage, which
-  is the first bullet above and remains absent.
+- The ESIR record carries *declaration* lineage only. Candidate lineage is in
+  the separate offline journal, not in this record (the first bullet above).
 - A search *statement* inside a function would have no declaration of its own to
   describe. The checker refuses that form outright ("no engine runs a search
   statement"), and `src/lineage.mjs` refuses to invent a closure for it rather
@@ -1158,15 +1166,17 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
-sense — parent candidate, transformation history, promotion state — including
-inside the evidence record, which now carries declaration lineage (§1.15), a
-*complete* prover
+sense — parent candidate, transformation history, promotion state inside the
+ESIR evidence record, which now carries declaration lineage (§1.15). The
+offline journal in `docs/PROMOTION-v0.1.md` is separate and does not change that
+boundary; a *complete* prover
 (§1.22 discharges contract postconditions and law invariants over straight-line
 arithmetic and declared boxes, and refuses everything else by name — branches,
 loops, calls, arrays and the rest of the builtin surface are not analysed, and
 nothing is machine-checked), capability grants, attenuation or revocation
-(§1.11), candidate lineage/promotion (§1.15 builds *declaration* lineage only),
-and the rest of the certified-search subset — `certify` runs in the emitted
+(§1.11), candidate lineage/promotion inside ESIR (§1.15 builds *declaration*
+lineage only; the offline journal is separate), and the rest of the
+certified-search subset — `certify` runs in the emitted
 backend as well (§1.13), including `exp`/`log`/`sin`/`cos`; the remaining
 asymmetries are the explicitly refused dimensions, objectives, calls and
 builtins listed above, not a missing transcendental enclosure.
@@ -1198,7 +1208,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **473/473 tests**, 200 fuzz
+Measured on this machine at the time of writing: **500/500 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

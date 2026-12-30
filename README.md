@@ -38,8 +38,8 @@ into your coding agent:
 - **Offline guide:** `node bin/eigenstate.mjs guide [topic]` — `start`,
   `workflow`, `syntax`, `types`, `units`, `space`, `strategies`, `capabilities`,
   `memo`, `native`, `diagnostics`, `claims`.
-- **Fast loop:** `npm run test:fast` (~17 s: checker, units, lineage, IR,
-  certified search, agent CLI, example contract, arrays, quantities, budgets, laws, contracts) before `npm test` (~87 s,
+- **Fast loop:** `npm run test:fast` (~30 s: checker, units, lineage, IR,
+  certified search, agent CLI, example contract, arrays, quantities, budgets, laws, contracts, promotion) before `npm test` (~137 s,
   includes native parity). A single `check --json` takes about 95 ms on the
   reference workload (median of 7 on this checkout, process startup included),
   so the edit-check cycle is interactive.
@@ -113,8 +113,8 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration (473 tests)
-npm run test:fast    # everything that needs no Rust toolchain (~26 s)
+npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (500 tests)
+npm run test:fast    # everything that needs no Rust toolchain (~30 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
 node bin/eigenstate.mjs check examples/orbital_design.es --json   # codes, lines, fixes, lowerability
@@ -123,6 +123,8 @@ node bin/eigenstate.mjs check examples/orbital_wrong_units.es   # refused: lengt
 node bin/eigenstate.mjs check examples/units_mixed_refused.es    # refused: km + m (same dimension)
 node bin/eigenstate.mjs solve examples/units_and_conversion.es   # conversions + a unit-typed space
 node bin/eigenstate.mjs lineage examples/orbital_design.es       # dependency graph + content digests
+node bin/eigenstate.mjs candidate candidate.json --promotion /tmp/es-promotions --json
+node bin/eigenstate.mjs verify /tmp/es-promotions --json          # replay immutable promotion history
 node bin/eigenstate.mjs solve examples/orbital_design.es --cache /tmp/es-cache   # exact-digest reuse
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses
 node bin/eigenstate.mjs compile --support examples/orbital_design.es   # what would be lowered, inert, refused (no Rust needed)
@@ -277,9 +279,18 @@ local timings without turning them into language claims), proofs (constraints
 are executable evidence), or the interpreter-only constructs (`admit`,
 `race`, services), which the native backend refuses by name. Units have no
 offset form (`degC`) and no conversion function to call explicitly: a conversion
-exists only where a type declares one. Lineage covers *declarations*, not
-candidates: nothing promotes or versions a candidate, and there is no per-module
-graph because the language has no imports. See
+exists only where a type declares one. Declaration lineage covers *declarations*
+and search-result reuse; the separate offline I4/I7 foundation in
+`src/promotion.mjs` retains content-addressed candidate artifacts, origin and
+lineage digests, explicit admission decisions, test/measurement evidence, and
+replayable promotion/rollback history. Retained Eigenstate source payloads can
+carry executable behavior records: promotion and rollback compare exact stdout,
+stderr, and exit status, and `verify --execute` repeats the check. Its `candidate`,
+`promote`, `rollback`, and `verify` commands are documented in
+`docs/PROMOTION-v0.1.md`. Representation promotion still requires an executable
+verifier through the library API; no structural M5 candidate or autonomous
+evolution is claimed. There is no
+per-module graph because the language has no imports. See
 `docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
 
 ## Frozen orbit-lab v0.1 (Rust) — `legacy/orbit-lab/`

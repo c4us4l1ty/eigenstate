@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
-// Subcommands: run · check · solve · compile · esir · lineage
+// Subcommands: run · check · solve · compile · esir · lineage · candidate · promote · rollback · verify
 //   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
 //   eigenstate check <file.es>
 //   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
@@ -34,6 +34,7 @@ import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs
 import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
 import { guide, guideIndex } from '../src/guide.mjs';
 import { measureCompiled } from '../src/measure.mjs';
+import { openPromotion, PromotionError, candidateDigest, verifyCandidateBehavior } from '../src/promotion.mjs';
 
 const CLI_VERSION = '0.2.0';
 
@@ -55,6 +56,10 @@ function main(argv) {
     case 'esir': return esirCmd(rest);
     case 'support-matrix': return supportMatrixCmd(rest);
     case 'lineage': return lineageCmd(rest);
+    case 'candidate': return candidateCmd(rest);
+    case 'promote': return promoteCmd(rest);
+    case 'rollback': return rollbackCmd(rest);
+    case 'verify': return verifyCmd(rest);
     case 'doctor': return doctorCmd(rest);
     case 'guide': return guideCmd(rest);
     case '-h':
@@ -93,6 +98,19 @@ Usage:
   eigenstate lineage <file.es> [--json]
      Print the dependency graph and content digest of every declaration, and
      the key each search's result is stored under (docs/ESIR-v0.2.md §1.15).
+  eigenstate candidate <file.json> --promotion <dir> [--json]
+     Validate and write an immutable candidate artifact. This records a
+     hypothesis; it does not promote it (docs/PROMOTION-v0.1.md).
+  eigenstate promote <file.json> --promotion <dir> --by <who> --reason <text> [--json]
+     Check the recorded I7 admission requirements and append a promotion log entry. Realization
+     candidates are supported here. Representation candidates require an
+     executable verifier through the library API and are refused by this CLI.
+  eigenstate rollback <candidate-id> --promotion <dir> --by <who> --reason <text> [--json]
+     Append an atomic rollback to a retained, previously promoted candidate.
+  eigenstate verify <dir> [--execute] [--backend interpreter|rust] [--json]
+     Replay and verify a promotion journal, including its candidate artifacts.
+     --execute also runs the current retained realization and compares its
+     observable behavior with the admitted record.
   eigenstate esir <file.es> [--json]
      Check, then print the ESIR semantic graph: transforms, dependencies,
      effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
@@ -114,6 +132,8 @@ whether the native backend lowers the program.
   --store <dir> makes a 'store' durable: its log is <dir>/<name>.log, written
      and verified identically by the interpreter and the compiled binary
      (docs/SYNTAX-v0.2.md §4.10). Without it the log lives for one run.
+  --promotion <dir> selects the offline I7 candidate journal. It is separate
+     from a program's durable 'store': candidates and promotions.log live there.
 
 The line-oriented v0.1 orbit-lab dialect is frozen under legacy/orbit-lab/
 (its examples moved with the crate). From the repository root, use
@@ -134,12 +154,16 @@ function parseFlags(args) {
     else if (a === '--json') { flags.json = true; }
     else if (a === '--quiet') { flags.quiet = true; }
     else if (a === '--support') { flags.support = true; }
+    else if (a === '--execute') { flags.execute = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
     else if (a === '--emit-c') { flags.emitC = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
     else if (a === '--cache') { flags.cache = args[++i]; }
     else if (a === '--store') { flags.store = args[++i]; }
+    else if (a === '--promotion') { flags.promotion = args[++i]; }
+    else if (a === '--by') { flags.by = args[++i]; }
+    else if (a === '--reason') { flags.reason = args[++i]; }
     else if (a === '--no-constraint-reuse') { flags.constraintReuse = false; }
     else if (a === '--constraint-reuse') { flags.constraintReuse = true; }
     else files.push(a);
@@ -478,6 +502,136 @@ async function lineageCmd(args) {
     console.log(`\nsearch ${s.id}: key ${short(searchKey(s, { resolution: flags.resolution ?? 16 }))}`);
     console.log(`  closure: ${[...s.digests.keys()].map((id) => short(s.digests.get(id)) + ' ' + id).join('\n           ')}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Offline I7 candidate journal. These commands compose the promotion module;
+// they do not add a new .es construct or change interpreter/native semantics.
+// ---------------------------------------------------------------------------
+
+function promotionDirectory(flags) {
+  const dir = flags.promotion || flags.store;
+  if (!dir) {
+    console.error('promotion: missing --promotion <dir>');
+    process.exit(1);
+  }
+  return dir;
+}
+
+function readCandidateJson(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new PromotionError(`candidate: cannot read a valid JSON artifact '${file}': ${e.message}`);
+  }
+}
+
+function promotionFailure(e) {
+  if (e && e.name === 'PromotionError') {
+    console.error(e.message);
+    process.exit(1);
+  }
+  throw e;
+}
+
+function printPromotionResult(result, flags) {
+  if (flags.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  console.log(`${result.status}: ${result.candidate}`);
+  if (result.current !== undefined) console.log(`  current: ${result.current ?? '(none)'}`);
+  if (result.path) console.log(`  artifact: ${result.path}`);
+  if (result.realizationPath) console.log(`  realization: ${result.realizationPath}`);
+  if (result.entry) {
+    console.log(`  log: record ${result.entry.seq}, ${result.entry.op}, head ${result.entry.digest}`);
+    console.log(`  admission: ${result.entry.admission.by}: ${result.entry.admission.reason}`);
+  }
+}
+
+async function candidateCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) { console.error('candidate: missing <file.json>'); process.exit(1); }
+  const dir = promotionDirectory(flags);
+  try {
+    const store = openPromotion(dir);
+    const record = store.writeCandidate(readCandidateJson(files[0]));
+    const result = { status: 'recorded', candidate: record.id, path: store.candidatePath(record.id) };
+    if (record.payload) result.realizationPath = store.realizationPath(record.id);
+    printPromotionResult(result, flags);
+  } catch (e) { promotionFailure(e); }
+}
+
+async function promoteCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) { console.error('promote: missing <file.json>'); process.exit(1); }
+  const dir = promotionDirectory(flags);
+  try {
+    const candidate = readCandidateJson(files[0]);
+    const admission = flags.by !== undefined || flags.reason !== undefined
+      ? { decision: 'promote', by: flags.by, reason: flags.reason }
+      : candidate.admission;
+    const store = openPromotion(dir);
+    const result = await store.promote({ ...candidate, admission });
+    printPromotionResult(result, flags);
+  } catch (e) { promotionFailure(e); }
+}
+
+async function rollbackCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) { console.error('rollback: missing <candidate-id>'); process.exit(1); }
+  const dir = promotionDirectory(flags);
+  try {
+    let id = files[0];
+    // A JSON path is accepted as a convenience; the journal still uses only
+    // the content-derived id, never a filename supplied by the caller.
+    if (!/^[0-9a-f]{64}$/.test(id) && existsSync(id)) id = candidateDigest(readCandidateJson(id));
+    const store = openPromotion(dir);
+    const result = await store.rollback(id, {
+      admission: { decision: 'rollback', by: flags.by, reason: flags.reason },
+    });
+    printPromotionResult(result, flags);
+  } catch (e) { promotionFailure(e); }
+}
+
+async function verifyCmd(args) {
+  const { flags, files } = parseFlags(args);
+  const dir = flags.promotion || files[0] || flags.store;
+  if (!dir) { console.error('verify: missing <promotion-dir>'); process.exit(1); }
+  try {
+    const store = openPromotion(dir);
+    const state = store.replay();
+    const result = {
+      ok: true,
+      format: 'eigenstate-promotion-replay-v1',
+      dir: store.dir,
+      records: state.records,
+      head: state.head,
+      current: state.current,
+      entries: state.entries,
+    };
+    if (flags.execute) {
+      if (!state.current) throw new PromotionError('verify --execute: the journal has no current candidate');
+      const candidate = store.readCandidate(state.current);
+      const behavior = await verifyCandidateBehavior(candidate, {
+        backend: flags.backend,
+        resolution: flags.resolution,
+      });
+      if (!behavior) throw new PromotionError('verify --execute: the current candidate has no behavior evidence');
+      result.behavior = behavior;
+    }
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    console.log(`promotion journal: ${state.records} record(s), head ${state.head}`);
+    console.log(`  current: ${state.current ?? '(none)'}`);
+    for (const entry of state.entries) {
+      console.log(`  ${entry.seq}. ${entry.op} ${entry.candidate} ← ${entry.previous ?? '(none)'}`);
+      console.log(`     ${entry.admission.by}: ${entry.admission.reason}`);
+    }
+    if (result.behavior) console.log(`  behavior: pass (${result.behavior.backend}, resolution ${result.behavior.resolution})`);
+  } catch (e) { promotionFailure(e); }
 }
 
 async function solveCmd(args) {

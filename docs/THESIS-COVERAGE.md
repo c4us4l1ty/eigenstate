@@ -21,11 +21,11 @@ identifying precisely what to retain, replace, introduce and defer."*
 | Command | Result |
 |---|---|
 | `npm ci --ignore-scripts` | 3 packages (`@rustbin` Cargo 1.88.0 + rustc 1.88.0 + rust-std), 0 vulnerabilities |
-| `npm test` (full suite, native parity included) | **473/473 pass** in ~113 s |
-| `npm run test:fast` (no toolchain path) | **325/325 pass** in ~26 s |
+| `npm test` (full suite, native parity included) | **500/500 pass** in ~137 s |
+| `npm run test:fast` (no toolchain path) | **346/346 pass** in ~30 s |
 | `node --test tests/certified_search.test.mjs tests/certified_parity.test.mjs` | **23/23 + 15/15 pass**, including HC4 feasible-point preservation and exact native certificate parity |
 | `npm run --silent cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml` | **22/22 pass** using npm `@rustbin` Cargo 1.88.0 |
-| `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines). Representative machine-specific run (2026-12-29): interpreter 2406.0 ms; Eigenstate native 4.52 ms and hand-written Rust 4.11 ms, both including process startup; propagator executions 117 → 18 with `@derive Memo` (interpreter A/B: 4825 → 2406 ms). Timings vary and are observations, not a speedup claim |
+| `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines). Representative machine-specific run (2026-12-29): interpreter 3076.4 ms; Eigenstate native 4.17 ms and hand-written Rust 4.12 ms, both including process startup; propagator executions 117 → 18 with `@derive Memo` (interpreter A/B: 5770 → 3076 ms). Timings vary and are observations, not a speedup claim |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |
 | CI (`.github/workflows/eigenstate.yml`) | Rust 1.83 fmt/clippy/`cargo test` + report-provenance assertions; Node 22 `npm ci && npm test`; dimension-refusal and orbital compile-and-run checks; Rust-only-baseline comparison |
 | GitHub Actions PR #25 | Both the Node-native and Rust 1.83 jobs pass on the push and pull-request runs, including report provenance and the Rust-only baseline comparison |
@@ -92,9 +92,9 @@ ARCHITECTURE-v1 §9.
 | Thesis element | Status | Evidence | What remains |
 |---|---|---|---|
 | Level 1 — algorithmic variation | done | spaces vary solver (`analytic` vs `rk4` vs `dormand_prince54`), steps, tolerances, sampling; certified branch-and-bound runs in **both** engines with exact certificate parity; subsample decodes positions instead of materializing (17^8 points, both engines) | — |
-| Level 2 — structural variation | spec'd | first structural candidate named (spatial partitioning, M5 gate c); falsifier pre-registered (no structural discovery on three workloads → demote I4) | witness schema; promotion gate (I7); the candidate itself |
+| Level 2 — structural variation | spec'd; foundation only | first structural candidate named (spatial partitioning, M5 gate c); falsifier pre-registered (no structural discovery on three workloads → demote I4); offline witness schema, I7 journal, and executable rollback fixtures are implemented | executable representation verifier, real-workload Crucible integration, and the candidate itself |
 | Level 3 — representational invention | research frontier, bounded | ARCHITECTURE-v1 §16 states it as a direction, never a promise; M7 carries no completion date | — |
-| Realization search vs representation change split; witness `(R1→R2, φ, D, ε)` | done as spec | ARCHITECTURE-v1 §2 (the thesis's "R as a search variable" split into two operations) and §8 I4; **Appendix B** is the worked example: Cartesian ↔ orbital elements with domain, conversion typing, error envelope, witness (differential grid + interval enclosure + φ digest) and admission rule | I4 implementation |
+| Realization search vs representation change split; witness `(R1→R2, φ, D, ε)` | done as spec; foundation implemented | ARCHITECTURE-v1 §2 and §8 I4; **Appendix B** is the worked example; `src/promotion.mjs` records canonical maps/domain/differential/bound evidence and origin/lineage, with an executable-verifier gate and offline promotion/rollback journal | executable representation verifier and structural candidate; I4 exit test remains open |
 | Representation changes require evidence, not marketing | done as spec | Appendix B closing rule: `representation_changed: Cartesian → elements, φ digest, max error 3.1e-9 km over D` — "a sentence a physicist can audit" | — |
 
 ### 1.7 §6 — law-oriented types
@@ -174,7 +174,7 @@ carried by ARCHITECTURE-v1 §0/§3/§16:
 | M2 resource-aware execution | measurement and benchmark-local calibration slices implemented; canonical model and per-class budgets open | `eigenstate measure` records whole-program T, observed RSS and four B definitions; Rust/C footprint profiles exist; `bench/orbital_calibration.mjs` records per-candidate samples and uncertainty and checks an affine model on disjoint candidates and later rounds; the canonical orbital cost model still has `calibration: none` |
 | M3 universal incremental | slice 1 implemented experimentally; architectural gate open | I2 slice 1 has projected per-search caches, evidence, and counters; slices 2–3 remain node-level memo and the broader cross-workload harness. The canonical-control falsifier remains triggered |
 | M4 laws and obligations | **all three slices done** | quantity/budget/law enforced with proof obligation recorded and undischarged; contract runtime-checked; static discharge for the arithmetic fragment shipped (`src/discharge.mjs`, `tests/proofs.test.mjs` witness-checks every proved clause) |
-| M5 representation evolution | not started | witness schema, promotion gate, first structural candidate |
+| M5 representation evolution | foundation started; exit gate open | witness schema, offline promotion gate/journal, and origin/lineage records exist; no structural candidate or executable representation verifier yet |
 | M6 adaptive systems | not started | behind I7 + I5 + Crucible driver |
 | M7 open-ended evolution | not started | "no completion date promised" |
 
