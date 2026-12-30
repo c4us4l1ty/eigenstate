@@ -28,6 +28,7 @@ identifying precisely what to retain, replace, introduce and defer."*
 | `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines). Representative machine-specific run (2026-12-29): interpreter 2406.0 ms; Eigenstate native 4.52 ms and hand-written Rust 4.11 ms, both including process startup; propagator executions 117 → 18 with `@derive Memo` (interpreter A/B: 4825 → 2406 ms). Timings vary and are observations, not a speedup claim |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |
 | CI (`.github/workflows/eigenstate.yml`) | Rust 1.83 fmt/clippy/`cargo test` + report-provenance assertions; Node 22 `npm ci && npm test`; dimension-refusal and orbital compile-and-run checks; Rust-only-baseline comparison |
+| GitHub Actions PR #25 | Both the Node-native and Rust 1.83 jobs pass on the push and pull-request runs, including report provenance and the Rust-only baseline comparison |
 
 Numbers move with the suites; re-run before quoting. Nothing here claims a
 speedup over optimized Rust: the Crucible's Rust counterpart is rustc output of
