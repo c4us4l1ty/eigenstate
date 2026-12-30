@@ -400,7 +400,7 @@ export function classifyBackendKind(spec, kind) {
 // gap is a refusal with its own reason, reported before any Rust toolchain is
 // involved, in the same list as every other refusal.
 const CERTIFY_BIN_OPS = new Set(['+', '-', '*', '/', '<', '<=', '>', '>=', '==', '!=', '&&', '||']);
-const CERTIFY_CALLS = new Set(['abs', 'min', 'max', 'sqrt', 'pow']);
+const CERTIFY_CALLS = new Set(['abs', 'min', 'max', 'sqrt', 'pow', 'exp', 'log', 'sin', 'cos']);
 
 function certifyNativeBlockers(ast, node) {
   const decls = ast.decls || [];
@@ -466,7 +466,7 @@ function certifyNativeBlockers(ast, node) {
         return walk(e.expr, where);
       case 'Call': {
         const callee = e.callee && e.callee.kind === 'Ident' ? e.callee.name : null;
-        if (!callee || !CERTIFY_CALLS.has(callee)) return bad(where, `${callee || 'a call'}(...) (the enclosure covers abs, min, max, sqrt and pow)`);
+        if (!callee || !CERTIFY_CALLS.has(callee)) return bad(where, `${callee || 'a call'}(...) (the enclosure covers abs, min, max, sqrt, pow, exp, log, sin and cos)`);
         if (callee === 'pow') {
           const ex = (e.args || [])[1];
           if (!ex || ex.kind !== 'Number' || !Number.isInteger(ex.value)) {

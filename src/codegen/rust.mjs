@@ -26,6 +26,7 @@ import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { HC4_ROUNDS } from '../hc4.mjs';
+import { FDLIBM_RUST } from './fdlibm.mjs';
 
 const RUST_KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern',
@@ -144,6 +145,15 @@ export function compileRust(ast, options = {}) {
   const constraints = new Map(module.constraints.map((c) => [c.name, c]));
   const records = module.records;
   const searches = module.searches;
+  // Math.exp/log/sin/cos are the interpreter's scalar semantics. Rust's std
+  // libm is not bit-identical to V8's fdlibm, so lower those four builtins to
+  // the embedded translation rather than silently changing point evaluation.
+  // The IR walk also covers user transforms and constraints, not just the
+  // certified-search expressions below.
+  let needsFdlibm = false;
+  walkIr(module, (node) => {
+    if (node.k === 'builtin' && ['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
+  });
   if (measurePerConfig && searches.some((search) => search.strategy === 'certify')) {
     throw new Error('codegen: measurePerConfig is available only for grid and subsample searches; certified searches have no configuration timing record');
   }
@@ -246,6 +256,10 @@ export function compileRust(ast, options = {}) {
   // right answer — the name is generated, not written by the author.
   lines.push('#![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]');
   lines.push('');
+  if (needsFdlibm) {
+    lines.push(FDLIBM_RUST);
+    lines.push('');
+  }
   if (anyNativeReuse) {
     lines.push('fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {');
     lines.push('    let hits: usize = stats.iter().map(|s| s.0).sum();');
@@ -384,7 +398,7 @@ export function compileRust(ast, options = {}) {
         return `(${args[0]}).powf(${args[1]} as f64)`;
       }
       case 'sin': case 'cos': case 'exp': case 'log':
-        return `(${args[0]}).${name}()`;
+        return `eig_fdlibm::${name}(${args[0]})`;
       case 'print': return `{ let __es_p = ${args[0]}; println!("{}", __es_p); __es_p }`;
       default:
         throw new Error(`codegen: builtin '${name}' has no native lowering`);
@@ -912,7 +926,7 @@ export function compileRust(ast, options = {}) {
   // Interval arithmetic and the branch-and-bound machinery, emitted only for
   // programs that certify (docs/ESIR-v0.2.md §1.13).
   if (searches.some((d) => d.strategy === 'certify')) {
-    for (const line of certifyPrelude()) lines.push(line);
+    for (const line of certifyPrelude(needsFdlibm)) lines.push(line);
     for (const line of certifyHc4Prelude()) lines.push(line);
     for (const line of certifyHelpers()) lines.push(line);
     lines.push('');
@@ -1431,7 +1445,7 @@ function dimValues(dim, resolution) {
 // compares the whole record rather than a rounded summary.
 
 /** Interval arithmetic, coordinates, three-valued logic, heap — emitted once. */
-function certifyPrelude() {
+function certifyPrelude(needsFdlibm = false) {
   const L = [];
   L.push('#[derive(Clone, Copy, Debug)]');
   L.push('struct EigIv { lo: f64, hi: f64 }');
@@ -1473,6 +1487,60 @@ function certifyPrelude() {
   L.push('    if a.hi < 0.0 { return EigIv::whole(); }');
   L.push('    EigIv::new(a.lo.sqrt().next_down(), a.hi.sqrt().next_up())');
   L.push('}');
+  if (needsFdlibm) {
+    // Keep these operations in the same order as src/interval.mjs.  In
+    // particular, an uncertain phase containment widens to +/-1 instead of
+    // risking the loss of an interior extremum at a rounded pi edge.
+    L.push('fn eig_down_to(x: f64) -> f64 { if x == 0.0 || !x.is_finite() { x } else { x.next_down() } }');
+    L.push('fn eig_up_to(x: f64) -> f64 { if x == 0.0 || !x.is_finite() { x } else { x.next_up() } }');
+    L.push('fn eig_phase_contains(lo: f64, hi: f64, phase: f64, period: f64) -> bool {');
+    L.push('    if !lo.is_finite() || !hi.is_finite() { return true; }');
+    L.push('    let q_lo = (lo - phase) / period; let q_hi = (hi - phase) / period;');
+    L.push('    let limit = 1125899906842624.0f64; // 2^50');
+    L.push('    if !q_lo.is_finite() || !q_hi.is_finite() || q_lo.abs() > limit || q_hi.abs() > limit { return true; }');
+    L.push('    let first = q_lo.floor() - 2.0; let last = q_hi.ceil() + 2.0;');
+    L.push('    if last - first > 16.0 { return true; }');
+    L.push('    let period_iv = EigIv::new(period.next_down(), period.next_up());');
+    L.push('    let phase_iv = if phase == 0.0 { EigIv::point(0.0) } else { EigIv::new(phase.next_down(), phase.next_up()) };');
+    L.push('    let mut k = first;');
+    L.push('    while k <= last {');
+    L.push('        let point = eig_iv_add(phase_iv, eig_iv_scale(period_iv, k));');
+    L.push('        if !(point.hi < lo || point.lo > hi) { return true; }');
+    L.push('        k += 1.0;');
+    L.push('    }');
+    L.push('    false');
+    L.push('}');
+    L.push('fn eig_iv_exp(a: EigIv) -> EigIv {');
+    L.push('    if a.lo.is_nan() || a.hi.is_nan() { return EigIv::whole(); }');
+    L.push('    EigIv::new(eig_down_to(eig_fdlibm::exp(a.lo)), eig_up_to(eig_fdlibm::exp(a.hi)))');
+    L.push('}');
+    L.push('fn eig_iv_log(a: EigIv) -> EigIv {');
+    L.push('    if a.lo.is_nan() || a.hi.is_nan() || a.hi <= 0.0 { return EigIv::whole(); }');
+    L.push('    let hi = eig_up_to(eig_fdlibm::log(a.hi));');
+    L.push('    if a.lo <= 0.0 { return EigIv::new(f64::NEG_INFINITY, hi); }');
+    L.push('    EigIv::new(eig_down_to(eig_fdlibm::log(a.lo)), hi)');
+    L.push('}');
+    L.push('fn eig_iv_sin(a: EigIv) -> EigIv {');
+    L.push('    if a.lo.is_nan() || a.hi.is_nan() { return EigIv::whole(); }');
+    L.push('    let two_pi = 2.0 * std::f64::consts::PI;');
+    L.push('    if !a.lo.is_finite() || !a.hi.is_finite() || a.hi - a.lo >= two_pi { return EigIv::new(-1.0, 1.0); }');
+    L.push('    let x = eig_fdlibm::sin(a.lo); let y = eig_fdlibm::sin(a.hi);');
+    L.push('    let mut lo = x.min(y); let mut hi = x.max(y);');
+    L.push('    if eig_phase_contains(a.lo, a.hi, std::f64::consts::PI / 2.0, two_pi) { hi = 1.0; }');
+    L.push('    if eig_phase_contains(a.lo, a.hi, -std::f64::consts::PI / 2.0, two_pi) { lo = -1.0; }');
+    L.push('    EigIv::new(eig_down_to(lo), eig_up_to(hi))');
+    L.push('}');
+    L.push('fn eig_iv_cos(a: EigIv) -> EigIv {');
+    L.push('    if a.lo.is_nan() || a.hi.is_nan() { return EigIv::whole(); }');
+    L.push('    let two_pi = 2.0 * std::f64::consts::PI;');
+    L.push('    if !a.lo.is_finite() || !a.hi.is_finite() || a.hi - a.lo >= two_pi { return EigIv::new(-1.0, 1.0); }');
+    L.push('    let x = eig_fdlibm::cos(a.lo); let y = eig_fdlibm::cos(a.hi);');
+    L.push('    let mut lo = x.min(y); let mut hi = x.max(y);');
+    L.push('    if eig_phase_contains(a.lo, a.hi, 0.0, two_pi) { hi = 1.0; }');
+    L.push('    if eig_phase_contains(a.lo, a.hi, std::f64::consts::PI, two_pi) { lo = -1.0; }');
+    L.push('    EigIv::new(eig_down_to(lo), eig_up_to(hi))');
+    L.push('}');
+  }
   // `x * x` is a square, not two independent factors: the dependency problem
   // costs pruning power (and a negative lower bound) exactly as it does in
   // src/certify.mjs, which has the same case.
@@ -1962,6 +2030,10 @@ function ivExprGen(where) {
         if (name === 'min') return `eig_iv_min(${gen(node.args[0])}, ${gen(node.args[1])})`;
         if (name === 'max') return `eig_iv_max(${gen(node.args[0])}, ${gen(node.args[1])})`;
         if (name === 'sqrt') return `eig_iv_sqrt(${gen(node.args[0])})`;
+        if (name === 'exp') return `eig_iv_exp(${gen(node.args[0])})`;
+        if (name === 'log') return `eig_iv_log(${gen(node.args[0])})`;
+        if (name === 'sin') return `eig_iv_sin(${gen(node.args[0])})`;
+        if (name === 'cos') return `eig_iv_cos(${gen(node.args[0])})`;
         if (name === 'pow') {
           const k = foldedIrNumber(node.args[1]);
           if (k === null || !Number.isInteger(k)) throw new Error('codegen: certify enclosure needs a literal integer exponent for pow');

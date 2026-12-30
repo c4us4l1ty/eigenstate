@@ -218,12 +218,13 @@ box splitting, the same best-first heap and the same stopping rule, and
 `tests/certified_parity.test.mjs` compares the two certificates field by field —
 status, gap, boxes, splits, evaluations, prunes, incumbent and claim sentence.
 Two engines that proved different bounds and both called them proven would be
-worse than one engine that proved anything. What the emitted backend still
-refuses, by name and before a toolchain is involved, is the part of a proof it
-cannot carry: a discrete dimension, a second objective, and objectives using
-`exp`/`log`/`sin`/`cos`, which the interpreter encloses and the emitted backend
-does not (its libm is not the interpreter's, and two one-ulp disagreements would
-be two different "proven" gaps).
+worse than one engine that proved anything. The emitted backend also carries
+`exp`/`log`/`sin`/`cos`: its generated Rust embeds the V8 fdlibm translation used
+by the interpreter instead of calling the host libm, and the certified parity
+suite includes scalar and enclosure cases for all four. What it still refuses,
+by name and before a toolchain is involved, is the part of a proof it cannot
+carry: a discrete dimension, a second objective, a user function in the enclosed
+expression, or a builtin outside the supported interval set.
 
 There are two backends, and the second one exists to test the first's claim. The
 Rust backend lowers spaces, constraints, profiles, records, functions, tasks,

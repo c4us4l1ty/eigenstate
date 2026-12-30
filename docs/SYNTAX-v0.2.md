@@ -722,7 +722,7 @@ interpreter does (`tests/certified_parity.test.mjs`). Its subset is smaller, and
 ```
 search strategy 'certify': dimension 'kind' of space 's' is enum (the emitted enclosure carries real and integer coordinates only)
 search strategy 'certify': 2 objectives (an enclosure bounds one objective; a second would need its own search)
-search strategy 'certify': exp(...) (the enclosure covers abs, min, max, sqrt and pow) in the objective
+search strategy 'certify': floor(...) (the enclosure covers abs, min, max, sqrt, pow, exp, log, sin and cos) in the objective
 ```
 
 The refusal is a statement about the *emitted* engine, not about the language:

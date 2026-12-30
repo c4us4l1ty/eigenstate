@@ -370,6 +370,24 @@ test('native: floating-point printing matches the interpreter byte for byte', as
   assert.deepEqual(native.slice(8, 11), ['inf', '-inf', 'NaN']);
 });
 
+test('native: transcendental builtins retain the interpreter scalar semantics', async () => {
+  const src = `
+    fn main {
+        print exp(-3.2)
+        print exp(1.0)
+        print log(0.1)
+        print sin(0.1)
+        print cos(0.1)
+        print sin(1.5707963267948966)
+        print cos(1000000.1)
+    }
+  `;
+  const interp = (await interpStdout(src)).map((l) => l.trimEnd());
+  const built = compileEs(src, { name: 'fdlibm_parity' });
+  const native = runBinary(built.binary).split('\n').filter((l) => l !== '').map((l) => l.trimEnd());
+  assert.deepEqual(native, interp);
+});
+
 test('native+bool: a bool dimension enumerates [false, true] in both engines', async () => {
   const src = `
     space s { b: bool }

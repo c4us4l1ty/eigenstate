@@ -454,6 +454,28 @@ test('interval: the transcendental enclosures contain every value in the box', a
   assert.equal(expI(iv(-Infinity, 0)).lo, 0);
 });
 
+test('interval: trigonometric critical-point edges remain enclosed', async () => {
+  const { sinI, cosI, iv, nextUp, nextDown } = await import('../src/interval.mjs');
+  const twoPi = 2 * Math.PI;
+  for (const [fn, enclose, phase] of [
+    [Math.sin, sinI, Math.PI / 2],
+    [Math.sin, sinI, -Math.PI / 2],
+    [Math.cos, cosI, 0],
+    [Math.cos, cosI, Math.PI],
+  ]) {
+    for (const k of [-3, -1, 0, 1, 3]) {
+      const critical = phase + k * twoPi;
+      const box = iv(nextDown(critical), nextUp(critical));
+      const enclosed = enclose(box);
+      for (const x of [box.lo, critical, box.hi]) {
+        const value = fn(x);
+        assert.ok(value >= enclosed.lo && value <= enclosed.hi,
+          `${fn.name}(${x}) outside [${enclosed.lo}, ${enclosed.hi}]`);
+      }
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Constraint propagation (src/certify.mjs narrowBox, splitAt)
 // ---------------------------------------------------------------------------

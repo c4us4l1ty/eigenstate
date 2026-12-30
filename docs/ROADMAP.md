@@ -1046,8 +1046,21 @@ interpreter and emitted Rust certificates to agree exactly. The same bowl with
 budget 4 reports `certified_gap` 0.3125 with incumbent 0.3125; `x > 2` over
 `[0, 1]` remains `proven_infeasible` in one box. This is a pruning improvement,
 not a measured wall-clock speedup or a general proof for arbitrary expressions.
-The next inverse-rule extensions are additional builtin enclosures
-and a shared native transcendental enclosure, not a claim of open-ended evolution.
+The next inverse-rule extensions are additional builtin enclosures. The shared
+native transcendental enclosure is recorded in the following entry, not treated
+as a claim of open-ended evolution.
+
+### 2026-12-29 — native transcendental scalar and certificate parity
+
+The emitted Rust backend now lowers `exp`, `log`, `sin` and `cos` in both exact
+evaluation and certified interval enclosures. `src/codegen/fdlibm.mjs` embeds the
+V8 fdlibm translation used by the interpreter rather than relying on the host
+Rust libm; the trigonometric phase test is conservative when a critical point
+cannot be placed unambiguously. `tests/native_parity.test.mjs` covers the
+known one-ulp scalar cases, `tests/certified_parity.test.mjs` compares complete
+certificates for all four builtins, and `tests/certified_search.test.mjs` adds
+critical-point edge containment checks. This closes the native transcendental
+asymmetry; it does not advance the M5 representation-evolution or I4/I7 gates.
 
 ## Working order
 
@@ -1064,10 +1077,10 @@ interpreter, so the one guarantee in the system is not interpreter-only, plus
 constraint propagation and enclosures for the rest of the builtin surface
 (`exp`, `sin`, `cos`, `log`) — **the first two are done**: the emitted backend
 runs branch and bound and proves the same bound (`certified_parity.test.mjs`),
-and the interpreter encloses `exp`/`log`/`sin`/`cos` (the backend refuses those
-by name until one enclosure implementation is shared, because two libms would
-mean two different "proven" gaps); constraints now narrow boxes as well as
-pruning them (box consistency, both engines, reported as `narrowed`) — HC4
+and both engines enclose `exp`/`log`/`sin`/`cos` through the embedded V8 fdlibm
+scalar translation and matching outward-rounding rules; constraints now narrow
+boxes as well as pruning them (box consistency, both engines, reported as
+`narrowed`) — HC4
 inverse propagation is now implemented for the supported arithmetic subset in
 both engines, with unsupported forms still on the forward path; (b) a
 backend that is not Rust, now that the IR is actually sufficient — **the first
