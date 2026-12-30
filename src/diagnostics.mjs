@@ -46,6 +46,7 @@ export const CODES = Object.freeze({
   ES0405: { category: 'contracts', summary: 'a contract names no function, an unknown one, or a second contract for the same function' },
   ES0407: { category: 'store', summary: 'a store record holds a value the chain cannot encode (only int, bool, string)' },
   ES0408: { category: 'costs', summary: 'a cost model claims a calibration without its measurement provenance, or declares provenance beside calibration "none"' },
+  ES0409: { category: 'costs', summary: 'an objective named `energy` has no calibrated model: energy is measured, never declared' },
   // proofs (a warning, not a refusal: the analysis covers a fragment, and the
   // runtime check still enforces the clause)
   ES0406: { category: 'proofs', summary: 'a clause or invariant is false for every input in the analysed domain' },
@@ -106,6 +107,7 @@ const RULES = [
   // identically; a real has no text form they agree on (src/store.mjs).
   [/^store '.*record '.*': a store holds/, 'ES0407'],
   [/^cost model '[^']*': (calibration '[^']*' is a measured claim|'unit' must be|'calibration' must be|'samples' must be|'uncertainty' must be|declares measurement metadata)/, 'ES0408'],
+  [/^objective 'energy' has no calibrated model/, 'ES0409'],
   [/reserved 'eig_'|reserved for the native backend/, 'ES0701'],
   [/no engine executes|no execution mode/, 'ES0601'],
   [/^operator |^unary |requires numbers|may complete without returning|non-boolean|cannot compare|used where|void/, 'ES0301'],

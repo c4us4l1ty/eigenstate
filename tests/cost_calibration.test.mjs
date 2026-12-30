@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
+import { fixFrom } from '../src/diagnostics.mjs';
 import { buildEsir, describeEsir } from '../src/esir.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
@@ -191,4 +192,38 @@ eigenstate { space s cost m minimize cfg.x as err strategy grid mode one }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+// I5's other half: an objective named `energy` has no calibrated model in
+// v0.2. Energy is *measured*, never declared, and the repository ships no
+// energy measurement profile (`src/measure.mjs` deliberately emits none), so
+// the checker refuses the objective by name with the fix — rather than letting
+// it surface as a bare "unbound identifier 'energy'" that reads like a typo.
+test('I5: `minimize energy` is refused by name, with the fix', () => {
+  const src = `
+    cost ops { unit: "abstract_ops" calibration: "none" }
+    space s { x: real in [0.0, 1.0] }
+    eigenstate {
+        space s
+        cost ops
+        minimize energy as e
+        strategy grid
+        mode one
+    }`;
+  const result = checkProgram(parse(src));
+  assert.equal(result.errors.length, 1, `expected one refusal, got ${JSON.stringify(result.errors)}`);
+  const message = typeof result.errors[0] === 'string' ? result.errors[0] : result.errors[0].message;
+  assert.match(message, /objective 'energy' has no calibrated model/);
+  assert.match(message, /measured, not declared/);
+  assert.match(message, /no energy measurement profile/);
+  assert.match(message, /ARCH §8 I5/, 'the refusal must name the decision it enforces');
+  assert.match(message, /logical-work cost/, 'the refusal must say what to do instead');
+  assert.equal(codeFor(message), 'ES0409');
+  assert.match(fixFrom(message), /cost ops \{/,
+    'the machine-readable fix must be the declaration the author can paste');
+
+  // The same program with a declared logical-work objective checks cleanly:
+  // the refusal is about the objective, not about the search.
+  const ok = src.replace('minimize energy as e', 'minimize cfg.x as e');
+  assert.deepEqual(checkProgram(parse(ok)).errors, []);
 });

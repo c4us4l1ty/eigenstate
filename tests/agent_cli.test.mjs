@@ -208,6 +208,7 @@ test('agent: diagnostic codes are stable, documented and used consistently', () 
   assert.deepEqual([...documented].sort(), [...declared].sort());
 
   // Messages the checker really emits map to the codes the table promises.
+  assert.equal(codeFor("objective 'energy' has no calibrated model: energy is measured, not declared"), 'ES0409');
   assert.equal(codeFor("unbound identifier 'x'"), 'ES0201');
   assert.equal(codeFor("duplicate space 's'"), 'ES0205');
   assert.equal(codeFor("operator '+': dimension mismatch — real<L> and real<T> cannot be combined"), 'ES0302');
