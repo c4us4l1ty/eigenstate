@@ -4,6 +4,7 @@
 // execution semantics.
 
 import { contractMessage } from './contract.mjs';
+import { bitsForType } from './thermo.mjs';
 import { headAsInt } from './store.mjs';
 
 // ---------------------------------------------------------------------------
@@ -344,11 +345,19 @@ export class ReturnSignal {
 export async function evalStmt(node, env, services, rt) {
   switch (node.kind) {
     case 'Let': {
-      env[node.name] = copyValue(await evalExpr(node.expr, env, services, rt));
+      // A `let` that runs again in the same frame — the ordinary case inside a
+      // loop body — destroys the value the previous iteration bound. A fresh
+      // binding destroys nothing, so the first pass is free.
+      const rebinding = Object.hasOwn(env, node.name);
+      const value = copyValue(await evalExpr(node.expr, env, services, rt));
+      if (rebinding) rt.recordRebind(node);
+      env[node.name] = value;
       return null;
     }
     case 'Assign': {
-      env[node.name] = copyValue(await evalExpr(node.expr, env, services, rt));
+      const value = copyValue(await evalExpr(node.expr, env, services, rt));
+      rt.recordRebind(node);
+      env[node.name] = value;
       return null;
     }
     case 'IndexAssign': {
@@ -357,6 +366,8 @@ export async function evalStmt(node, env, services, rt) {
       const value = await evalExpr(node.expr, env, services, rt);
       checkIndex(target, idx, Array.isArray(target) ? target.length : 0);
       target[idx] = value;
+      // Writing an element destroys the element that was there.
+      rt.recordRebind(node);
       return null;
     }
     case 'ExprStmt':
@@ -618,7 +629,13 @@ export class Runtime {
     this.observations = new Map(); // observation id -> pairs
     this.budgets = new Map();      // budget declarations
     // thermodynamic accounting accumulators
-    this.thermo = { ops: 0, bitsErased: 0, minHeat: 0, measured: 0, T: 300 };
+    this.thermo = {
+      ops: 0, bitsErased: 0, minHeat: 0, measured: 0, T: 300,
+      // Where the erasures came from, and how many sites could not be charged.
+      // A site whose declared type is unknown is *reported*, never guessed: the
+      // accounting is only worth printing if a gap is visible.
+      sites: { rebind: 0, admit: 0, refuse: 0, unaccounted: 0 },
+    };
   }
 
   lookupFn(name) { return this.fns.get(name); }
@@ -633,10 +650,42 @@ export class Runtime {
   }
 
   // ---- thermodynamic accounting ----
+  /**
+   * Bits destroyed by the write this node performs, from the declared type the
+   * checker attached (`node._erasureType`) and, failing that, the declared type
+   * of the binding (`node._type`). Returns 0 and records an unaccounted site
+   * when neither is known: a guessed width would be a number with no meaning.
+   */
+  erasureBits(node) {
+    const type = node?._erasureType ?? node?._type ?? null;
+    if (type === null || type === undefined) return null;
+    try {
+      return bitsForType(type, this.records);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Charge one destructive write. A site whose width cannot be derived is
+   * counted as unaccounted with 0 bits — never guessed — so the report can say
+   * "this number is short" instead of quietly being wrong.
+   */
+  recordRebind(node) {
+    const bits = this.erasureBits(node);
+    if (bits === null) {
+      this.recordErasure(0, this.thermo.T, 'unaccounted');
+      return;
+    }
+    this.recordErasure(bits, this.thermo.T, 'rebind');
+  }
+
   // Count an irreversible erasure of `bits` bits at temperature T.
-  recordErasure(bits, T = this.thermo.T) {
+  recordErasure(bits, T = this.thermo.T, site = 'rebind') {
     this.thermo.ops += 1;
     this.thermo.bitsErased += bits;
+    if (site === 'unaccounted') this.thermo.sites.unaccounted += 1;
+    else if (Object.hasOwn(this.thermo.sites, site)) this.thermo.sites[site] += 1;
     // Landauer minimum heat: k_B * T * ln(2) per bit
     const kB = 1.380649e-23;
     this.thermo.minHeat += bits * kB * T * Math.LN2;
@@ -649,14 +698,14 @@ export class Runtime {
     // The admitted name is also bound in the current environment, matching
     // the checker's model (`admit x = e` behaves like a let with evidence).
     if (env) env[node.name] = value;
-    this.recordErasure(1); // admitting a new fact erases the "unknown" state
+    this.recordErasure(1, this.thermo.T, 'admit'); // admitting a fact erases the "unknown" state
     return value;
   }
 
   async refuse(node, env, services) {
     const value = await evalExpr(node.expr, env, services, this);
     this.refused.push({ name: node.name, value, reason: node.reason });
-    this.recordErasure(1);
+    this.recordErasure(1, this.thermo.T, 'refuse');
     return value;
   }
 

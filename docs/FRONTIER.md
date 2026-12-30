@@ -354,7 +354,11 @@ substrate property we build toward, never a result we report.
   witness, and promotion refuses it (§7 slices).
 - **Landauer accounting, bounded.** §5 gives the numbers. Language-level
   content: count *logical* erasures where syntactically visible (dead-value
-  overwrite; `src/thermo.mjs` + 2501’s experiment), report the
+  overwrite; `src/thermo.mjs` + 2501’s experiment) — **done 2026-12-30** for the
+  counting half: widths come from the declared type under an explicit
+  `calibration: "declared-width"`, sites that cannot be typed are reported as
+  unaccounted rather than guessed, and the old value-magnitude heuristic
+  (`ceil(log2(|v|+2))`, never called) is gone. Report the
   Landauer-equivalent next to measured energy with the floor label, and let
   the search minimise erasures **only** under a calibrated model (I5:
   `minimize energy` is refused by name with its fix — `ES0409`, 2026-12-30 — because energy is measured and no energy measurement profile exists).
