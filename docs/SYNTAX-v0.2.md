@@ -690,13 +690,17 @@ eigenstate {
   lower bound, and the report carries the **gap** between that bound and the
   incumbent: `certified_gap`. The claim is then "nothing beats this by more than
   `<gap>`", which is worse than the tolerance and is reported as such.
-- Constraints also **narrow** a box before anything is sampled in it: each
-  dimension is bisected and a half whose constraints are definitely false is
-  discarded (up to six halvings per dimension), so the work goes into the part of
-  the box that could still contain the answer. A half is dropped only on the same
-  evidence that prunes a box, so no feasible configuration is lost. The report
-  counts these as `narrowed`, separately from `pruned_infeasible` (boxes killed
-  outright).
+- Constraints also **narrow** a box before anything is sampled in it. A separate
+  HC4-style inverse pass first handles arithmetic comparisons over numeric `cfg`
+  variables, constants, unary minus, `+`, `-`, `*`, `/`, and squares; unsupported
+  boolean, profile, and builtin forms remain on the forward path. Every inverse
+  result is intersected with the current enclosure, and an unknown operation
+  leaves the box unchanged. A forward box-consistency pass then bisects each
+  dimension and discards a half whose constraints are definitely false (up to six
+  halvings per dimension). The report counts bisection halvings as `narrowed`
+  and inverse coordinate tightenings as `revised`, separately from
+  `pruned_infeasible` (boxes killed outright). Both engines run the same passes
+  in the same order.
 - `proven_infeasible` / `no_feasible_point_found` distinguish "the constraints
   admit nothing anywhere" (a proof) from "the budget ran out before finding
   anything" (not a proof). Collapsing those two into one empty result would be
@@ -718,7 +722,7 @@ interpreter does (`tests/certified_parity.test.mjs`). Its subset is smaller, and
 ```
 search strategy 'certify': dimension 'kind' of space 's' is enum (the emitted enclosure carries real and integer coordinates only)
 search strategy 'certify': 2 objectives (an enclosure bounds one objective; a second would need its own search)
-search strategy 'certify': exp(...) (the enclosure covers abs, min, max, sqrt and pow) in the objective
+search strategy 'certify': floor(...) (the enclosure covers abs, min, max, sqrt, pow, exp, log, sin and cos) in the objective
 ```
 
 The refusal is a statement about the *emitted* engine, not about the language:

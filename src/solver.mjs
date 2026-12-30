@@ -17,6 +17,7 @@ import { ESIR_VERSION } from './esir.mjs';
 import { foldConstant } from './fold.mjs';
 import { effectiveBudget, budgetMessage } from './budget.mjs';
 import { analyzeProgramReuse, constraintReusePlan } from './constraint-reuse.mjs';
+import { encodeAstPredicate, hc4Box, HC4_ROUNDS } from './hc4.mjs';
 
 // ---------------------------------------------------------------------------
 // Dimension sampling / enumeration
@@ -523,6 +524,18 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
   const constraintLines = constraintNames.reduce(
     (n, name) => n + ((rt.constraints.get(name) || { body: [] }).body || []).length, 0);
 
+  // HC4 is an optimization over a deliberately small arithmetic subset.  A
+  // predicate outside that subset is omitted here, not approximated: the
+  // forward refutation and bisection passes below still cover it.
+  const hc4Predicates = constraintLines > 0
+    ? constraintNames.flatMap((name) => (rt.constraints.get(name)?.body || [])
+      .map((line) => encodeAstPredicate(line, dims))
+      .filter(Boolean))
+    : [];
+  const hc4 = hc4Predicates.length > 0
+    ? (box) => hc4Box(box, hc4Predicates, dims, HC4_ROUNDS)
+    : null;
+
   const outcome = await branchAndBound(dims, {
     tolerance: strategy.tolerance,
     budget: strategy.budget,
@@ -532,6 +545,7 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
     enclose: encloseObjective,
     refutable,
     narrowRounds: constraintLines > 0 ? NARROW_ROUNDS : 0,
+    hc4,
   });
 
   return {

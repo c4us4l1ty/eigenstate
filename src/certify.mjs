@@ -504,12 +504,11 @@ export function splitAt(box, i) {
  * is exactly the kind of evidence the search already trusts for pruning, so it is
  * spent here instead: bisect a dimension, refute a half, keep the other.
  *
- * This is **box consistency**, not HC4. It uses only the forward enclosure and
- * the three-valued refutation the search already computes — no inverse operators,
- * so no new way to be unsound — and it narrows by halving, so the box count
- * improves by the depth it saves rather than by a single inverse pass. Full
- * inverse (HC4-revise) propagation is stronger and is listed as future work in
- * docs/ESIR-v0.2.md §1.13; what is claimed here is exactly this loop.
+ * This function is the forward-only **box consistency** pass. It uses only the
+ * forward enclosure and the three-valued refutation the search already computes
+ * — no inverse operators, so no new way to be unsound — and narrows by halving.
+ * HC4-style inverse propagation is a separate pass in `src/hc4.mjs`, run before
+ * this loop by `branchAndBound`; the two counters are reported separately.
  *
  * Soundness: a half is discarded *only* when some constraint line is definitely
  * false over it, which is the same rule `refutable` applies one level up. So the
@@ -661,16 +660,29 @@ export async function branchAndBound(dims, opts) {
   let evaluated = 0;
   let exhausted = false;
   let narrowed = 0;
+  let revised = 0;
   // A search with no constraint lines has nothing to propagate: every half would
   // be "not refuted" and the loop would spend enclosure work to learn nothing.
   const narrowRounds = opts.narrowRounds ?? 0;
 
   const narrow = (box) => {
-    if (narrowRounds <= 0) return { box, ok: true };
-    const r = narrowBox(box, refutable, narrowRounds);
-    if (r === null) return { box, ok: false };
-    narrowed += r.narrowed;
-    return { box: r.box, ok: true };
+    let cur = box;
+    // HC4 and bisection are separate passes.  Both use the same forward
+    // refutation rule, and both engines must run them in this order to produce
+    // the same certificate.
+    if (opts.hc4) {
+      const r = opts.hc4(cur);
+      if (!r || !r.box) return { box: cur, ok: false };
+      cur = r.box;
+      revised += r.revised || 0;
+    }
+    if (narrowRounds > 0) {
+      const r = narrowBox(cur, refutable, narrowRounds);
+      if (r === null) return { box: cur, ok: false };
+      cur = r.box;
+      narrowed += r.narrowed;
+    }
+    return { box: cur, ok: true };
   };
 
   const consider = async (cfg) => {
@@ -713,15 +725,17 @@ export async function branchAndBound(dims, opts) {
 
   // Narrow first, then sample: a point sampled in a half the constraints have
   // already refuted is an evaluation spent on a configuration that cannot be
-  // returned.
+  // returned.  If inverse propagation proves the root empty, do not sample or
+  // put the original box back into the proof queue.
   const rootNarrowed = narrow(initialBox(dims));
-  const root = rootNarrowed.box;
-  for (const cfg of sampleConfigs(dims, root)) await consider(cfg);
-
+  const root = rootNarrowed.ok ? rootNarrowed.box : initialBox(dims);
   const heap = new MinHeap();
-  if (!root.every(isSettled)) {
-    const b = bounds(root);
-    heap.push(b.floor, { box: root, upper: b.upper });
+  if (rootNarrowed.ok) {
+    for (const cfg of sampleConfigs(dims, root)) await consider(cfg);
+    if (!root.every(isSettled)) {
+      const b = bounds(root);
+      heap.push(b.floor, { box: root, upper: b.upper });
+    }
   }
 
   while (heap.size > 0) {
@@ -781,6 +795,9 @@ export async function branchAndBound(dims, opts) {
       // box was ever sampled — the difference between pruning and narrowing,
       // reported rather than folded into `pruned_infeasible`.
       narrowed,
+      // Coordinate tightenings performed by inverse (HC4-style) propagation.
+      // This is intentionally separate from `narrowed`, which counts halvings.
+      revised,
       status,
     },
   };

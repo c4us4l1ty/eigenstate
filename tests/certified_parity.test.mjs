@@ -180,6 +180,24 @@ const PROGRAMS = {
       strategy certify 0.001
       mode one
     }`,
+  // These include the historical one-ulp Rust-std differences at exp(-3.2)
+  // and cos(0.1), as well as an interior sine maximum and a logarithmic box.
+  'exp scalar evaluation and enclosure': `
+    space s { x: real in [-3.2, -3.2] }
+    eigenstate { space s minimize exp(cfg.x) as err strategy certify 0.0001 mode one }`,
+  'log scalar evaluation and enclosure': `
+    space s { x: real in [0.5, 4.0] }
+    eigenstate { space s minimize log(cfg.x) as err strategy certify 0.0001 mode one }`,
+  'sin scalar evaluation and interior critical point': `
+    space s { x: real in [0.0, 3.2] }
+    eigenstate { space s maximize sin(cfg.x) as gain strategy certify 0.0001 mode one }`,
+  'cos scalar evaluation and enclosure': `
+    space s { x: real in [0.1, 0.1] }
+    eigenstate { space s maximize cos(cfg.x) as gain strategy certify 0.0001 mode one }`,
+  'transcendental constraint uses the same forward enclosure': `
+    space s { x: real in [0.0, 3.2] }
+    constraint wave { sin(cfg.x) >= 0.5 }
+    eigenstate { space s subject to [wave] minimize cfg.x as err strategy certify 0.0001 mode one }`,
 };
 
 for (const [name, src] of Object.entries(PROGRAMS)) {
@@ -192,6 +210,23 @@ for (const [name, src] of Object.entries(PROGRAMS)) {
     assert.equal(native.lineage?.key, interp.lineage?.key);
   });
 }
+
+test('certify parity: HC4 inverse propagation is active in both engines', async () => {
+  assert.ok(toolchain, 'no rustc found');
+  const src = `
+    space s { x: real in [0.0, 1.0] }
+    constraint lower { 2.0 * cfg.x >= 1.0 }
+    eigenstate {
+      space s subject to [lower]
+      minimize cfg.x as value
+      strategy certify 0.0001
+      mode one
+    }`;
+  const { interp, native } = await both(src);
+  assert.ok(interp.certified.revised > 0, 'the interpreter inverse pass must fire');
+  assert.ok(native.certified.revised > 0, 'the native inverse pass must fire');
+  assert.deepEqual(shared(native), shared(interp));
+});
 
 test('certify parity: a non-finite objective refuses the search on both engines', async () => {
   assert.ok(toolchain, 'no rustc found');
@@ -241,7 +276,7 @@ test('certify: what the native backend cannot enclose, it refuses by name', () =
   const transcendental = `
     space s { x: real in [0.0, 2.0] }
     eigenstate { space s minimize exp(cfg.x) as err strategy certify 0.0001 mode one }`;
-  assert.match(backendRefusals(parse(transcendental))[0], /exp\(\.\.\.\)/);
+  assert.deepEqual(backendRefusals(parse(transcendental)), []);
 
   const two = `
     space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }

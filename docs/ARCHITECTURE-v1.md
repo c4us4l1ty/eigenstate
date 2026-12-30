@@ -46,7 +46,7 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout (re-run 2026-12-29): `npm test` → **470/470
+Measured on this checkout (re-run 2026-12-29): `npm test` → **500/500
 pass** (274 before the budget, law and contract suites and their examples; 317
 when this specification was first written — the count moves with the suites, and
 README.md is kept in step);
@@ -605,6 +605,17 @@ workload (2501 knowledge substrate) exercises it.
 behaviour, and the log shows which tests and measurements admitted it.
 **This is the mechanism that makes regime C permissible at all**, and it is
 deliberately built *before* any autonomous variation.
+
+**Implementation status (2026-12-29):** the offline `src/promotion.mjs` journal
+and `candidate`/`promote`/`rollback`/`verify` CLI now retain immutable candidate
+artifacts, origin/lineage digests, test and measurement evidence, explicit
+admission decisions, and replayable rollback. Representation witnesses have a
+canonical schema and require an executable verifier through the library API;
+the CLI refuses representation promotion without one. Retained source payloads
+now support executable behavior checks during promotion and rollback, with
+byte-identical interpreter and Rust fixture tests; real-workload Crucible
+integration and the I4 structural-discovery gate remain open; see
+`docs/PROMOTION-v0.1.md`. No autonomous variation has been added.
 
 ## 9. Defer (with triggers)
 

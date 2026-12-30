@@ -135,12 +135,10 @@ export function sqrtI(a) {
 // The transcendental builtins
 // ---------------------------------------------------------------------------
 //
-// Until now a certified search refused `exp`, `log`, `sin` and `cos` outright:
-// the enclosure existed for arithmetic, `sqrt` and integer powers, and an
-// objective that used a transcendental function had no proven bound at all. The
-// refusal was honest but it made the strongest guarantee in the language
-// unavailable for exactly the objectives people write (a decay, a rate, a
-// sinusoid).
+// The certified interpreter and the emitted Rust backend use these enclosure
+// rules for `exp`, `log`, `sin` and `cos`. The generated Rust embeds the V8
+// fdlibm scalar translation as well, so its interval endpoints and exact
+// incumbent evaluations do not depend on the host Rust libm.
 //
 // Two facts make these enclosures cheap and sound:
 //
@@ -163,12 +161,36 @@ const upTo = (x) => (x === 0 || !Number.isFinite(x) ? x : nextUp(x));
 
 const TWO_PI = 2 * Math.PI;
 
-/** True when `[lo, hi]` contains a point congruent to `phase` modulo `period`. */
+// A phase is an irrational multiple of pi.  Testing `phase + k * period`
+// with ordinary floating-point multiplication can therefore miss a critical
+// point exactly at a box edge.  Work with an outward enclosure of that point
+// instead: if it is not definitely outside the box, retain the corresponding
+// +/-1 bound.  The candidate range is padded by two integers, and the
+// representable-integer limit makes the padding conservative even when the
+// input coordinates are large.  Very large coordinates simply get the full
+// [-1, 1] enclosure, which is always sound.
+const PHASE_INTEGER_LIMIT = 2 ** 50;
+
 function containsPhase(lo, hi, phase, period) {
-  // The smallest member of the congruence class that is >= lo.
-  const k = Math.ceil((lo - phase) / period);
-  const t = phase + k * period;
-  return t <= hi;
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return true;
+  const qLo = (lo - phase) / period;
+  const qHi = (hi - phase) / period;
+  if (!Number.isFinite(qLo) || !Number.isFinite(qHi)
+      || Math.abs(qLo) > PHASE_INTEGER_LIMIT || Math.abs(qHi) > PHASE_INTEGER_LIMIT) return true;
+  const first = Math.floor(qLo) - 2;
+  const last = Math.ceil(qHi) + 2;
+  // A box narrower than a period has only a few candidates.  If rounding or a
+  // caller supplied an unusual interval made that assumption fail, widen.
+  if (last - first > 16) return true;
+  const periodIv = iv(nextDown(period), nextUp(period));
+  const phaseIv = phase === 0 ? singleton(0) : iv(nextDown(phase), nextUp(phase));
+  for (let k = first; k <= last; k++) {
+    // add/scale round outward, so this interval contains the exact real
+    // phase + k*period (up to the enclosure of the mathematical constants).
+    const point = add(phaseIv, scale(periodIv, k));
+    if (!(point.hi < lo || point.lo > hi)) return true;
+  }
+  return false;
 }
 
 /**

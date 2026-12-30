@@ -113,6 +113,7 @@ struct EigCert {
     pruned_by_bound: usize,
     pruned_infeasible: usize,
     narrowed: usize,
+    revised: usize,
     status: &'static str,
 }
 fn eig_check_0_non_negative_0(cfg: &EigSpace_grid) -> bool { (cfg.x >= 0i64) }

@@ -2,7 +2,8 @@
 // Compiles generated Rust source to a standalone binary.
 //
 // Toolchain resolution, in order:
-//   1. a system `rustc` on PATH (the normal case on a Rust machine);
+//   1. a system `rustc` on PATH (the normal case on a Rust machine), unless
+//      `EIGENSTATE_RUSTBIN=1` explicitly selects the npm toolchain;
 //   2. the `@rustbin` npm-distributed compiler in node_modules (the
 //      bootstrap path used in CI and in this repository's tests).
 //
@@ -95,9 +96,14 @@ function locateRustbin() {
 }
 
 export function detectRustc() {
-  const version = tryRun('rustc', ['--version']);
-  if (version) {
-    return { rustc: 'rustc', sysroot: null, stdRoot: null, via: 'PATH', version: version.trim() };
+  // CI can opt into the npm-distributed toolchain explicitly.  This matters on
+  // hosted runners that already have a system Rust installation: silently
+  // preferring PATH would make the CI evidence describe a different compiler.
+  if (process.env.EIGENSTATE_RUSTBIN !== '1') {
+    const version = tryRun('rustc', ['--version']);
+    if (version) {
+      return { rustc: 'rustc', sysroot: null, stdRoot: null, via: 'PATH', version: version.trim() };
+    }
   }
   const rb = locateRustbin();
   if (rb) {
@@ -120,10 +126,12 @@ function locateRustbinCargo() {
 
 /** Find Cargo on PATH/CARGO, or in the npm-distributed @rustbin packages. */
 export function detectCargo() {
-  const configured = process.env.CARGO || 'cargo';
-  const version = tryRun(configured, ['--version']);
-  if (version) {
-    return { cargo: configured, version: version.trim(), via: configured === 'cargo' ? 'PATH' : 'CARGO' };
+  if (process.env.EIGENSTATE_RUSTBIN !== '1') {
+    const configured = process.env.CARGO || 'cargo';
+    const version = tryRun(configured, ['--version']);
+    if (version) {
+      return { cargo: configured, version: version.trim(), via: configured === 'cargo' ? 'PATH' : 'CARGO' };
+    }
   }
   const cargo = locateRustbinCargo();
   if (!cargo) return null;

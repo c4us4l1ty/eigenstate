@@ -152,6 +152,23 @@ Eigenstate v1 is complete when all of these are true:
 
 ## Progress journal
 
+### 2026-12-29 — Offline I4/I7 candidate and promotion foundation
+
+`src/promotion.mjs` now provides write-once candidate artifacts, origin/source
+and lineage digests, explicit admission decisions, named test and measurement
+evidence, and a SHA-256-chained promotion/rollback log with deterministic
+replay. The CLI adds `candidate`, `promote`, `rollback`, and `verify`, using
+`--promotion <dir>` separately from a program's durable `store`. Representation
+witnesses carry canonical map/domain/differential/bound records and require an
+executable verifier through the library API; the CLI refuses representation
+promotion without one. `docs/PROMOTION-v0.1.md` pins the format and its limits.
+
+This is a foundation, not the M5/I4 exit gate: no structural candidate has been
+proposed or shown to beat hand-written candidates, no autonomous evolution has
+been added. Retained source payloads and executable behavior records now cover
+byte-identical interpreter and Rust promotion/rollback fixtures; real-workload
+Crucible integration remains open.
+
 ### 2026-12-29 — Phase I checker + Phase III native-compile gate (v0.2 track)
 
 The general language (`src/*.mjs`) gained the first concrete deliverable
@@ -798,7 +815,7 @@ finished search.
   name (`compile --support` lists it) rather than emitting a grid search the
   source did not ask for.
 
-**Measured.** `examples/certified_beam.es` — minimise the section area `h·w`
+**Historical measurements from this entry.** `examples/certified_beam.es` — minimise the section area `h·w`
 subject to `h³w ≥ 2e-4` — certifies area `0.0043105` at `h = 0.21553, w = 0.02`
 with a **proven gap ≤ 1e-5**, in 109 boxes and 335 exact evaluations. The
 analytic optimum is `h = 0.01^(1/3) = 0.215443`, `area = 0.0043088`; the
@@ -811,7 +828,9 @@ A dense-feasible-disk bowl certifies a zero objective at exactly `(0.5, -0.25)`
 in **21 boxes**. A `budget 4` run on the same space reports `certified_gap`
 0.005 with incumbent 0.005, and the true optimum 0 satisfies `inc - gap ≤ 0` —
 the bound is honest even when the search is not finished. `x > 2` over `[0, 1]`
-is `proven_infeasible` in one box.
+is `proven_infeasible` in one box. These earlier beam and budget figures are
+retained as history; the dated HC4 result below supersedes them for the current
+certificate.
 
 Suite: 169/169 (was 154). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
@@ -1031,9 +1050,38 @@ grant passed as an argument, revocation, and any backend that emits a scope body
 
 Suite: 408/408, fuzz 5/5, Crucible PASS (native 4.07 ms vs interpreter 2.10 s).
 
+### 2026-12-29 (later) — HC4 inverse constraint propagation
+
+The earlier box-consistency item is now implemented in both engines for the
+bounded arithmetic comparison subset in `src/hc4.mjs`: numeric `cfg` variables,
+constants, unary minus, `+`, `-`, `*`, `/`, and squares. Unsupported boolean,
+profile, and builtin forms stay on the forward path. `narrowed` still counts
+bisection halvings; `revised` counts inverse coordinate tightenings. The current
+beam run is 55 boxes, 173 exact evaluations, 13 revisions, and a proven gap of
+0.000009114583333334064; `tests/certified_parity.test.mjs` requires the
+interpreter and emitted Rust certificates to agree exactly. The same bowl with
+budget 4 reports `certified_gap` 0.3125 with incumbent 0.3125; `x > 2` over
+`[0, 1]` remains `proven_infeasible` in one box. This is a pruning improvement,
+not a measured wall-clock speedup or a general proof for arbitrary expressions.
+The next inverse-rule extensions are additional builtin enclosures. The shared
+native transcendental enclosure is recorded in the following entry, not treated
+as a claim of open-ended evolution.
+
+### 2026-12-29 — native transcendental scalar and certificate parity
+
+The emitted Rust backend now lowers `exp`, `log`, `sin` and `cos` in both exact
+evaluation and certified interval enclosures. `src/codegen/fdlibm.mjs` embeds the
+V8 fdlibm translation used by the interpreter rather than relying on the host
+Rust libm; the trigonometric phase test is conservative when a critical point
+cannot be placed unambiguously. `tests/native_parity.test.mjs` covers the
+known one-ulp scalar cases, `tests/certified_parity.test.mjs` compares complete
+certificates for all four builtins, and `tests/certified_search.test.mjs` adds
+critical-point edge containment checks. This closes the native transcendental
+asymmetry; it does not advance the M5 representation-evolution or I4/I7 gates.
+
 ## Working order
 
-**Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
+**Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. The Rust 1.83 CI parity/provenance gate is green on this branch; assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
 
 **v0.2 track (2026-12-29):** checker + native compile gate, the
 incremental (memo) gate, the profiles/Pareto gate, the H0 soundness /
@@ -1046,11 +1094,12 @@ interpreter, so the one guarantee in the system is not interpreter-only, plus
 constraint propagation and enclosures for the rest of the builtin surface
 (`exp`, `sin`, `cos`, `log`) — **the first two are done**: the emitted backend
 runs branch and bound and proves the same bound (`certified_parity.test.mjs`),
-and the interpreter encloses `exp`/`log`/`sin`/`cos` (the backend refuses those
-by name until one enclosure implementation is shared, because two libms would
-mean two different "proven" gaps); constraints now narrow boxes as well as
-pruning them (box consistency, both engines, reported as `narrowed`) — HC4
-inverse propagation is the next step on that axis, not a gap in the claim; (b) a
+and both engines enclose `exp`/`log`/`sin`/`cos` through the embedded V8 fdlibm
+scalar translation and matching outward-rounding rules; constraints now narrow
+boxes as well as pruning them (box consistency, both engines, reported as
+`narrowed`) — HC4
+inverse propagation is now implemented for the supported arithmetic subset in
+both engines, with unsupported forms still on the forward path; (b) a
 backend that is not Rust, now that the IR is actually sufficient — **the first
 one exists**: `src/codegen/c.mjs` emits C99 for the grid path from `ir.module`
 alone and refuses the rest by name, with `tests/backend_conformance.test.mjs` as
@@ -1059,6 +1108,8 @@ capabilities were *recorded* rather than enforced — **done**: a scope runs in 
 interpreter with its grant as the authority, the checker refuses a gated call the
 grant does not cover, and the report prints `statically_checked` instead of
 `registered` (`examples/capability_scope.es`, ESIR-v0.2 §3). Delegation by value
-and revocation stay named as absent. MLIR/LLVM investigation comes after that,
-not before, since a downstream backend cannot compensate for a missing semantic
-layer.
+and revocation stay named as absent. The offline candidate/witness/promotion
+journal is now the next foundation slice; its executable representation verifier
+and real-workload admission evidence remain before any structural M5 claim.
+MLIR/LLVM investigation comes after those semantic foundations, not before,
+since a downstream backend cannot compensate for a missing semantic layer.
