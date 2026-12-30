@@ -213,7 +213,7 @@ No claim in this section borrows evidence across ARCH §3’s regimes.
 | Dimension | Rust (incumbent) | Blood (pre-alpha) | Rattle (research preview) | Eigenstate today (verified) |
 |---|---|---|---|---|
 | Edit→check | seconds | ~0.2 s incremental (their tree) | <100 ms incremental is a *goal* | ~95 ms median for `check --json` on the orbital example, process startup included (README) |
-| Binary footprint | MBs typical; KiB possible with heroic effort | wasm benchmark 25–27 % < Rust after gzip | competitive with LLVM O3 (their claim) | C backend: `portable_search.es` → **20,704 bytes** (measured 2026-12-30, this checkout). Rust backend default profile recorded at 3,816,872 bytes, unstripped, opt-level 2 (ARCH §1, 2026-12-29 run); `strip`/`lto`/`abort`/`small` profiles exist, per-class budgets **not yet measured** (ARCH §12) |
+| Binary footprint | MBs typical; KiB possible with heroic effort | wasm benchmark 25–27 % < Rust after gzip | competitive with LLVM O3 (their claim) | C backend: `portable_search.es` → **14,608 bytes** under `small` (20,704 under `default`; `bench/footprint.mjs`, 2026-12-30). Rust backend default profile recorded at 3,816,872 bytes, unstripped, opt-level 2 (ARCH §1, 2026-12-29 run); `strip`/`lto`/`abort`/`small` profiles exist, per-class budgets **measured where artifacts exist** (evidence met via C on its subset; Rust over; kernel/CLI unmeasured — ARCH §12) |
 | Execution | reference | native + wasm | verified backend ≈ LLVM O3 | parity with *itself* is proven (interpreter ⇄ Rust ⇄ C, field-by-field); parity/speed vs hand-written Rust is **not claimed** — the Crucible reports local timings without language claims |
 | Correctness evidence | types + borrow checker + tests | ownership (gaps stated) + property tests + model checking | end-to-end proof to x86 bytes, with stated holes | dimensional types, checked contracts/laws/budgets, interval discharge for a fragment, `certify` proofs about unsampled points; `formally_proven` deliberately unspent |
 | Effects/testability | traits, manual mocks | services named per function, substituted in tests | contracts over effects | checked capability gating; `scope` narrows authority statically |
@@ -425,7 +425,7 @@ audit. Concretely:
 **Size.** Four definitions (ARCH §12), comparisons legal only within one:
 (1) executable only, stripped, declared linkage; (2) + required runtime;
 (3) + statically linked dependencies; (4) complete deployment. Measured
-status: the C backend’s `portable_search` binary is 20,704 bytes today
+status: the C backend’s `portable_search` binary is 14,608 bytes under `small` today (20,704 under `default`)
 (definition 1-ish, default C profile, this checkout, 2026-12-30) — already
 KiB-class *for that workload class*. The Rust backend’s recorded default is
 3.8 MB because every binary carries an evidence JSON writer and Rust runtime

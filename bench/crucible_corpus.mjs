@@ -50,6 +50,10 @@ const RUNS = Number(opt('--runs', '3'));
 const PROFILES = opt('--profiles', 'default,small').split(',').map((s) => s.trim()).filter(Boolean);
 const OUT = opt('--out');
 const ONLY = opt('--only');
+// ARCHITECTURE-v1 §12 evidence-class budget, definition 1 (executable
+// only). Recorded per workload below and reported separately from
+// parity — budgets are targets, not claims (ROADMAP F1).
+const EVIDENCE_BUDGET_BYTES = 128 * 1024;
 if (!Number.isInteger(RUNS) || RUNS < 1) { console.error('crucible: --runs must be a positive integer'); process.exit(1); }
 
 function fail(msg) { console.error(`CRUCIBLE FAILED: ${msg}`); process.exit(1); }
@@ -129,8 +133,14 @@ for (const w of workloads) {
       returned: (native.eigenstates ?? []).map((e) => ({ config: e.config, objective: e.objective })),
     };
     const equal = JSON.stringify(nativeSummary) === JSON.stringify(interpSummary);
+    const def1 = measured.footprint?.definitions?.find((d) => d.definition === 'executable_only')?.bytes
+      ?? measured.build?.bytes ?? null;
     entry.backends[profile] = {
       parity_with_interpreter: equal ? 'pass' : 'FAIL',
+      definition1_bytes: def1,
+      evidence_budget: profile === 'small'
+        ? { class: 'evidence', limit_bytes: EVIDENCE_BUDGET_BYTES, within: def1 !== null && def1 <= EVIDENCE_BUDGET_BYTES }
+        : null,
       time_ms_median: measured.time?.median ?? null,
       time_ms_samples: measured.time?.samples ?? null,
       peak_rss_bytes: measured.memory?.peak_rss_bytes ?? null,
@@ -139,7 +149,7 @@ for (const w of workloads) {
       rustc: measured.build?.rustcVersion ?? null,
     };
     entry.parity[`rust-${profile}`] = equal ? 'pass' : 'FAIL';
-    console.log(`   rust/${profile}: parity=${equal ? 'pass' : 'FAIL'} median=${measured.time?.median?.toFixed(2)} ms build=${measured.build?.bytes} bytes`);
+    console.log(`   rust/${profile}: parity=${equal ? 'pass' : 'FAIL'} median=${measured.time?.median?.toFixed(2)} ms build=${measured.build?.bytes} bytes def1=${def1}${profile === 'small' ? ` budget=${def1 !== null && def1 <= EVIDENCE_BUDGET_BYTES ? 'within' : 'OVER'}` : ''}`);
     if (!equal) fail(`${w.id}/${profile}: native record differs from interpreter\n  interp: ${JSON.stringify(interpSummary)}\n  native: ${JSON.stringify(nativeSummary)}`);
   }
 
@@ -194,5 +204,15 @@ if (OUT) {
   writeFileSync(OUT, JSON.stringify(results, null, 2) + '\n');
   console.log(`\nresults: ${OUT}`);
 }
+const smallBudgets = results.workloads.map((w) => w.backends.small?.evidence_budget).filter(Boolean);
+results.footprint_summary = {
+  class: 'evidence',
+  definition: 1,
+  limit_bytes: EVIDENCE_BUDGET_BYTES,
+  within_budget: smallBudgets.filter((b) => b.within).length,
+  over_budget: smallBudgets.filter((b) => !b.within).length,
+  note: 'reported separately from parity; budgets are targets, not claims (ROADMAP F1)',
+};
+console.log(`footprint (evidence class, definition 1, limit ${EVIDENCE_BUDGET_BYTES} B): within=${results.footprint_summary.within_budget} over=${results.footprint_summary.over_budget} (rust/small; see bench/footprint.mjs for the C backend)`);
 console.log(`\nCORPUS: ${results.parity_all ? 'PASS' : 'FAIL'} (${workloads.length} workload(s), workspace ${workDir})`);
 process.exit(results.parity_all ? 0 : 1);
