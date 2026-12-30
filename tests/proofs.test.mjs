@@ -195,6 +195,52 @@ test('proof: a clause true on one path and false on another is open, never prove
   assert.equal(mixed.paths, 2);
 });
 
+test('proof: rebinding a captured variable cannot shrink a copy\'s enclosure', () => {
+  // `let y = x + 1.0` copies a value. Reassigning x (or a local x was bound
+  // through, or x on both arms of a branch) afterwards must not retroactively
+  // claim the copy is small. The first and third bodies return 1.5 at
+  // x = 0.5 (their result ranges straddle the clause → open); the second
+  // returns values in [2, 12] (the clause is false everywhere → refuted).
+  // Either way `proved` would be unsound. (Found by review after S3: the
+  // remembered defining expression was re-evaluated under the rebound
+  // binding, enclosing the copy by the *new* value's range.)
+  const paramRebound = prove(contractOn(
+    'let y = x + 1.0 x = 0.0 return y', 'result <= 1.0', 'x >= 0.0 && x <= 10.0'));
+  assert.equal(paramRebound.status, 'open', paramRebound.reason);
+
+  const localRebound = prove(contractOn(
+    'let x1 = x + 1.0 let y = x1 + 1.0 x1 = 0.0 return y', 'result <= 1.0', 'x >= 0.0 && x <= 10.0'));
+  assert.equal(localRebound.status, 'refuted', localRebound.reason);
+
+  const bothArmsRebound = prove(contractOn(
+    'let y = x + 1.0 if x <= 2.0 { x = 0.0 } else { x = 0.0 } return y', 'result <= 1.0', 'x >= 0.0 && x <= 10.0'));
+  assert.equal(bothArmsRebound.status, 'open', bothArmsRebound.reason);
+
+  // The legitimate reach of refinement still proves: an input that is only
+  // refined (never rebound) on the path still narrows the captured local.
+  const refinedCapture = prove(contractOn(
+    'let y = x + 1.0 if x <= 2.0 { return y } return 3.0', 'result <= 3.0', 'x >= 0.0 && x <= 10.0'));
+  assert.equal(refinedCapture.status, 'proved', refinedCapture.reason);
+  assert.equal(refinedCapture.paths, 2);
+
+  // And the runtime agrees the clause really can fail: the guard the proof
+  // declined to discharge is the one standing between the call and a lie.
+  const src = `contract c for f {
+  requires x >= 0.0 && x <= 10.0
+  ensures result <= 1.0
+}
+fn f(x: real) -> real {
+  let y = x + 1.0
+  x = 0.0
+  return y
+}
+fn main { print f(5.0) }
+`;
+  const out = run(write('rebound-capture', src));
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /ensures 'result <= 1' is false/);
+});
+
 test('proof: a clause false on every path of a branched body is refuted', () => {
   const refuted = prove(contractOn(
     'if x > 0.5 { return x - 1.0 } return x - 2.0', 'result >= x', 'x >= 0.0 && x <= 1.0'));

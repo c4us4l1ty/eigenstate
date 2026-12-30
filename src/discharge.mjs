@@ -233,9 +233,13 @@ export function evalNumeric(node, env) {
         const entry = env.get(node.name);
         // A local remembers the expression that bound it, so a branch
         // refinement of its inputs reaches it: `let y = x` under `x <= 10`
-        // encloses y by [−∞, 10], not by x's unrefined interval. Reassignment
-        // to an expression mentioning the name itself (`y = y + 1`) falls
-        // back to the stored interval — sound (a superset), merely wider.
+        // encloses y by [−∞, 10], not by x's unrefined interval. The memory
+        // is dropped the moment any name the expression reads is rebound
+        // (`invalidateDependents`): the local holds the copied value, and
+        // re-evaluating under a narrower later binding would enclose it by
+        // less than it can actually be. Reassignment to an expression
+        // mentioning the name itself (`y = y + 1`) likewise falls back to
+        // the stored interval — sound (a superset), merely wider.
         if (entry.expr && !EVALUATING.has(node.name)) {
           EVALUATING.add(node.name);
           try {
@@ -845,6 +849,50 @@ function analyseIf(stmt, env, returns) {
 }
 
 /**
+ * The names an expression reads, transitively through the dependencies
+ * recorded when those bindings were made. Used to invalidate a local's
+ * remembered defining expression when any name it (transitively) reads is
+ * rebound: `let y = x + 1.0` copies a value, so `x = 0.0` afterwards
+ * re-encloses nothing about y — re-evaluating y's expression under the new
+ * binding would claim y's copy had changed with it.
+ */
+function exprDeps(expr, env) {
+  const direct = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(walk); return; }
+    if (n.kind === 'Ident' && typeof n.name === 'string') direct.add(n.name);
+    if (n.kind === 'Field' && n.object && n.object.kind === 'Ident'
+      && (n.object.name === 'cfg' || n.object.name === 'profile')) {
+      direct.add(`${n.object.name}.${n.field}`);
+    }
+    for (const v of Object.values(n)) walk(v);
+  };
+  walk(expr);
+  const deps = new Set(direct);
+  const queue = [...direct];
+  while (queue.length) {
+    const key = queue.pop();
+    const entry = env.get(key);
+    if (entry && Array.isArray(entry.deps)) {
+      for (const d of entry.deps) {
+        if (!deps.has(d)) { deps.add(d); queue.push(d); }
+      }
+    }
+  }
+  return [...deps];
+}
+
+/** Drop the remembered expression of every entry that reads `name`. */
+function invalidateDependents(env, name) {
+  for (const [key, entry] of env) {
+    if (key !== name && entry && entry.expr && Array.isArray(entry.deps) && entry.deps.includes(name)) {
+      delete entry.expr;
+    }
+  }
+}
+
+/**
  * Walk a statement list, recording every `return` reached and the environment
  * its path carried. Returns the fallthrough environment, or null when no
  * path falls through (every path returned).
@@ -860,7 +908,12 @@ function analyseList(stmts, envIn, returns) {
       case 'Let':
       case 'Assign': {
         const v = evalNumeric(s.expr, env);
-        env.set(s.name, { ...v, expr: s.expr });
+        const deps = exprDeps(s.expr, env);
+        // Rebinding `s.name` invalidates the remembered expressions of
+        // locals that read it (they keep their bind-time interval, a
+        // superset of every later refinement, because they hold copies).
+        invalidateDependents(env, s.name);
+        env.set(s.name, { ...v, expr: s.expr, deps });
         break;
       }
       case 'Return': {

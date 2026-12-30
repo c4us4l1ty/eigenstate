@@ -26,8 +26,7 @@
 // driver rather than invented — `eigenstate measure` is the RSS driver.
 
 import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { arch, cpus, platform } from 'node:os';
-import { tmpdir } from 'node:os';
+import { arch, cpus, platform, tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -40,7 +39,13 @@ import { compileNative } from '../src/codegen/native.mjs';
 
 const outArg = (() => {
   const i = process.argv.indexOf('--out');
-  return i >= 0 ? process.argv[i + 1] : null;
+  if (i < 0) return null;
+  const value = process.argv[i + 1];
+  if (!value || value.startsWith('--')) {
+    console.error('crucible: --out requires a results file path');
+    process.exit(1);
+  }
+  return value;
 })();
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');

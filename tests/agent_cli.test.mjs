@@ -158,6 +158,19 @@ test('agent: compile --support --json refuses from the IR without a toolchain', 
   assert.match(refused.doc.refused.join('\n'), /strategy 'certify': dimension 'kind' of space 's' is enum/);
 });
 
+test('agent: compile --support --backend c answers in both shapes (uniform support record)', () => {
+  // Regression: ir.support.c carried no `inert` (only native did), so the
+  // text printer crashed on `.join` and the JSON shape differed per backend.
+  const text = run(['compile', 'examples/portable_search.es', '--support', '--backend', 'c']);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /inert:\s+capability, quantity, cost/);
+
+  const json = runJson(['compile', 'examples/portable_search.es', '--support', '--backend', 'c', '--json']);
+  assert.equal(json.status, 0);
+  assert.equal(json.doc.backend, 'c');
+  assert.deepEqual(json.doc.inert, ['capability', 'quantity', 'cost']);
+});
+
 test('agent: guide is offline and every advertised topic resolves', () => {
   const index = runJson(['guide', '--json']);
   assert.equal(index.status, 0);

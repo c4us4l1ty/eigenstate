@@ -325,6 +325,12 @@ export async function verifyOrbitalElementsWitness(witness, candidate = null) {
     || !(spec.t_fraction_of_period > 0) || !(spec.newton_tolerance_rad > 0)) {
     fail('domain spec carries an invalid rk4_steps / t_fraction_of_period / newton_tolerance_rad');
   }
+  // Defence in depth: promotion validates the schema first, but a direct
+  // caller must not be able to pass NaN here — every `error > tolerance`
+  // comparison below is false against NaN, which would wave any error through.
+  if (typeof witness.tolerance !== 'number' || !Number.isFinite(witness.tolerance) || witness.tolerance < 0) {
+    fail('witness tolerance must be a finite non-negative number');
+  }
 
   const recomputed = evaluateDomain(spec);
   if (recomputed.samples.length !== witness.domain.resolution) {

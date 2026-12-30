@@ -27,6 +27,7 @@ import { buildEsir, describeEsir } from '../src/esir.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
 import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+import { BACKENDS } from '../src/codegen/backend.mjs'; // §7 descriptors (S2)
 import { codeFor } from '../src/diagnostics.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -143,6 +144,44 @@ test('cost I5: the native binary\'s evidence record carries the same provenance'
     assert.deepEqual(record.cost_model, {
       name: 'work_model',
       unit: 'newton_iteration_equivalent',
+      calibration: 'affine-held-out',
+      ...META,
+    });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('cost I5: the C backend\'s evidence record carries the same provenance', () => {
+  // The flagship names `fn`s, which the C backend refuses by design, so this
+  // uses a minimal fn-free program through the §7 descriptor — the same
+  // descriptor the CLI and the conformance kit consume.
+  const cBackend = BACKENDS.c;
+  assert.ok(cBackend.detect(), 'a C compiler is required');
+  const src = `cost m {
+  unit: "iter"
+  calibration: "affine-held-out"
+  measured_on: "${MEASURED_ON}"
+  method: "${METHOD}"
+  samples: ${SAMPLES}
+  uncertainty: ${UNCERTAINTY}
+}
+space s { x: real in [0.0, 1.0] }
+eigenstate { space s cost m minimize cfg.x as err strategy grid mode one }
+`;
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const work = mkdtempSync(join(tmpdir(), 'es-cost-cal-c-'));
+  try {
+    const cSrc = cBackend.emit(parse(src), { resolution: 4, source: 'c-calibrated' });
+    const built = cBackend.build(cSrc, { out: join(work, 'c_cal') });
+    const stdout = execFileSync(built.binary, { encoding: 'utf8' });
+    const record = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'))
+      .map((l) => JSON.parse(l)).find((r) => r.space);
+    assert.ok(record, 'C binary emitted no search record');
+    assert.deepEqual(record.cost_model, {
+      name: 'm',
+      unit: 'iter',
       calibration: 'affine-held-out',
       ...META,
     });

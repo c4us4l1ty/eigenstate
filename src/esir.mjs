@@ -359,6 +359,11 @@ export const BACKEND_SUPPORT = Object.freeze({
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
     loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile']),
+    // Same inert kinds as the native record (above): capability, quantity
+    // and cost are accepted with no codegen effect. `compile --support`
+    // prints per-backend records of one shape ({lowered, inert, refused});
+    // the C record omitting `inert` crashed that printer.
+    inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({
       len: "builtin 'len'", push: "builtin 'push'", print: "builtin 'print'",
       round: "builtin 'round' (the C backend lowers floor and ceil only)",
@@ -1129,6 +1134,7 @@ export function buildEsir(ast, options = {}) {
       c: {
         refused: backendRefusals(ast, 'c', { status, spaces: spaceNodes }),
         lowered: BACKEND_SUPPORT.c.loweredSummary,
+        inert: BACKEND_SUPPORT.c.inertSummary,
       },
       native: {
         refused: backendRefusals(ast, 'native', { status, spaces: spaceNodes }),

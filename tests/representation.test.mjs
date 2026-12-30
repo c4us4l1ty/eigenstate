@@ -124,6 +124,13 @@ test('representation: tampered witness numbers fail recomputation, not just sche
 
   assert.throws(() => witnessVerifierByName('candidate-supplied'),
     /unknown witness verifier 'candidate-supplied'; available verifiers: orbital-elements/);
+
+  // A non-finite tolerance would make every `error > tolerance` comparison
+  // false — the verifier refuses it itself, not only via promotion's schema.
+  const nanTolerance = structuredClone(witness);
+  nanTolerance.tolerance = Number.NaN;
+  await assert.rejects(() => verifyOrbitalElementsWitness(nanTolerance, null),
+    /tolerance must be a finite non-negative number/);
 });
 
 test('representation: a payload that prints the wrong orbit fails the tie-in', async () => {
