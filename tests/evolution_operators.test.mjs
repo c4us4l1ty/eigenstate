@@ -15,9 +15,12 @@
 //      admissible set, seeding and admission rule of every meta-generation are
 //      L1's, and the run reports the policy it used.
 //
-// The L2 *capability* is not claimed: the exit test asks for two workloads and
-// this slice declares one. The run reports that honestly, and so does this
-// file.
+// Since 2026-12-30 the driver declares two workloads on **two landscapes**, and
+// the policy is over three roles (shrink, grow, swap) that each landscape binds
+// to its own typed operators. The exit test is met by measurement: on the
+// orbital landscape the credit goes to `shrink`, on the structural one to
+// `grow`, and no single hardcoded policy wins both. What is *not* claimed here
+// is open-ended capability — see `docs/ROADMAP.md` step 6.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -26,7 +29,7 @@ import { join } from 'node:path';
 
 import { OPERATORS, UNIFORM_POLICY } from '../bench/evolution_loop.mjs';
 import {
-  ADAPTATION, L2_LABEL, WORKLOADS, adaptPolicy, compareToBaseline,
+  ADAPTATION, L2_LABEL, LOOPS, ROLES, WORKLOADS, adaptPolicy, compareToBaseline,
   creditProfile, profilesAreDistinct, runOperatorEvolution,
 } from '../bench/evolution_operators.mjs';
 
@@ -37,6 +40,14 @@ const zeroStats = () => Object.fromEntries(OPERATORS.map((name) => [name, {
 const withCredit = (credits) => {
   const stats = zeroStats();
   OPERATORS.forEach((name, index) => { stats[name].credit = credits[index] ?? 0; });
+  return stats;
+};
+
+const withCreditStructural = (credits) => {
+  const stats = {};
+  LOOPS.structural.operators.forEach((name, index) => {
+    stats[name] = { draws: 0, evaluations: 0, selected: 0, admissions: 0, credit: credits[index] ?? 0 };
+  });
   return stats;
 };
 
@@ -81,10 +92,15 @@ test('L2: the meta-loop is deterministic and its verdict is honest', async () =>
     assert.equal(first.label, L2_LABEL);
     assert.equal(first.digest, second.digest, 'same seed and budget must give the same run digest');
 
-    // The layer boundary: L1's rules are untouched by L2.
-    assert.deepEqual(first.config.operators, [...OPERATORS]);
-    assert.deepEqual(first.config.baselinePolicy, [...UNIFORM_POLICY]);
+    // The layer boundary: L1's rules are untouched by L2. The policy is over
+    // roles; each declared landscape keeps its own operators and fitness unit.
+    assert.deepEqual(first.config.roles, [...ROLES]);
     assert.deepEqual(first.config.adaptation, { ...ADAPTATION });
+    assert.deepEqual(Object.keys(first.config.landscapes).sort(), ['orbital', 'structural']);
+    assert.deepEqual(first.config.landscapes.orbital.operators, [...OPERATORS]);
+    assert.deepEqual(first.config.landscapes.orbital.roles, [...OPERATORS.slice(0, 0), ...ROLES]);
+    assert.equal(first.config.landscapes.orbital.unit, 'steps');
+    assert.equal(first.config.landscapes.structural.unit, 'counted operations');
     assert.deepEqual(first.workloads.map((entry) => entry.workload), [...WORKLOADS]);
     for (const entry of first.workloads) {
       for (const run of entry.runs) {
@@ -140,13 +156,21 @@ test('L2: a credit profile names the operator that paid, and only admission cred
   assert.equal(creditProfile(drawsOnly).dominant, null);
   assert.equal(creditProfile(drawsOnly).total_credit, 0);
 
+  // Credit is reported by *role*, because that is what the policy is over.
   const halving = creditProfile(withCredit([1.5, 0, 0]));
-  assert.equal(halving.dominant, 'steps-halve');
+  assert.equal(halving.dominant, 'shrink');
   assert.equal(halving.dominant_share, 1);
+  assert.equal(halving.by_role[0].operators[0].operator, 'steps-halve');
 
   const mixed = creditProfile(withCredit([0.75, 0.25, 0]));
-  assert.equal(mixed.dominant, 'steps-halve');
+  assert.equal(mixed.dominant, 'shrink');
   assert.equal(mixed.dominant_share, 0.75);
+
+  // The same numbers on a landscape that binds the roles differently give the
+  // same role: the role is the invariant, the operator is the local spelling.
+  const structural = creditProfile(withCreditStructural([0, 1.0, 0]), LOOPS.structural);
+  assert.equal(structural.dominant, 'grow');
+  assert.equal(structural.by_role[1].operators[0].operator, 'buckets-finer');
 });
 
 test('L2: two workloads that reward the same operator do not count as two', () => {
@@ -186,5 +210,28 @@ test('L2: the shipped run reports its blocker by name, not just a false flag', a
     assert.ok(['workloads_share_one_credit_profile',
       'adapted_policy_did_not_beat_baseline_on_every_workload'].includes(twoWorkloads.verdict.blocked_by),
     `unexpected blocker ${twoWorkloads.verdict.blocked_by}`);
+  }
+});
+
+test('L2: the exit test is met by measurement — opposite roles on two landscapes', async () => {
+  // The headline claim, pinned. Full declared budget, default seed: the same
+  // adaptation rule has to win on a landscape whose optimum is a boundary
+  // (orbital, `shrink`) and on one whose optimum is interior (structural,
+  // `grow`). If this stops holding, the exit test must stop being reported met.
+  const report = await runOperatorEvolution({ metaGenerations: 3 });
+  assert.deepEqual(report.workloads.map((entry) => entry.workload), [...WORKLOADS]);
+  assert.deepEqual(report.verdict.dominant_roles, ['shrink', 'grow']);
+  assert.equal(report.verdict.credit_profiles_distinct, true);
+  assert.equal(report.verdict.beats_baseline_on_every_workload, true);
+  assert.equal(report.verdict.exit_test_met, true);
+  assert.equal(report.verdict.blocked_by, null);
+
+  // Each workload's adapted policy points a different way, which is exactly what
+  // a hardcoded policy could not do.
+  const policies = report.workloads.map((entry) => entry.verdict.best_adapted.policy);
+  assert.deepEqual(policies[0], [6, 1, 1]);
+  assert.deepEqual(policies[1], [1, 6, 1]);
+  for (const entry of report.workloads) {
+    assert.equal(entry.verdict.beats_baseline, true, entry.workload);
   }
 });

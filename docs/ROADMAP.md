@@ -70,7 +70,7 @@ flowchart LR
 | **M3 — Universal incremental** (“compute only what changed”) | ≥10× fewer recomputed nodes on a *real* workload (target); reuse counters in evidence | **Partial, framing demoted:** I2 slice 1 (constraint pruning) shipped experimentally — 32× nodes on a derived workload, **1.0× on canonical orbital; the pre-registered <2× falsifier fired** (ARCH §8). Slice 3 (demand-driven causal recomputation) unbuilt | Node-level memo (slice 2); slice 3 only when Experiments B/C show real locality; cross-workload harness via F1 |
 | **M4 — Laws & obligations** | `quantity`/`budget`/`law` enforced; one invariant drives a search; contracts discharge beyond runtime checks | **Partial:** quantity/budget/law shipped; contract runtime-checked in both engines; interval discharge fragment shipped for branched arithmetic (`src/discharge.mjs`) | **F6 effect totality**; path-sensitive/call-graph discharge only behind a workload the fragment cannot decide (§10 Q3) |
 | **M5 — Representation evolution** | One *structural* realization beats every hand-written candidate on the declared objective, carrying a witness | **Exit test MET (2026-12-30), with its caveat stated in the same breath.** Three distinct structural workloads pass I4 (`src/structural.mjs`, `npm run structural:gate`, `tests/structural_gate.test.mjs`), each recomputed independently in JS, reproduced by interpreter *and* C, and each required to reject a declared mutation of its own winning realization: **cell partition** 446 vs hand-written 666/672 (differential 3.6e-15 at 1e-9; widen the kernel and the winner moves 3 → 4); **hash-bucket index** 352 vs 384/496/2080 (answers identical over all 64 queries; truncate the bucket scan and the winner retreats to the perfect hash); **tolerance-bounded series prefix** 19 vs 65, with the author's round 16 *refused* by the analytic tail bound 7.6e-6 ≤ 1e-5 (tighten the tolerance and the winner moves 18 → 32). The caveat: each structural *family* is author-declared — the search supplies the member no author wrote (interior optimum at 32 buckets; depth 18 where authors write 16 or 64). **Journal recording closed (2026-12-30)**: `src/structural-witness.mjs` + the `structural-workload` verifier make each structural witness promotable — domain, differential and analytic bound recomputed, payload executed to reproduce the claimed member (`tests/structural_witness.test.mjs`) | **F3 fidelity morphism with ε**; a fourth structural workload only if it is structurally different in kind |
-| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation). **L2 landed in two slices (2026-12-30)** (`bench/evolution_operators.mjs`): the operator policy is evolved — the uniform baseline reaches rk4@1000 in 18 evaluations, the adapted `[6, 1, 1]` reaches rk4@500 in 14 — and the loop now declares two workloads, on which the driver measures the *same* credit profile and therefore refuses to call the exit test met (`blocked_by: workloads_share_one_credit_profile`). A workload count cannot fake generality any more; a second L1 landscape with an interior optimum can supply it | A second L1 landscape with an interior optimum (the M5 bucket objective) so a second operator can earn credit; L3 only under versioned invariant meta-constraints; knowledge-base fields at the second admitted discovery |
+| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation). **L2 landed in two slices (2026-12-30) and its exit test is MET** (`bench/evolution_operators.mjs`): the policy is over three roles (`shrink`, `grow`, `swap`) that two L1 landscapes bind to their own typed operators. Orbital (boundary optimum): credit → `shrink`, adapted `[6, 1, 1]` reaches rk4@500 in 14 evaluations vs 18; structural bucket index (interior optimum, 352 operations at b32): credit → `grow`, adapted `[1, 6, 1]` reaches b32 in 24 evaluations vs 28. Distinct dominant roles, so the driver reports `exit_test_met: true` — and the earlier same-profile negative is recorded in its history rather than papered over. Starving the grow role leaves the structural loop short of the optimum (tested) | L3 only under versioned invariant meta-constraints; knowledge-base fields at the second admitted discovery; a third landscape only if it differs in geometry, not in constants |
 | **M7 — Open-ended evolution** | Sustained novelty under fixed rules (heredity, variation, selection, isolation, novelty measure) | **Not started; no completion date promised** | Capability-isolated organism execution + novelty measure; L2–L4 only behind L1 evidence (FRONTIER App. A.1) |
 
 ### Live falsifiers (pre-registered; if triggered, the claim is withdrawn, not reworded — ARCH §16)
@@ -321,22 +321,40 @@ flowchart LR
    (`bench/evolution_loop.mjs`: case constants + tolerance, rendered from the
    same template so the default stays byte-identical), and two are declared:
    the Appendix B case and an eccentric case (a = 26560 km, e = 0.7, 3600 s).
-   *The measurement is a negative, and it is the useful part:* on both
-   workloads the credit lands on `steps-halve` and nothing else, the adapted
-   policy is `[6, 1, 1]` for both, and the driver reports
+   *The first measurement was a negative, and it was the useful part:* on both
+   workloads the credit landed on `steps-halve` and nothing else, the adapted
+   policy was `[6, 1, 1]` for both, and the driver reported
    `exit_test_met: false — blocked_by: workloads_share_one_credit_profile`.
-   Two copies of one signal are one measurement; the workload count is now
-   unable to fake generality.
-   *Why the second operator cannot pay, stated precisely:* fitness is step
-   count alone and admissibility is `error ≤ ε`, so a higher-order integrator
-   dominates at equal cost (rk4 beats Euler at every step count, and a
-   symplectic method only wins on *energy drift*, not position at a fixed
-   time). Halving is therefore the only mutation that can ever produce a
-   strictly cheaper admissible genome, and the only admissible direction is
-   downward from the seed. Meeting L2's test needs a second **L1 landscape with
-   an interior optimum** — the M5 bucket-count objective, where both directions
-   of scale pay (352 at 32 buckets, worse above and below) — not a change to
-   the adaptation rule, which is L2's whole surface. That is the next slice.
+   Two copies of one signal are one measurement; the workload count was unable
+   to fake generality.
+   *Why the second operator could not pay there:* fitness is step count and
+   admissibility is `error ≤ ε`, so a higher-order integrator dominates at
+   equal cost (rk4 beats Euler at every step count, and a symplectic method wins
+   on *energy drift*, not on position at a fixed time). Halving is the only
+   mutation that can produce a strictly cheaper admissible genome.
+   **L2 slice 2 (2026-12-30) — exit test MET.** A second L1 landscape
+   (`bench/evolution_structural.mjs`, `npm run evolution:structural`,
+   `tests/structural_landscape.test.mjs`) searches the M5 hash-bucket index,
+   whose optimum is **interior**: counted work is 496 (b8), 420, 384, 360,
+   **352 (b32)**, 368, 384 (b64) — worse on both sides. The author's generator
+   is what a person writes (b8, b16), so every improving step is
+   `buckets-finer`. The policy is now declared over three **roles**
+   (`shrink`, `grow`, `swap`), each landscape binding them to its own typed
+   operators, so one rule is compared across both:
+   * orbital (boundary optimum): credit → `shrink`, adapted `[6, 1, 1]`,
+     rk4@500 in **14 evaluations** vs the baseline's rk4@1000 in 18;
+   * structural (interior optimum): credit → `grow`, adapted `[1, 6, 1]`,
+     the optimum b32 (352 operations) in **24 evaluations** vs 28.
+   Dominant roles are `['shrink', 'grow']` — distinct — so the driver reports
+   `exit_test_met: true` on measurement, not on a workload count. The
+   counterfactual is tested too: starving the grow role (`[1, 0, 1]`) leaves the
+   loop short of b32, which is what makes the credit claim mean something.
+   *Caveats, stated in the same breath:* both landscapes are author-declared
+   families with author-declared seeds and a count-based cost model
+   (`calibration: "none"`); two finite runs under one seed are not adaptive
+   operation; and a second landscape was **built** to supply the second
+   direction — the honest reading is "the adaptation rule generalises across two
+   landscapes of different optimum geometry", not "L2 works anywhere".
    Knowledge-base validity/failure fields still await their trigger.
 
 **Substrate strategy (settled 2026-12-30, assessment final decision):
