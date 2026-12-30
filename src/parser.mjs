@@ -339,28 +339,50 @@ class Parser {
     };
   }
 
-  // `cost <name> { unit: "<what it counts>" calibration: "<none|measured|...>" }`
+  // `cost <name> { unit: "<what it counts>" calibration: "<none|measured|...>"
+  //                 measured_on: "<machine/toolchain>" method: "<how>"
+  //                 samples: <int> uncertainty: <number> }`
   //
   // A cost model is a *declared* claim about what an objective counts. ESIR
   // records it with the objective so a reader can tell a counted iteration
   // from a measured second (ESIR-v0.1 §9 C-3). It has no executable effect.
+  // The four measurement fields (ARCHITECTURE-v1 §8 I5) are the price of a
+  // calibration claim: `calibration` other than `"none"` must declare where
+  // (`measured_on`), how (`method`), on how many samples (`samples`) and
+  // with what `uncertainty` the model was measured — the checker refuses a
+  // measured claim without them (ES0408), and refuses the metadata beside
+  // `"none"`. Fields appear on the node only when written, so an
+  // uncalibrated model's AST (and therefore its lineage digest) is unchanged.
   parseCost() {
     this.expectKw('cost');
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('{');
     let unit = 'uncalibrated';
     let calibration = 'none';
+    const extra = {};
     while (!this.at(TT.PUNCT, '}')) {
       const field = this.expect(TT.IDENT).value;
       this.expectPunct(':');
-      const value = this.expect(TT.STRING).value;
-      if (field === 'unit') unit = value;
-      else if (field === 'calibration') calibration = value;
-      else throw new ParseError(`Parser: unknown cost-model field '${field}' at ${this.cur().pos}`);
+      if (field === 'samples' || field === 'uncertainty') {
+        const value = Number(this.expect(TT.NUMBER).value);
+        extra[field] = value;
+      } else if (field === 'unit' || field === 'calibration' || field === 'measured_on' || field === 'method') {
+        const value = this.expect(TT.STRING).value;
+        if (field === 'unit') unit = value;
+        else if (field === 'calibration') calibration = value;
+        else extra[field] = value;
+      } else {
+        throw new ParseError(`Parser: unknown cost-model field '${field}' at ${this.cur().pos}`);
+      }
       this.optPunct(',');
     }
     this.expectPunct('}');
-    return { kind: 'Cost', name, unit, calibration };
+    const decl = { kind: 'Cost', name, unit, calibration };
+    if (extra.measured_on !== undefined) decl.measuredOn = extra.measured_on;
+    if (extra.method !== undefined) decl.method = extra.method;
+    if (extra.samples !== undefined) decl.samples = extra.samples;
+    if (extra.uncertainty !== undefined) decl.uncertainty = extra.uncertainty;
+    return decl;
   }
 
   // ---- contract / service ----

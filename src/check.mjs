@@ -22,12 +22,13 @@ import {
   parseUnit, sameUnit, addUnit, subUnit, unitToString, UNIT_DIMS,
   unitScale, mulUnitStr, divUnitStr, powUnitStr, mulScale, divScale, powScale, sqrtScale,
 } from './units.mjs';
-import { foldConstant } from './solver.mjs';
-import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './certify.mjs';
+import { foldConstant } from './fold.mjs';
+import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './space.mjs';
 import { describeExpr } from './exprtext.mjs';
 import { allSearches } from './search-index.mjs';
 import { provePostcondition, proveInvariant } from './discharge.mjs';
 import { diagnosticFrom } from './diagnostics.mjs';
+import { registerChecker } from './esir.mjs';
 
 const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
 const BUILTIN_NAMES = new Set([
@@ -427,6 +428,34 @@ export function checkProgram(ast) {
         }
         if (!decl.calibration || decl.calibration.length === 0) {
           err(`cost model '${decl.name}': 'calibration' must be a non-empty string (use \"none\" when uncalibrated)`);
+        }
+        // I5: a calibration claim is a measurement claim, so it carries its
+        // provenance or it does not ship. `calibration: "none"` with
+        // measurement metadata is the same dishonesty in reverse.
+        const meta = [
+          ['measured_on', typeof decl.measuredOn === 'string' && decl.measuredOn.length > 0],
+          ['method', typeof decl.method === 'string' && decl.method.length > 0],
+          ['samples', Number.isInteger(decl.samples) && decl.samples >= 1],
+          ['uncertainty', typeof decl.uncertainty === 'number' && Number.isFinite(decl.uncertainty) && decl.uncertainty >= 0],
+        ];
+        if (decl.calibration && decl.calibration !== 'none') {
+          for (const [field, ok] of meta) {
+            if (!ok) {
+              err(`cost model '${decl.name}': calibration '${decl.calibration}' is a measured claim, so it must declare ${field} (measured_on: "<where>", method: "<how>", samples: <positive int>, uncertainty: <non-negative number>)`);
+            }
+          }
+        } else if (decl.calibration === 'none') {
+          const present = meta.filter(([, ok]) => ok).map(([field]) => field);
+          const rawPresent = ['measuredOn', 'method', 'samples', 'uncertainty'].filter((k) => decl[k] !== undefined);
+          if (rawPresent.length > 0) {
+            err(`cost model '${decl.name}': declares measurement metadata (${present.join(', ') || rawPresent.join(', ')}) but calibration is "none"; either calibrate it with measured_on/method/samples/uncertainty or drop the metadata`);
+          }
+        }
+        if (decl.samples !== undefined && !(Number.isInteger(decl.samples) && decl.samples >= 1)) {
+          err(`cost model '${decl.name}': 'samples' must be a positive integer, got ${decl.samples}`);
+        }
+        if (decl.uncertainty !== undefined && !(typeof decl.uncertainty === 'number' && Number.isFinite(decl.uncertainty) && decl.uncertainty >= 0)) {
+          err(`cost model '${decl.name}': 'uncertainty' must be a finite non-negative number, got ${decl.uncertainty}`);
         }
         ctx.costs.set(decl.name, decl);
         break;
@@ -1796,6 +1825,12 @@ export function checkProgram(ast) {
         err(`eigenstate search references unknown cost model '${decl.costName}'`);
       } else {
         decl.cost = { name: model.name, unit: model.unit, calibration: model.calibration };
+        if (model.calibration !== 'none') {
+          decl.cost.measuredOn = model.measuredOn;
+          decl.cost.method = model.method;
+          decl.cost.samples = model.samples;
+          decl.cost.uncertainty = model.uncertainty;
+        }
       }
     }
     const objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
@@ -2302,3 +2337,9 @@ export function assertChecked(ast) {
   }
   return ast;
 }
+
+// Register this checker with the IR layer (ARCHITECTURE-v1 §5, violation 2):
+// backends call `assertCheckedAst` from `src/esir.mjs`, so the dependency
+// points checker → IR and no backend imports this module. Importing this
+// module is what makes AST compilation possible; see `registerChecker`.
+registerChecker(checkProgram);

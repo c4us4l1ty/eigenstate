@@ -95,9 +95,10 @@ than pretending the invariant was proved
 `contract non_negative for step { requires x >= 0.0, ensures result >= x }`
 names the function it constrains, so both engines check the clause at every call
 and on every value returned — the failing clause is quoted in one sentence, and
-and — over straight-line arithmetic — `src/discharge.mjs` *proves* the
-postcondition for every input in the domain the precondition allows, while the
-runtime check stays in place rather than being removed
+and — over branched arithmetic bodies, each path analysed under the interval
+its guard refines — `src/discharge.mjs` *proves* the postcondition for every
+input in the domain the precondition allows (loops and calls stay `open`, by
+name), while the runtime check stays in place rather than being removed
 ([`examples/contract_checked.es`](examples/contract_checked.es)).
 
 `store log chained { ... }` is a chained log both engines keep, in the same file
@@ -113,7 +114,7 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (500 tests)
+npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (532 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~30 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
@@ -124,6 +125,7 @@ node bin/eigenstate.mjs check examples/units_mixed_refused.es    # refused: km +
 node bin/eigenstate.mjs solve examples/units_and_conversion.es   # conversions + a unit-typed space
 node bin/eigenstate.mjs lineage examples/orbital_design.es       # dependency graph + content digests
 node bin/eigenstate.mjs candidate candidate.json --promotion /tmp/es-promotions --json
+node bin/eigenstate.mjs promote elements.json --promotion /tmp/es-promotions --witness-verifier orbital-elements --by me --reason "Appendix B witness" --json   # representation promotion, shipped verifier
 node bin/eigenstate.mjs verify /tmp/es-promotions --json          # replay immutable promotion history
 node bin/eigenstate.mjs solve examples/orbital_design.es --cache /tmp/es-cache   # exact-digest reuse
 node bin/eigenstate.mjs esir examples/orbital_design.es   # the semantic graph + declaration statuses

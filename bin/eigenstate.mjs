@@ -26,8 +26,7 @@ import { join } from 'node:path';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs';
-import { compileRust } from '../src/codegen/rust.mjs';
-import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+import { backendByName } from '../src/codegen/backend.mjs';
 import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
 import { renderSupportMatrix } from '../src/support-matrix.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
@@ -35,6 +34,7 @@ import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
 import { guide, guideIndex } from '../src/guide.mjs';
 import { measureCompiled } from '../src/measure.mjs';
 import { openPromotion, PromotionError, candidateDigest, verifyCandidateBehavior } from '../src/promotion.mjs';
+import { witnessVerifierByName } from '../src/representation.mjs';
 
 const CLI_VERSION = '0.2.0';
 
@@ -103,8 +103,9 @@ Usage:
      hypothesis; it does not promote it (docs/PROMOTION-v0.1.md).
   eigenstate promote <file.json> --promotion <dir> --by <who> --reason <text> [--json]
      Check the recorded I7 admission requirements and append a promotion log entry. Realization
-     candidates are supported here. Representation candidates require an
-     executable verifier through the library API and are refused by this CLI.
+     candidates are supported here. A representation candidate additionally requires a named
+     shipped executable verifier: --witness-verifier orbital-elements (src/representation.mjs);
+     without one it is refused and stays a recorded hypothesis.
   eigenstate rollback <candidate-id> --promotion <dir> --by <who> --reason <text> [--json]
      Append an atomic rollback to a retained, previously promoted candidate.
   eigenstate verify <dir> [--execute] [--backend interpreter|rust] [--json]
@@ -162,6 +163,7 @@ function parseFlags(args) {
     else if (a === '--cache') { flags.cache = args[++i]; }
     else if (a === '--store') { flags.store = args[++i]; }
     else if (a === '--promotion') { flags.promotion = args[++i]; }
+    else if (a === '--witness-verifier') { flags.witnessVerifier = args[++i]; }
     else if (a === '--by') { flags.by = args[++i]; }
     else if (a === '--reason') { flags.reason = args[++i]; }
     else if (a === '--no-constraint-reuse') { flags.constraintReuse = false; }
@@ -572,7 +574,15 @@ async function promoteCmd(args) {
       ? { decision: 'promote', by: flags.by, reason: flags.reason }
       : candidate.admission;
     const store = openPromotion(dir);
-    const result = await store.promote({ ...candidate, admission });
+    // A representation candidate promotes only with a named, shipped
+    // executable verifier (src/representation.mjs); without one it stays a
+    // hypothesis and validatePromotion refuses it by name.
+    let verifyWitness;
+    if (flags.witnessVerifier !== undefined) {
+      try { verifyWitness = witnessVerifierByName(flags.witnessVerifier); }
+      catch (e) { console.error(`promote: ${e.message}`); process.exit(1); }
+    }
+    const result = await store.promote({ ...candidate, admission }, verifyWitness ? { verifyWitness } : {});
     printPromotionResult(result, flags);
   } catch (e) { promotionFailure(e); }
 }
@@ -707,11 +717,10 @@ async function solveCmd(args) {
 async function measureCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('measure: missing <file.es>'); process.exit(1); }
-  const backend = flags.backend || 'rust';
-  if (backend !== 'rust' && backend !== 'c') {
-    console.error(`measure: backend '${backend}' not yet implemented (only 'rust' and 'c')`);
-    process.exit(1);
-  }
+  let descriptor;
+  try { descriptor = backendByName(flags.backend); }
+  catch (e) { console.error(`measure: ${e.message}`); process.exit(1); }
+  const backend = descriptor.name;
   const profile = flags.profile || 'default';
   const runs = flags.runs ?? 5;
   const resolution = flags.resolution ?? 16;
@@ -719,12 +728,12 @@ async function measureCmd(args) {
   mkdirSync(workDir, { recursive: true });
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
   try {
-    const rustSrc = backend === 'rust'
-      ? compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse })
-      : null;
-    const cSrc = backend === 'c'
-      ? (await import('../src/codegen/c.mjs')).compileC(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse })
-      : null;
+    const emitted = descriptor.emit(ast, {
+      resolution, source: files[0], constraintReuse: flags.constraintReuse,
+      ...(backend === 'rust' ? { storeDir: flags.store || null } : {}),
+    });
+    const rustSrc = backend === 'rust' ? emitted : null;
+    const cSrc = backend === 'c' ? emitted : null;
     const result = await measureCompiled({
       rustSrc, cSrc, backend, profile, workDir, runs, resolution,
       captureOutput: true,
@@ -749,11 +758,10 @@ async function measureCmd(args) {
 async function compileCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('compile: missing <file.es>'); process.exit(1); }
-  const backend = flags.backend || 'rust';
-  if (backend !== 'rust' && backend !== 'c') {
-    console.error(`compile: backend '${backend}' not yet implemented (only 'rust' and 'c')`);
-    process.exit(1);
-  }
+  let descriptor;
+  try { descriptor = backendByName(flags.backend); }
+  catch (e) { console.error(`compile: ${e.message}`); process.exit(1); }
+  const backend = descriptor.name;
   const ast = loadProgram(files[0]);
   if (flags.support) {
     // ESIR-v0.1 §10.3: a backend's supported subset is data, printed by
@@ -763,12 +771,12 @@ async function compileCmd(args) {
     const ir = buildEsir(checked, { source: files[0], checked: true });
     // The subset is per backend, and so is the answer: asking about C must not
     // print the Rust table (nor the other way round).
-    const support = backend === 'c' ? ir.support.c : ir.support.native;
+    const support = ir.support[descriptor.supportKey];
     const native = support;
     if (flags.json) {
       console.log(JSON.stringify({
         tool: 'eigenstate', version: CLI_VERSION, esir: ir.esir, file: files[0],
-        backend: backend === 'c' ? 'c' : 'rust',
+        backend: descriptor.name,
         lowers: native.refused.length === 0,
         lowered: native.lowered,
         inert: native.inert,
@@ -792,8 +800,7 @@ async function compileCmd(args) {
     }
     let cSrc;
     try {
-      const { compileC: emitC } = await import('../src/codegen/c.mjs');
-      cSrc = emitC(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse });
+      cSrc = descriptor.emit(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse });
     } catch (e) {
       console.error(`COMPILE FAILED: ${e.message}`);
       process.exit(1);
@@ -804,8 +811,7 @@ async function compileCmd(args) {
     }
     const outC = flags.out || 'eigenstate-cbin';
     try {
-      const { compileC } = await import('../src/codegen/native.mjs');
-      const result = compileC(cSrc, { out: outC, profile: flags.profile || 'default' });
+      const result = descriptor.build(cSrc, { out: outC, profile: flags.profile || 'default' });
       console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes, resolution ${resolution})`);
       console.log(`  cc: ${result.ccVersion}`);
       console.log(`  generated source: ${result.source}`);
@@ -817,7 +823,7 @@ async function compileCmd(args) {
   }
   let rustSrc;
   try {
-    rustSrc = compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse });
+    rustSrc = descriptor.emit(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse });
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);
@@ -828,7 +834,7 @@ async function compileCmd(args) {
   }
   const out = flags.out || 'eigenstate-bin';
   try {
-    const result = compileNative(rustSrc, { out, profile: flags.profile || 'default' });
+    const result = descriptor.build(rustSrc, { out, profile: flags.profile || 'default' });
     console.log(`Compiled ${files[0]} -> ${result.binary} (${result.bytes} bytes, resolution ${resolution})`);
     console.log(`  rustc: ${result.rustcVersion} (via ${result.toolchainVia})`);
     console.log(`  generated source: ${result.source}`);
@@ -840,9 +846,8 @@ async function compileCmd(args) {
 
 async function doctorCmd(args) {
   const { flags } = parseFlags(args);
-  const toolchain = detectRustc();
-  const { detectCc } = await import('../src/codegen/native.mjs');
-  const cc = detectCc();
+  const toolchain = backendByName('rust').detect();
+  const cc = backendByName('c').detect();
   const { BACKEND_SUPPORT } = await import('../src/esir.mjs');
   const native = BACKEND_SUPPORT.native;
   const cBackend = BACKEND_SUPPORT.c;

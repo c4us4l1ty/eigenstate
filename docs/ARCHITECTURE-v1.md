@@ -232,7 +232,9 @@ core/                     checker, types, units, fold, diagnostics
   └── ir/                 esir, esir-expr, schema + digest + serializer
 ```
 
-Three violations exist today and are named so they are not inherited by v1:
+Three violations existed when this section was written; all three are
+resolved (2026-12-30) and enforced by `tests/layering.test.mjs`. They are
+kept here, named, so the shape of the mistake stays recognisable:
 
 1. **Checker depends on the search engine.** `src/check.mjs` imports
    `foldConstant` from `src/solver.mjs` — which merely re-exports it from
@@ -251,6 +253,11 @@ Three violations exist today and are named so they are not inherited by v1:
    everywhere.
 
 Enforcement: a test that reads the import graph and fails on any upward edge.
+**Status (2026-12-30):** enforced by `tests/layering.test.mjs` — `src/space.mjs`
+owns declared-space validation below checker and solver, `src/fold.mjs` is the
+sole home of `foldConstant` (the solver re-export is deleted), and the backends
+validate the checked-IR marker through ESIR (`registerChecker` / `assertCheckedIr`)
+instead of importing the checker.
 Physical directory moves are deferred until the layers are stable; the rules
 apply now, in place.
 
@@ -276,7 +283,7 @@ apply now, in place.
 | Replace | With | Why |
 |---|---|---|
 | Two dialects both called `.es` | `.es` = canonical v1 grammar; v0.1 orbit-lab frozen and moved to `legacy/orbit-lab/`, still CI-tested, never extended | ambiguous extensions make tooling and claims ambiguous |
-| `rustc` as "the" backend | `backend = rust` as the *reference bootstrap backend* behind a `Backend` interface (`lowers(node)`, `emit(ir)`, `measure(ir)`) | the host language must not be mistaken for the execution capability |
+| `rustc` as "the" backend | `backend = rust` as the *reference bootstrap backend* behind a `Backend` interface | the host language must not be mistaken for the execution capability (**interface extracted 2026-12-30:** `src/codegen/backend.mjs` descriptors `{name, supportKey, emit, build, detect, profiles}` consumed by the CLI and `tests/backend_conformance.test.mjs`; the §9 trigger's interface clause is met, its footprint clause is not) |
 | `registered` as a stable status | **probation policy:** a declaration kind is `registered` for at most one minor version, after which it is enforced with tests or refused at check time | the brief's rule, made machine-checkable |
 | Support matrix in prose | support matrix **generated from IR** (`compile --support --json`), CI asserts the docs table equals the code table | prevents documentation drift from becoming capability drift |
 | Refusals as a private kind table | refusals derived from node status + backend capability record | one source of truth |
@@ -339,15 +346,22 @@ I3 is "a prover". What shipped is `src/discharge.mjs`, and the honest way to
 describe it is by what it decides and what it refuses
 (`docs/ESIR-v0.2.md` §1.22):
 
-- **Decided:** a contract postcondition over a straight-line body and a law
-  invariant over a declared box, when the clause is arithmetic (`+ - *`,
-  division by a nonzero constant, `abs`, `min`, `max`) over parameters bounded
-  by `requires` and `cfg` fields bounded by their space.
+- **Decided:** a contract postcondition over a branched body (straight-line
+  code plus nested `if`/`else`, analysed path by path) and a law invariant
+  over a declared box, when the clause is arithmetic (`+ - *`, division by a
+  nonzero constant, `abs`, `min`, `max`) over parameters bounded by
+  `requires` and `cfg` fields bounded by their space. A postcondition is
+  `proved` only when every path proves it and `refuted` only when every path
+  refutes it; a mixture stays `open`.
 - **How:** round-to-nearest interval arithmetic that widens a result only when
   the operation actually rounds (`twoSum`, Dekker's `twoProd`), so the enclosure
   is of the floats the binary evaluates and an exact boundary is decided; plus a
   monotone-rounding rule for one-sided domains, where no magnitude is bounded.
-- **Refused by name:** branches, loops, calls to user functions, arrays, records,
+  Branch edges refine the subject variable's interval by the guard (including
+  `&&`/`||`/`!` over comparisons against constants), infeasible and decided
+  edges are pruned, branch environments join by interval hull at the merge,
+  and defining expressions are re-evaluated under each path's environment.
+- **Refused by name:** loops, calls to user functions, arrays, records,
   truncating casts, every other builtin, unbounded parameters and unsatisfiable
   preconditions. `open` carries the reason; the runtime check stays.
 - **Refuted, and reported:** a clause or invariant false for the whole analysed
@@ -532,6 +546,13 @@ author wrote, and it must be admitted with evidence.
 - Extend `cost` declarations: `unit`, `calibration`, and — when measured —
   `measured_on`, `method`, `samples`, `uncertainty`. `calibration: "none"`
   remains the default and remains printable in every report.
+  **Status (2026-12-30):** the four provenance fields are enforced syntax — a
+  calibrated model missing any of them, or `calibration: "none"` carrying any,
+  is `ES0408`, and provenance travels in ESIR, interpreter and native evidence
+  (`tests/cost_calibration.test.mjs`). The canonical orbital declaration
+  deliberately remains `calibration: "none"`; the measured affine fit lives in
+  `bench/orbital_calibration.mjs`. Erasure accounting wired to a calibrated
+  model and the `minimize energy` refusal remain open.
 - Add a measurement driver that records wall time, peak RSS, bytes written,
   and (where the platform exposes it) energy, per search and per realization.
 - `src/thermo.mjs` gains the **erasure accounting** dimension: for a declared
@@ -611,7 +632,8 @@ and `candidate`/`promote`/`rollback`/`verify` CLI now retain immutable candidate
 artifacts, origin/lineage digests, test and measurement evidence, explicit
 admission decisions, and replayable rollback. Representation witnesses have a
 canonical schema and require an executable verifier through the library API;
-the CLI refuses representation promotion without one. Retained source payloads
+the CLI ships one named verifier (`orbital-elements`, the Appendix B pair) and
+refuses representation promotion without a named, passing verifier. Retained source payloads
 now support executable behavior checks during promotion and rollback, with
 byte-identical interpreter and Rust fixture tests; real-workload Crucible
 integration and the I4 structural-discovery gate remain open; see
@@ -621,7 +643,7 @@ integration and the I4 structural-discovery gate remain open; see
 
 | Deferred | Trigger that must be met first |
 |---|---|
-| Independent machine-code backend | support matrix generated from IR; footprint profiles measured; backend interface exercised by a second in-tree backend |
+| Independent machine-code backend | support matrix generated from IR; footprint profiles measured per class; backend interface exercised by a second in-tree backend (**interface extraction done 2026-12-30**, `src/codegen/backend.mjs`; the footprint clause remains the blocker) |
 | `temporal` edge kind | a pass that consumes it (event ordering for hua/odderon event-driven execution) |
 | GPU / distributed / quantum lowerings | one workload with measured bottleneck and a semantics-preserving partition/protocol design |
 | Reversible lowering | erasure accounting (I5) exists and a workload shows erasure dominates cost |
@@ -763,7 +785,9 @@ disjoint candidate/round holdout exist; the canonical orbital cost declaration
 and per-class footprint budgets remain open), M3 slice 1 is implemented
 experimentally but its gate remains open on the canonical measurements, M4 partial
 (`quantity`, `budget` and `law` enforced; `contract` needs a prover), M5 partial
-(parameter/algorithm variation only), M6/M7 not started.
+(parameter/algorithm variation, plus the Appendix B representation pair with
+an executable witness verifier; the structural-discovery exit gate remains
+open), M6/M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
 |---|---|---|
@@ -772,7 +796,7 @@ experimentally but its gate remains open on the canonical measurements, M4 parti
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented, but per-class budgets are not yet measured; (c) **(done for benchmark-local calibration only)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration remains `calibration: none`, and per-class budgets remain open |
 | **M3 — Universal incremental** | I2 slice 1 measured; reuse counters in evidence; slices 2–3 remain | (a) **(implemented experimentally; gate not opened)** constraint pruning by read-set, with the canonical-control measurements and triggered falsifier above; (b) node-level memo; (c) cross-workload harness |
 | **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
-| **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) witness schema; (b) promotion gate (I7); (c) first structural candidate (spatial partition) |
+| **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) **(done)** witness schema; (b) **(done)** promotion gate (I7); (c) **(Appendix B pair done; structural candidate open)** Cartesian ↔ elements with the executable `orbital-elements` verifier (`examples/representation_*.es`, `tests/representation.test.mjs`); the first *structural* candidate (spatial partition) and the exit gate remain open and unclaimed |
 | **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver |
 | **M7 — Open-ended evolution** | sustained novelty under fixed rules; **no completion date promised** | capability-isolated organism execution; novelty measure; environment mutation |
 
@@ -879,6 +903,17 @@ represented as Cartesian `(x, y, vx, vy)` versus as orbital elements
   over each box of `D`; and the recorded `φ` digest.
 - Admission: `ε ≤` the program's declared tolerance; otherwise the candidate
   is a **hypothesis**, not a promotion.
+
+**Status (2026-12-30): implemented as the worked example, not as the M5 gate.**
+`examples/representation_cartesian.es` (RK4) and `examples/representation_elements.es`
+(Kepler) share one canonical case and agree on the final position to ~2e-11 km;
+`src/representation.mjs` provides the `orbital-elements` verifier (recomputed
+domain samples — 144 points, measured max error ~1.5e-8 km — φ round-trip,
+analytic/empirical bound at ε = 1e-4 km, and execution of the retained payload),
+wired to `promote --witness-verifier orbital-elements` and covered by
+`tests/representation.test.mjs`. This is a *representational* switch with a
+witness; it does not claim the M5 exit test (a structural realization beating
+hand-written candidates on three workloads), which remains open.
 
 Note what this buys and what it does not. It buys: fewer propagator
 evaluations, an exact conservation structure, and a *checkable* claim that the

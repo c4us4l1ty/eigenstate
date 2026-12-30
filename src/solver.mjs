@@ -11,8 +11,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { evalExpr, RuntimeError, truthy } from './runtime.mjs';
 import { describeExpr } from './exprtext.mjs';
 import {
-  branchAndBound, evalEnclosure, boxEnv, CertifyError, DEFAULT_CERTIFY_BUDGET,
+  branchAndBound, evalEnclosure, boxEnv, CertifyError,
 } from './certify.mjs';
+import { DEFAULT_CERTIFY_BUDGET } from './space.mjs';
 import { ESIR_VERSION } from './esir.mjs';
 import { foldConstant } from './fold.mjs';
 import { effectiveBudget, budgetMessage } from './budget.mjs';
@@ -249,13 +250,12 @@ function evalBound(node) {
   return 0;
 }
 
-// Constant-fold a bounds/limit expression. Exported for the checker, which
-// requires space bounds and search limits to be compile-time constants so
-// the interpreter and the native backend sample identical grids.
-// `foldConstant` moved to src/fold.mjs so the IR can use it without importing
-// the solver (which imports the IR). Re-exported here: it was part of this
-// module's surface and several callers import it from `./solver.mjs`.
-export { foldConstant };
+// Constant-fold a bounds/limit expression. `foldConstant` lives in
+// src/fold.mjs (below both this module and the IR); the checker and the IR
+// import it from there directly. ARCHITECTURE-v1 §5 violation 3 was this
+// module re-exporting it, which made the search engine look like the home of
+// a utility the IR owns — the re-export is gone, and
+// `tests/layering.test.mjs` keeps it gone.
 
 // ---------------------------------------------------------------------------
 // Constraint checking
@@ -368,12 +368,22 @@ export async function evaluateObjectives(cfg, objectives, env, rt) {
 // The checker resolves `decl.cost`; the runtime registry is the fallback so an
 // unchecked AST reports the same evidence record instead of `null`.
 function resolveCostModel(decl, rt) {
-  if (decl.cost) {
-    return { name: decl.cost.name, unit: decl.cost.unit, calibration: decl.cost.calibration };
-  }
+  const from = (c) => {
+    if (!c) return null;
+    const base = { name: c.name, unit: c.unit, calibration: c.calibration };
+    // I5: a calibrated model's provenance rides in the evidence record, in
+    // the same key order the backends emit from the IR.
+    if (c.calibration !== 'none') {
+      base.measuredOn = c.measuredOn;
+      base.method = c.method;
+      base.samples = c.samples;
+      base.uncertainty = c.uncertainty;
+    }
+    return base;
+  };
+  if (decl.cost) return from(decl.cost);
   if (!decl.costName) return null;
-  const m = rt.costs && rt.costs.get(decl.costName);
-  return m ? { name: m.name, unit: m.unit, calibration: m.calibration } : null;
+  return from(rt.costs && rt.costs.get(decl.costName));
 }
 
 export function objectiveName(objective, index) {

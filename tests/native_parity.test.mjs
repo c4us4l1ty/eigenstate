@@ -15,6 +15,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
+import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { cargoEnvironment, compileNative, detectCargo, detectRustc } from '../src/codegen/native.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));

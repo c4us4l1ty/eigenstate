@@ -166,7 +166,7 @@ test('esir: search records strategy, guarantee and uncalibrated cost by default'
 test('esir: a declared cost model is carried onto the objective', () => {
   const ir = esirOf(`
     space s { x: int in [1, 3] }
-    cost work_model { unit: "iterations" calibration: "measured_on_x86_64" }
+    cost work_model { unit: "iterations" calibration: "measured_on_x86_64" measured_on: "x86_64 test bench" method: "affine fit" samples: 12 uncertainty: 0.25 }
     eigenstate { space s cost work_model minimize cfg.x as work mode one }
     fn main { print "m" }
   `);
@@ -174,6 +174,14 @@ test('esir: a declared cost model is carried onto the objective', () => {
   assert.equal(o.costModel, 'work_model');
   assert.equal(o.unit, 'iterations');
   assert.equal(o.calibration, 'measured_on_x86_64');
+  assert.equal(o.measuredOn, 'x86_64 test bench');
+  assert.equal(o.method, 'affine fit');
+  assert.equal(o.samples, 12);
+  assert.equal(o.uncertainty, 0.25);
+  assert.deepEqual(ir.module.costModels[0], {
+    name: 'work_model', unit: 'iterations', calibration: 'measured_on_x86_64',
+    measuredOn: 'x86_64 test bench', method: 'affine fit', samples: 12, uncertainty: 0.25,
+  });
   assert.equal(ir.status['cost:work_model'], STATUS.REGISTERED);
 });
 

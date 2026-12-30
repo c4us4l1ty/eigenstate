@@ -11,6 +11,7 @@ import {
   affinePredict, compareRankings, fitAffine, measuredWinners, predictedWinners, standardDeviation, summarizeSamples,
 } from '../src/calibration.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
+import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { compileNative, detectRustc } from '../src/codegen/native.mjs';
 import { parse } from '../src/parser.mjs';
 

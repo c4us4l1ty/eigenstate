@@ -90,7 +90,8 @@ ensures on one named function, checked at every call and return).
 \`@derive Memo\` prefixes a function.
 
 A contract postcondition and a law invariant also get a static attempt: over
-straight-line arithmetic and declared boxes, \`check\` says \`proved\` (for every
+branched arithmetic bodies and declared boxes (loops and calls stay
+\`open\` by name), \`check\` says \`proved\` (for every
 input, in the arithmetic the binary runs) or \`refuted\` (for every input, so the
 clause can never hold) or \`open\` with the reason. Proved clauses keep their
 runtime check; nothing here is machine-checked.

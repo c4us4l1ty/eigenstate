@@ -35,6 +35,67 @@ import { analyzeProgramReuse } from './constraint-reuse.mjs';
 
 export const ESIR_VERSION = '0.2.0';
 
+// ---------------------------------------------------------------------------
+// Checked-program gate (ARCHITECTURE-v1 §5, violation 2)
+// ---------------------------------------------------------------------------
+//
+// A backend must consume *checked* IR and must not import the checker module
+// to find out whether a program was checked — that upward edge is what §5
+// named. The IR therefore carries the marker (`ir.checked`, set by
+// `buildEsir(ast, { checked: true })` from a caller that ran the checker),
+// and backends validate the marker with `assertCheckedIr`.
+//
+// Compiling from a bare AST still needs the checker itself. To keep that
+// dependency pointing *downward* (checker → IR, never IR → checker), the
+// checker registers itself here when `src/check.mjs` is evaluated, and
+// `assertCheckedAst` calls the registered function. The CLI and every test
+// that compiles from an AST import `src/check.mjs` anyway; a caller that
+// imports only a backend gets a refusal that names the missing registration
+// instead of a silently unchecked compile. `tests/layering.test.mjs` pins
+// both the static edge (no codegen → checker import) and this behaviour.
+
+let registeredChecker = null;
+
+/** Called once by `src/check.mjs` at module load. Not part of the CLI surface. */
+export function registerChecker(checkProgramFn) {
+  if (typeof checkProgramFn !== 'function') {
+    throw new Error('registerChecker: expected the checkProgram function');
+  }
+  registeredChecker = checkProgramFn;
+}
+
+/**
+ * Run the registered checker over `ast` and throw one error naming every
+ * diagnostic, in the same shape `src/check.mjs`'s `assertChecked` has always
+ * produced (tests and the CLI match on it).
+ */
+export function assertCheckedAst(ast) {
+  if (!registeredChecker) {
+    throw new Error(
+      'eigenstate: no checker is registered with ESIR, so this AST cannot be '
+      + 'compiled unchecked. Import src/check.mjs (which registers checkProgram) '
+      + 'before compiling from an AST, or pass a checked IR (options.ir) built '
+      + 'from a checked program.');
+  }
+  const { errors } = registeredChecker(ast);
+  if (errors.length > 0) {
+    throw new Error(`Eigenstate check failed (${errors.length} error(s)):\n` +
+      errors.map((e) => `  - ${e}`).join('\n'));
+  }
+  return ast;
+}
+
+/** Validate the checked marker on an IR value a backend is about to consume. */
+export function assertCheckedIr(ir) {
+  if (!ir || typeof ir !== 'object' || ir.checked !== true) {
+    throw new Error(
+      'codegen: IR is not marked checked (ir.checked !== true). Build it from a '
+      + 'checked program: checkProgram(ast) with no errors, then '
+      + 'buildEsir(ast, { checked: true }). Refusing to lower unchecked IR.');
+  }
+  return ir;
+}
+
 // The status lattice from ESIR-v0.1 §2, weakest first.
 export const STATUS = Object.freeze({
   REGISTERED: 'registered',
@@ -298,6 +359,11 @@ export const BACKEND_SUPPORT = Object.freeze({
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
     loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile']),
+    // Same inert kinds as the native record (above): capability, quantity
+    // and cost are accepted with no codegen effect. `compile --support`
+    // prints per-backend records of one shape ({lowered, inert, refused});
+    // the C record omitting `inert` crashed that printer.
+    inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({
       len: "builtin 'len'", push: "builtin 'push'", print: "builtin 'print'",
       round: "builtin 'round' (the C backend lowers floor and ceil only)",
@@ -803,6 +869,15 @@ export function buildEsir(ast, options = {}) {
       unit: d.cost ? d.cost.unit : 'uncalibrated',
       calibration: d.cost ? d.cost.calibration : 'none',
       costModel: d.cost ? d.cost.name : null,
+      // I5 measurement provenance, present exactly when the model claims a
+      // calibration (the checker refuses a measured claim without it). An
+      // uncalibrated objective's IR is unchanged.
+      ...(d.cost && d.cost.calibration !== 'none' ? {
+        measuredOn: d.cost.measuredOn,
+        method: d.cost.method,
+        samples: d.cost.samples,
+        uncertainty: d.cost.uncertainty,
+      } : {}),
       expr: lower.expr(o.expr),
     }));
     return {
@@ -853,6 +928,12 @@ export function buildEsir(ast, options = {}) {
 
   const costModels = ast.decls.filter((d) => d.kind === 'Cost').map((d) => ({
     name: d.name, unit: d.unit, calibration: d.calibration,
+    ...(d.calibration !== 'none' ? {
+      measuredOn: d.measuredOn,
+      method: d.method,
+      samples: d.samples,
+      uncertainty: d.uncertainty,
+    } : {}),
   }));
 
   const serviceNodes = ast.decls.filter((d) => d.kind === 'Service').map((d) => ({
@@ -1053,6 +1134,7 @@ export function buildEsir(ast, options = {}) {
       c: {
         refused: backendRefusals(ast, 'c', { status, spaces: spaceNodes }),
         lowered: BACKEND_SUPPORT.c.loweredSummary,
+        inert: BACKEND_SUPPORT.c.inertSummary,
       },
       native: {
         refused: backendRefusals(ast, 'native', { status, spaces: spaceNodes }),
@@ -1261,7 +1343,7 @@ export function describeEsir(ir) {
   }
   for (const s of m.searches) {
     lines.push(`  search '${s.space}' [${s.mode}]: constraints [${s.constraints.join(', ')}] ` +
-      `objectives [${s.objectives.map((o) => `${o.direction} ${o.name} (${o.unit}, calibration ${o.calibration})`).join('; ')}]`);
+      `objectives [${s.objectives.map((o) => `${o.direction} ${o.name} (${o.unit}, calibration ${o.calibration}${o.measuredOn ? `, measured_on "${o.measuredOn}", samples ${o.samples}, uncertainty ${o.uncertainty}` : ''})`).join('; ')}]`);
     const budget = s.strategy === 'subsample' ? ` (${s.sampleBudget} points)`
       : s.strategy === 'certify' ? ` (tolerance ${s.tolerance})` : '';
     lines.push(`    guarantee: ${s.guarantee} via ${s.strategy}${budget}`);
