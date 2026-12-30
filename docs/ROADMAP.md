@@ -179,8 +179,22 @@ flowchart LR
    counterpart mirrors the trainer exactly). Parity pass at
    default/small (sandbox, `--runs 3`: small build 344,736 bytes,
    median 2.72 ms vs counterpart 2.34 ms). Corpus is now 11
-   workloads. Full ARCH §13 expansion (concurrency) and the budget
-   work remain.
+   workloads. *Expanded again 2026-12-30:* + `concurrency-interleaving`
+   (deterministic two-worker read-modify-write interleaving simulator
+   over a shared [int;16] array — an executable schedule model, no
+   claim about real threads — searched over (micro-op quantum, first
+   worker); the executable constraint requires the interleaved final
+   state to reproduce the serial reference checksum exactly, under a
+   quantum cap of 4. Correctness is schedule-phase luck, not monotone
+   in the quantum: ba is serialisable at every quantum 1..6, ab loses
+   updates at quanta 4 and 5; winner {chunk:4, order:ba} at work 96,
+   7/12 admissible; hand-Rust counterpart mirrors the scheduler
+   exactly). Parity pass at default/small (sandbox, `--runs 3`: small
+   build 361,208 bytes, median 2.38 ms vs counterpart 2.10 ms). Corpus
+   is now 12 workloads — every ARCH §13 domain (orbital, matmul,
+   feasibility, N-body, sparse, ray tracing, compression, crypto,
+   memory/cache, simulation, cognition, concurrency) has a workload.
+   The budget work remains.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
