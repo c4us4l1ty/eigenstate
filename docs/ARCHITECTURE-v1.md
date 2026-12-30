@@ -555,8 +555,15 @@ author wrote, and it must be admitted with evidence.
   `bench/orbital_calibration.mjs`, 2026-12-30: affine fit r² ≈ 0.95,
   held-out ranking 32 agreements / 0 contradictions); the claim is scoped
   to the named machine/backend and to wall time — not energy, not portable.
-  Erasure accounting wired to a calibrated model and the `minimize energy`
-  refusal remain open.
+  **`minimize energy` is now refused by name (2026-12-30):** the objective
+  resolves to `ES0409` — "energy is measured, not declared — v0.2 ships no
+  energy measurement profile" — with the machine-readable fix naming the
+  logical-work `cost` declaration to write instead, rather than surfacing as a
+  bare `unbound identifier 'energy'` (which reads like a typo and teaches
+  nothing). The refusal is deliberately unconditional: the day an energy
+  measurement profile exists, this check is where it gets its calibration, so
+  there is exactly one place to change. Erasure accounting wired to a
+  calibrated model remains open.
 - Add a measurement driver that records wall time, peak RSS, bytes written,
   and (where the platform exposes it) energy, per search and per realization.
 - `src/thermo.mjs` gains the **erasure accounting** dimension: for a declared

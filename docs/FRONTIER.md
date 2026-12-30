@@ -357,7 +357,7 @@ substrate property we build toward, never a result we report.
   overwrite; `src/thermo.mjs` + 2501’s experiment), report the
   Landauer-equivalent next to measured energy with the floor label, and let
   the search minimise erasures **only** under a calibrated model (I5:
-  `minimize energy` is refused until calibration provenance exists).
+  `minimize energy` is refused by name with its fix — `ES0409`, 2026-12-30 — because energy is measured and no energy measurement profile exists).
   Reversible lowering stays deferred behind its trigger (erasure shown to
   dominate a real workload’s cost).
 

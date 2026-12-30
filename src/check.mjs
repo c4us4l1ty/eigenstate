@@ -1833,7 +1833,21 @@ export function checkProgram(ast) {
         }
       }
     }
-    const objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
+    let objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
+    // `energy` is measured, never declared (ARCH §8 I5). No energy
+    // measurement profile exists in v0.2, so an objective named `energy` can
+    // only be an author asking the search to optimise a quantity the tool
+    // cannot observe — refused by name, with the fix, rather than left to
+    // surface as a bare "unbound identifier".
+    const energyObjective = objectives.find(
+      (o) => o.expr && o.expr.kind === 'Ident' && o.expr.name === 'energy');
+    if (energyObjective) {
+      err("objective 'energy' has no calibrated model: energy is measured, not declared — v0.2 ships "
+        + 'no energy measurement profile, so `minimize energy` is refused by name (ARCH §8 I5). '
+        + "Minimise a declared logical-work cost instead, e.g. 'cost ops { unit: \"abstract_ops\" calibration: \"none\" }', "
+        + 'and report measured energy beside it in evidence');
+      objectives = objectives.filter((o) => o !== energyObjective);
+    }
     const env = cfgEnv(space ? decl.space : null, decl.profile || null, outerEnv);
     const seenNames = new Set();
     objectives.forEach((o, idx) => {
