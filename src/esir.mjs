@@ -221,10 +221,10 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'RecordLit': (e.fields || []).forEach((f) => visitExpr(f.expr)); return;
       case 'ArrayLit': (e.elements || []).forEach(visitExpr); return;
       case 'Index': visitExpr(e.object); visitExpr(e.index); return;
-      // `replay log` reads a store's chain: it calls no user function and has
-      // no side effect the fact walk needs to record beyond being an effect on
-      // the log, which the statement form already names.
-      case 'Replay': return;
+      // `replay log` reads a store's chain: it calls no user function, but it
+      // IS an effect on the log (F6 effect totality — an expression-position
+      // replay must not vanish from the transform's effect set).
+      case 'Replay': effects.add('replay'); return;
       case 'Call': {
         if (e.callee) {
           if (e.callee.kind === 'Ident' && userFns.has(e.callee.name)) calls.add(e.callee.name);
@@ -776,6 +776,36 @@ export function buildEsir(ast, options = {}) {
     }
   }
 
+  // F6 effect totality: per-transform effect and service-call sets are
+  // own-body facts; the *closure* folds in callees transitively so a caller
+  // cannot hide an effect behind a calm-looking call graph (a transform that
+  // only calls a printing callee still reaches `print`). Computed by
+  // fixpoint over the dependency edges; recursion cycles terminate because
+  // sets only grow. The checker separately enforces that gated calls are
+  // covered by held capabilities at every hop (ES0502); this closure is the
+  // IR-level, derived record of what each transform can actually reach.
+  const closureOf = new Map(transforms.map((tr) => [tr.name, {
+    effects: new Set(tr.effects),
+    serviceCalls: new Set(tr.serviceCalls),
+  }]));
+  let closureChanged = true;
+  while (closureChanged) {
+    closureChanged = false;
+    for (const tr of transforms) {
+      const mine = closureOf.get(tr.name);
+      for (const callee of tr.calls) {
+        const theirs = closureOf.get(callee);
+        if (!theirs) continue;
+        for (const e of theirs.effects) if (!mine.effects.has(e)) { mine.effects.add(e); closureChanged = true; }
+        for (const s of theirs.serviceCalls) if (!mine.serviceCalls.has(s)) { mine.serviceCalls.add(s); closureChanged = true; }
+      }
+    }
+  }
+  for (const tr of transforms) {
+    tr.effectsClosure = [...closureOf.get(tr.name).effects].sort();
+    tr.serviceCallsClosure = [...closureOf.get(tr.name).serviceCalls].sort();
+  }
+
   const reuseAnalysis = analyzeProgramReuse(ast.decls);
   const constraintNodes = constraints.map((d) => {
     // A constraint body is a list of *expressions*, not statements.
@@ -1153,6 +1183,7 @@ export function buildEsir(ast, options = {}) {
       transforms: transforms.length,
       memoizedTransforms: transforms.filter((t) => t.memoized).length,
       transformsWithEffects: transforms.filter((t) => t.effects.length > 0).length,
+      transitiveEffectClosures: transforms.filter((t) => t.effectsClosure.length > t.effects.length).length,
       spaces: spaceNodes.length,
       services: serviceNodes.length,
       searches: searchNodes.length,
@@ -1213,9 +1244,9 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
       add('purity', t.name, checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
         'purity_analysis', 'no print/mutation/admit/observe/service call in the transitive call graph');
     }
-    if (t.effects.length > 0) {
+    if (t.effectsClosure.length > 0) {
       add('effects', t.name, STATUS.RUNTIME_CHECKED, 'interpreter',
-        `effects: ${t.effects.join(', ')}; the native backend refuses them by name`);
+        `effects: ${t.effectsClosure.join(', ')}; the native backend refuses them by name`);
     }
   }
   for (const b of budgets) {
@@ -1332,9 +1363,9 @@ export function describeEsir(ir) {
     (m.quantities.length ? `, ${m.quantities.length} quantit${m.quantities.length === 1 ? 'y' : 'ies'}` : '') +
     (m.laws.length ? `, ${m.laws.length} law(s)` : '') +
     (m.contracts.length ? `, ${m.contracts.length} contract(s)` : ''));
-  const withEffects = m.transforms.filter((t) => t.effects.length > 0);
+  const withEffects = m.transforms.filter((t) => (t.effectsClosure || t.effects).length > 0);
   if (withEffects.length) {
-    lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${t.effects.join(',')})`).join(', '));
+    lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${(t.effectsClosure || t.effects).join(',')})`).join(', '));
   }
   const memo = m.transforms.filter((t) => t.memoized).map((t) => t.name);
   if (memo.length) lines.push(`  memoized (purity checked): ${memo.join(', ')}`);

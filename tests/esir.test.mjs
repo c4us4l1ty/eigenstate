@@ -78,6 +78,42 @@ test('esir: effects are recorded per transform, not globally', () => {
   assert.deepEqual(byName.main.effects, ['print']);
 });
 
+test('esir F6: effect closure is transitive over the call graph', () => {
+  const ir = esirOf(`
+    capability net { connect(url) }
+    service db requires [net] {
+      fn get(k: int) -> int { return k * 2 }
+    }
+    fn inner(x: int) requires [net] -> int { print db.get(x) return x }
+    fn outer(y: int) requires [net] -> int { return inner(y) }
+    fn main { print 0 }
+  `);
+  const byName = Object.fromEntries(ir.module.transforms.map((t) => [t.name, t]));
+  // Own-body facts stay own-body facts...
+  assert.deepEqual(byName.outer.effects, []);
+  assert.deepEqual(byName.outer.serviceCalls, []);
+  // ...but the closure reaches what the callee reaches: a caller cannot hide
+  // an effect behind a calm-looking call graph.
+  assert.deepEqual(byName.outer.effectsClosure, ['print']);
+  assert.deepEqual(byName.outer.serviceCallsClosure, ['db.get']);
+  assert.deepEqual(byName.inner.effectsClosure, ['print']);
+  assert.ok(ir.summary.transitiveEffectClosures >= 1,
+    'summary counts transforms whose closure exceeds their own effects');
+});
+
+test('esir F6: replay in expression position is an effect', () => {
+  const ir = esirOf(`
+    store log chained { record boot = 1 }
+    fn probe() -> int { let h = replay log return h }
+    fn main { print probe() }
+  `);
+  const byName = Object.fromEntries(ir.module.transforms.map((t) => [t.name, t]));
+  assert.ok(byName.probe.effects.includes('replay'),
+    `expression-position replay must be recorded, got ${JSON.stringify(byName.probe.effects)}`);
+  assert.ok(byName.main.effectsClosure.includes('replay'),
+    'the closure carries replay to the caller');
+});
+
 test('esir: cfg and profile reads are attributed to the constraint', () => {
   const ir = esirOf(`
     space s { x: real in [0.0, 1.0] }
