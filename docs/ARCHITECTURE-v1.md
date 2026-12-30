@@ -878,8 +878,11 @@ disjoint candidate/round holdout, held-out ranking matching measurement;
 energy wiring remains open under I5), M3 slice 1 is implemented
 experimentally but its gate remains open on the canonical measurements, M4 partial
 (`quantity`, `budget` and `law` enforced; `contract` needs a prover), M5 partial
-(parameter/algorithm variation, plus the Appendix B representation pair with
-an executable witness verifier; the structural-discovery exit gate remains
+(parameter/algorithm variation, the Appendix B representation pair with an
+executable witness verifier, and as of 2026-12-30 the first *structural*
+candidate — a cell-partitioned traversal that beats both hand-written
+realizations on counted work, judged by `src/structural.mjs`; the I4 exit
+test's three-workload condition remains open),
 M6 first evidence landed (F4 L1 finite evolution loop, gate open), M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
@@ -889,7 +892,7 @@ M6 first evidence landed (F4 L1 finite evolution loop, gate open), M7 not starte
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented; per-class budgets are now measured where artifacts exist (`bench/footprint.mjs`, 2026-12-30: evidence class met via C on 13 of 13 cases at 14,536–26,960 B (fn, record and `@derive Memo` lowering all landed 2026-12-30 — no C refusal remains on the corpus), over budget via Rust at 336,544–398,072 B; kernel class met via C at 14,520 B (evidence:none) and minimal CLI at 14,544 B (evidence:on-request), both over budget via Rust — see §12); (c) **(done)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration carries that calibration with provenance (`calibration: affine-held-out`; wall-time only, machine-scoped by its provenance; energy wiring remains open under I5) |
 | **M3 — Universal incremental** | I2 slice 1 measured; reuse counters in evidence; slices 2–3 remain | (a) **(implemented experimentally; gate not opened)** constraint pruning by read-set, with the canonical-control measurements and triggered falsifier above; (b) node-level memo; (c) cross-workload harness |
 | **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
-| **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) **(done)** witness schema; (b) **(done)** promotion gate (I7); (c) **(Appendix B pair done; structural candidate open)** Cartesian ↔ elements with the executable `orbital-elements` verifier (`examples/representation_*.es`, `tests/representation.test.mjs`); the first *structural* candidate (spatial partition) and the exit gate remain open and unclaimed |
+| **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) **(done)** witness schema; (b) **(done)** promotion gate (I7); (c) **(Appendix B pair done; first structural candidate landed 2026-12-30)** Cartesian ↔ elements with the executable `orbital-elements` verifier (`examples/representation_*.es`, `tests/representation.test.mjs`); and the structural side: `examples/structural_partition.es` — particle-wise summation versus a cell-partitioned traversal of one 36-particle set, searched over `cells: int in [1, 6]` — where the search returns `{cells: 3}` at **446** counted work against hand-written candidates at 666 (the reference loop) and 672 (2×2 blocking), carrying a differential witness (|partitioned − reference| = 3.6e-15 against a 1e-9 tolerance) and a box-margin safety argument. The judge is executable (`src/structural.mjs`, `npm run structural:gate`, `tests/structural_gate.test.mjs`) and fails closed; it also proves the witness *discriminates*: widening the kernel's support past the box cutoff destroys the winning realization (its differential error grows to 4.1e-3, the record's winner moves, admissible falls 6 → 3). **Exit gate still open:** I4 asks for three workloads, and journal integration for a structural witness needs a second named verifier |
 | **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver; **(first evidence)** F4 L1 finite evolution loop (`bench/evolution_loop.mjs`): rk4@4000 → rk4@1000 across generations with journal admissions — the gate remains open beyond one finite run on one workload |
 | **M7 — Open-ended evolution** | sustained novelty under fixed rules; **no completion date promised** | capability-isolated organism execution; novelty measure; environment mutation |
 
@@ -1013,6 +1016,52 @@ outward-rounded interval enclosures of the conversion and advance maps
 per cell, recomputed and containment-checked by the verifier. This is a *representational* switch with a
 witness; it does not claim the M5 exit test (a structural realization beating
 hand-written candidates on three workloads), which remains open.
+
+**First structural candidate (2026-12-30): `examples/structural_partition.es`.**
+Appendix B's change keeps the same computation and moves it between
+representations; this one changes the *traversal*. Thirty-six particles on a
+jittered 6×6 lattice interact through a compactly supported bump
+(exp(−r²) − exp(−4), identically zero at r ≥ 2 km). Realization A evaluates
+every pair. Realization B bins the particles into a `cells × cells` grid by
+counting sort and then, for each cell pair, either evaluates the cross pairs or
+*skips the pair* on the strength of the distance between the two cells' boxes.
+Two constraints admit a candidate: `safe` (the tightest skipped box pair sits at
+≥ 1× the support, so the skip rule is being applied outside the kernel's range)
+and `exact` (the partitioned sum equals the reference sum to 1e-9). The
+objective is the traversal's own count — one unit per kernel evaluation, one per
+cell-pair test, one per binned particle — so no formula decides the answer in
+advance.
+
+The search over `cells: int in [1, 6]` returns **{cells: 3}** at 446 counted
+work; the two realizations an author writes by hand cost 666 (every pair) and
+672 (blocking into a 2×2 grid — blocking buys nothing here because a 3 km cell
+swallows the whole 2 km support, so nothing is skipped). The 3×3 partition is
+neither: 2 km cells skip exactly the cell pairs one cell apart, which is where
+the kernel has already died, and it costs 33 % less work than the best
+hand-written candidate. Its differential is 3.6e-15 (float order only) against a
+1e-9 tolerance, and its exercised margin is exactly 1.0 — the tightest skip is
+precisely at the support boundary, which is what the box test is supposed to
+produce.
+
+`src/structural.mjs` judges the claim without trusting the program: it
+re-implements the particle set, the kernel and both realizations in JavaScript,
+recomputes the whole work table, runs the interpreter and the C backend through
+the CLI, and requires the record's winner, objective and prints to agree with
+the recomputation. Its discrimination check is the part that matters: widening
+the kernel's support from 2 to 3 while leaving the box cutoff alone — two
+textual substitutions — makes the 3×3 realization's error grow to 4.1e-3, so
+`exact` refuses it, the record's winner moves to `{cells: 4}` (591) and the
+admissible set falls from six configurations to three. (cells: 4 survives because
+its skipped pairs do happen to lie beyond the widened support — min particle
+distance 3.19 km — which is the box test being conservative rather than clever.)
+A witness that passed both programs would have been decoration.
+
+What this does not claim: the I4 exit test, which asks for three workloads, or
+promotion-journal integration for a structural witness (that needs a second
+named verifier, the next slice). It also does not claim a wall-time result: the
+objective is counted work, the declared model is uncalibrated
+(`calibration: "none"`), and the C and interpreter runs agree to the last
+printed digit.
 
 Note what this buys and what it does not. It buys: fewer propagator
 evaluations, an exact conservation structure, and a *checkable* claim that the
