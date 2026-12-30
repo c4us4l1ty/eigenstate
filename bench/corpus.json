@@ -1,7 +1,7 @@
 {
   "tool": "eigenstate-crucible-corpus",
   "version": "0.1.0",
-  "note": "Crucible corpus (ROADMAP F1): orbital propagation, integer matmul over fixed arrays, the causal-locality feasibility workload, N-body integrator search, sparse CSR matvec, recursive ray tracing, an LZ codec searched over window and match length, a Feistel cipher searched over rounds and round-function strength, and a tiled stencil under a simulated cache. Expand per ARCHITECTURE-v1 section 13 as baselines land. Every workload is checked and solved by the interpreter, compiled by the Eigenstate Rust backend under the named footprint profiles, and compared field-by-field; a counterpart, when named, is hand-written Rust compiled by the same rustc driver.",
+  "note": "Crucible corpus (ROADMAP F1): orbital propagation, integer matmul over fixed arrays, the causal-locality feasibility workload, N-body integrator search, sparse CSR matvec, recursive ray tracing, an LZ codec searched over window and match length, a Feistel cipher searched over rounds and round-function strength, a tiled stencil under a simulated cache, and explicit heat diffusion searched over step count. Expand per ARCHITECTURE-v1 section 13 as baselines land. Every workload is checked and solved by the interpreter, compiled by the Eigenstate Rust backend under the named footprint profiles, and compared field-by-field; a counterpart, when named, is hand-written Rust compiled by the same rustc driver.",
   "workloads": [
     {
       "id": "orbital-design",
@@ -55,6 +55,12 @@
       "source": "examples/memory.es",
       "resolution": 16,
       "counterpart": "bench/memory_rust_counterpart.rs"
+    },
+    {
+      "id": "simulation-diffusion",
+      "source": "examples/simulation.es",
+      "resolution": 16,
+      "counterpart": "bench/simulation_rust_counterpart.rs"
     }
   ]
 }
