@@ -22,7 +22,7 @@ deterministic IR:
 | `module.records` | name + fields with resolved types |
 | `module.spaces` | dimensions with kind (`int`/`real`/`bool`/`enum`/`layout`), bounds or enumerated values, dimension vector; layout carries the closed `aos`/`soa` variants and representation marker |
 | `module.profiles` | fields with type and value |
-| `module.transforms` | parameters, return type, `memoized`, `calls`, `effects`, `serviceCalls`, `status` |
+| `module.transforms` | parameters, return type, `memoized`, `calls`, `effects`, `effectsClosure`, `serviceCalls`, `serviceCallsClosure`, `status` |
 | `module.constraints` | per-constraint `cfgReads`, `profileReads`, check count, `status` |
 | `module.searches` | space, profile, constraints, objectives (with cost model), mode, limit, evidence granularity, `strategy`, `guarantee` |
 | `module.costModels` | declared cost models |
@@ -165,6 +165,17 @@ shapes:
 | `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
 | `enum_search` | enum dimensions with a variant named as a literal in a constraint |
 | `effects` | `admit`/`observe`/`fit`/`replay`/`service`/`store`: the interpreter executes them (including service-method and sibling calls) and the native backend must refuse by name |
+
+**Effect totality (F6).** `effects`/`serviceCalls` on a transform are its
+*own-body* facts; `effectsClosure`/`serviceCallsClosure` fold in callees
+transitively (fixpoint over the call graph, cycles safe), so a caller cannot
+hide an effect behind a calm-looking call graph. Expression-position effects
+(`replay` as a value) are recorded on the enclosing transform. The `effects`
+obligation and `eigenstate esir` print the closure; `summary.transitiveEffectClosures`
+counts transforms whose closure exceeds their own effects. Capability
+*coverage* (a gated call must be ⊆ held capabilities) remains the checker's
+`ES0502` rule at every hop; the closure is the derived IR record of what each
+transform can actually reach (FRONTIER Appendix A.2, slice F6).
 | `search` | design spaces with int/real/bool dimensions, profiles, constraints, one or two objectives, `one`/`all`/`pareto`, limits, cost models |
 | `refused` | programs the checker **must** refuse: dimension mismatch, void print, literal `% 0`, `main` with parameters, undeclared cost model, two objectives with `mode one` |
 

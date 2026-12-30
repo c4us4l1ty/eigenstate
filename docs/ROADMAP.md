@@ -105,11 +105,32 @@ flowchart LR
    table (sandbox Xeon, rustc 1.88.0 via @rustbin): definition-1 (stripped)
    `small` binaries 340,640–393,976 bytes — **KiB budgets not yet met**,
    Rust-runtime dominated; native medians within ~1.3× of hand-written Rust
-   counterparts. Full corpus expansion and the budget work remain.
+   counterparts. *Expanded 2026-12-30:* + `nbody-integrator` (8-particle
+   softened gravity searched over (integrator, steps); the 3e-5 relative
+   energy-drift bound prices euler out — 4.7e-5 at 10 steps, 3.2e-3 at 100 —
+   leapfrog/10 wins among 18/34 admissible sampled configs) and
+   + `sparse-matvec` (CSR vs dense checksum equality, integer-exact;
+   searched row blocking). Each carries a hand-written Rust counterpart;
+   parity pass at default/small profiles (sandbox, rustc 1.88.0 via
+   @rustbin, `--runs 3`: small builds 336,544–340,640 bytes; native medians
+   within ~2× of the counterparts — parity, not speedup, is the claim).
+   Corpus is now 5 workloads. Full ARCH §13 expansion (ray tracing,
+   compression, crypto, memory/cache, concurrency, cognition, evolution,
+   simulation) and the budget work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
    held capabilities; support refusals derived from effect/status records.
+   *Status:* derivation landed 2026-12-30 — ESIR transform records carry
+   own-body `effects`/`serviceCalls` plus transitive
+   `effectsClosure`/`serviceCallsClosure` folded over the call graph
+   (fixpoint, cycle-safe); expression-position `replay` records an effect;
+   the `effects` obligation and `eigenstate esir` print the closure, and
+   `summary.transitiveEffectClosures` counts transforms whose closure
+   exceeds their own effects (docs/ESIR-v0.2.md §1.1, §3). Capability
+   coverage stays the checker's per-hop ES0502 rule; native refusal by
+   name unchanged. Remaining from F6: the `f : A → B ! ℰ` surface notation
+   is proposal-only (FRONTIER App. A.2), not v0.2 syntax.
    *Unblocks:* the demand-driven runtime (§9 of FRONTIER App. A) — you
    cannot include only reachable facilities until reachability is checked.
 3. **F3 — Fidelity morphism with ε (M5; regime B).** Appendix-B pair grows

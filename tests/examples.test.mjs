@@ -63,6 +63,13 @@ const EXPECTED = {
   // over blocking tile sizes; exact integer arithmetic makes every blocking
   // order bit-identical, and the constraint checks tiled == naive in-program.
   'matmul.es': { ok: true, lowers: true },
+  // Crucible corpus expansion (ROADMAP F1): 8-particle N-body searched over
+  // (integrator, steps); the 3e-5 relative-energy-drift profile bound prices
+  // euler out, leapfrog/10 wins on the sampled grid.
+  'nbody.es': { ok: true, lowers: true },
+  // Crucible corpus expansion (ROADMAP F1): CSR sparse matvec vs the dense
+  // reference; small integers make the checksum equality exact in-program.
+  'sparse_matvec.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.
