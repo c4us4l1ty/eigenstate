@@ -96,6 +96,12 @@ const PROGRAMS = {
       mode pareto
       limit 4
     }`,
+  'functions in the objective and a constraint': `
+    fn sq(a: real) -> real { return a * a }
+    fn near(x: real) -> bool { return sq(x - 0.5) <= 0.06 }
+    space s { x: real in [0.0, 1.0] }
+    constraint centred { near(cfg.x) }
+    eigenstate { space s subject to [centred] minimize sq(cfg.x) as err strategy grid mode one }`,
   'a law, which enters the IR as a constraint': `
     space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }
     law margin { invariant { cfg.y >= cfg.x } }
@@ -161,7 +167,13 @@ for (const backend of BACKENDS) {
     assert.match(refusals[0], /certify/);
     if (backend.name === 'c') {
       assert.match(refusals[0], /search strategy 'certify'/);
-      assert.match(backendRefusals(parse(fns), 'c')[0], /fn declarations/);
+      // Functions lower in C now (statement emitter); records still refuse.
+      const records = `
+        record point { x: real y: real }
+        space s { x: real in [0.0, 1.0] }
+        eigenstate { space s minimize cfg.x as err strategy grid mode one }`;
+      assert.match(backendRefusals(parse(records), 'c')[0], /record declarations/);
+      assert.deepEqual(backendRefusals(parse(fns), 'c'), []);
       // And a grid search with no functions is not refused: the subset is a
       // statement about what the backend can do, not a blanket warning.
       assert.deepEqual(backendRefusals(parse(PROGRAMS['a real space, mode all with a limit']), 'c'), []);

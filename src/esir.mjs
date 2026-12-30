@@ -323,15 +323,17 @@ export const BACKEND_SUPPORT = Object.freeze({
     label: 'C',
     certifyOverIntervals: false,
     layoutGrid: false,
-    lowersKinds: Object.freeze(['Space', 'Constraint', 'Law', 'Eigenstate', 'Profile']),
-    inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
-    // The C backend has no statement emitter: fn/task bodies are refused
-    // wholesale, so statement kinds are unreached rather than independently
-    // refused — the `fn declarations` refusal is the answer for them.
-    unreachedKinds: Object.freeze([
+    lowersKinds: Object.freeze([
+      'Fn', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
+      // Statement kinds the emitted C executes inside fn bodies (the same
+      // nine the native backend lowers; anything else in a body is refused
+      // by the walk's fail-closed default or the printer, by name).
       'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
     ]),
+    memoizedFns: false,
+    inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
+    unreachedKinds: Object.freeze([]),
     // These lists are deliberately explicit. Do not derive them from
     // GRAMMAR_KINDS: a newly added expression or structural kind must require
     // a backend decision instead of inheriting a blanket pass.
@@ -342,8 +344,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     ]),
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
-      Fn: "fn declarations (the C backend has no statement emitter)",
-      Task: 'task declarations (the C backend has no statement emitter)',
+      Task: 'task declarations (the C backend has no task scheduler)',
       Record: 'record declarations (value types are not lowered by the C backend)',
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
@@ -358,14 +359,14 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'array']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
     // the C record omitting `inert` crashed that printer.
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({
-      len: "builtin 'len'", push: "builtin 'push'", print: "builtin 'print'",
+      len: "builtin 'len'", push: "builtin 'push'",
       round: "builtin 'round' (the C backend lowers floor and ceil only)",
     }),
     refusedStrategies: Object.freeze({
@@ -387,6 +388,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
     ]),
+    memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
     unreachedKinds: Object.freeze([]),
     // Keep this list explicit as well: adding a grammar expression must not
@@ -559,9 +561,9 @@ function certifyNativeBlockers(ast, node) {
 }
 
 // The second backend's subset (`src/codegen/c.mjs`). C lowers spaces,
-// constraints, laws, profiles and `grid` searches; everything else is refused
-// with its own name, in the same list, so `compile --support` answers for it
-// exactly as it does for Rust.
+// constraints, laws, profiles, functions and `grid` searches; records, tasks,
+// memoisation and everything else is refused with its own name, in the same
+// list, so `compile --support` answers for it exactly as it does for Rust.
 
 export function backendRefusals(ast, backend = 'native', options = {}) {
   const spec = BACKEND_SUPPORT[backend];
@@ -628,6 +630,14 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
       if (node.kind === 'Call' && node.callee?.kind === 'Ident'
           && Object.hasOwn(spec.refusedBuiltins, node.callee.name)) {
         found.push(spec.refusedBuiltins[node.callee.name]);
+      }
+      // `@derive Memo` is a declaration property, not a kind, so it needs its
+      // own walk check (the certify subset refusal below is the same shape):
+      // a backend that lowers fn but not the memo cache refuses the property
+      // by name rather than silently recomputing.
+      if (node.kind === 'Fn' && spec.memoizedFns === false
+          && Array.isArray(node.derives) && node.derives.includes('Memo')) {
+        found.push('@derive Memo (memoized functions are not lowered by the C backend)');
       }
     }
     for (const v of childrenOf(node)) {
