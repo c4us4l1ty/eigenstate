@@ -1,9 +1,9 @@
 # Eigenstate Roadmap — from semantic foundation to computational fabric
 
 **Status:** current plan · **Date:** 2026-12-30 · **Baseline:** commit
-`32ccbc3` plus the 2026-12-30 cleanup on this branch
-(`npm run test:fast` → 370 tests, 369 pass, 1 skipped, 0 fail; full
-`npm test` pending a Rust toolchain via `npm ci`). This is the sole roadmap
+`32ccbc3` plus the 2026-12-30 cleanup (`f57d133` + baseline record):
+full `npm test` → **531 tests, 531 pass, 0 fail** (~123 s, rustc 1.88.0
+via `@rustbin`, Node v22.22.3; `test:fast` subset 370/369/1-skipped). This is the sole roadmap
 document. It consolidates — and does not replace — the normative gate
 definitions in [`ARCHITECTURE-v1.md`](ARCHITECTURE-v1.md) §15 and the
 slice proposals in [`FRONTIER.md`](FRONTIER.md) §8 / Appendix A. Where they
@@ -86,10 +86,9 @@ flowchart LR
 
 ## The execution sequence (what happens next, in dependency order)
 
-0. **Baseline (done here; one item pending).** Cleanup + fast suite green
-   (above). *Pending:* full `npm test` after `npm ci` installs `@rustbin` —
-   the native-parity number belongs in this document with commit + date
-   once run.
+0. **Baseline (done).** Cleanup + full suite green (above): the
+   native-parity number is recorded with commit, toolchain and date, per
+   FRONTIER Appendix B.4's counting rule.
 1. **F1 — Crucible corpus + footprint (M2 exit; regime A).** Starter corpus:
    orbital + matrix-multiply + causal-dependency workloads (then expanding
    to the ARCH §13 list — sparse algebra, N-body, ray tracing, compression,
