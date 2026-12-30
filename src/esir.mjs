@@ -331,7 +331,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
     ]),
-    memoizedFns: false,
+    memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
     unreachedKinds: Object.freeze([]),
     // These lists are deliberately explicit. Do not derive them from
@@ -353,8 +353,8 @@ export const BACKEND_SUPPORT = Object.freeze({
       Contract: "contract declarations (the C backend checks no clauses)",
       // `Derive` had a row here once; it was dead — `@derive` is a property
       // of a declaration (`decl.derives`), never a node kind, and the only
-      // derive with semantics (`Memo`) applies to fn/task, which this backend
-      // refuses anyway. The support-matrix test forbids dead keys.
+      // derive with semantics (`Memo`) is checked by the walk as a property
+      // (below), never as a kind. The support-matrix test forbids dead keys.
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
@@ -560,9 +560,10 @@ function certifyNativeBlockers(ast, node) {
 }
 
 // The second backend's subset (`src/codegen/c.mjs`). C lowers spaces,
-// constraints, laws, profiles, functions, records and `grid` searches; tasks,
-// memoisation and everything else is refused with its own name, in the same
-// list, so `compile --support` answers for it exactly as it does for Rust.
+// constraints, laws, profiles, functions, records, memoized functions and
+// `grid` searches; tasks and everything else is refused with its own name,
+// in the same list, so `compile --support` answers for it exactly as it
+// does for Rust.
 
 export function backendRefusals(ast, backend = 'native', options = {}) {
   const spec = BACKEND_SUPPORT[backend];

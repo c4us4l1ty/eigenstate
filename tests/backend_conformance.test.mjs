@@ -177,9 +177,10 @@ for (const backend of BACKENDS) {
     assert.match(refusals[0], /certify/);
     if (backend.name === 'c') {
       assert.match(refusals[0], /search strategy 'certify'/);
-      // Functions and records lower in C now (statement emitter, value
-      // structs); what still refuses by name is `@derive Memo`, tasks and
-      // the rest of the refusal table (see tests/c_backend_fns.test.mjs).
+      // Functions, records and memoized functions lower in C now
+      // (statement emitter, value structs, wrapper caches); what still
+      // refuses by name is tasks and the rest of the refusal table (see
+      // tests/c_backend_fns.test.mjs).
       const records = `
         record Point { x: real y: real }
         space s { x: real in [0.0, 1.0] }

@@ -18,10 +18,13 @@
 //     print/expression statements) and the expression kinds the Rust backend
 //     handles, except the builtins it refuses — including fixed-size arrays
 //     and record declarations as value structs, and a user `main` that runs
-//     before the searches, exactly as in the Rust backend.
+//     before the searches, exactly as in the Rust backend. `@derive Memo`
+//     functions keep their body under a `__es_body` name behind a caching
+//     wrapper (per-function cache keyed by the parameter values), as in
+//     the Rust backend.
 //
-// It does not lower: tasks, budgets, contracts, stores, memoisation
-// (`@derive Memo`), services, race/par, scope, `subsample` and `certify`.
+// It does not lower: tasks, budgets, contracts, stores, services,
+// race/par, scope, `subsample` and `certify`.
 // Each of those is a refusal with its name, not a silently different program.
 //
 // The numbers must match the interpreter, and the *sampling rule* is the thing
@@ -677,7 +680,9 @@ export function compileC(ast, options = {}) {
   })(m);
   const typedefLines = emitTypedefs();
   if (typedefLines.length > 0) { lines.push(...typedefLines, ''); }
-  if (eqHelperLines.length > 0) { lines.push(...eqHelperLines, ''); }
+  // The equality-helper flush waits until the memo machinery below has
+  // registered the helpers its parameter keys need (a memoized fn whose
+  // record/array parameter is never compared with == still needs one).
   const fnSignature = (tr) => {
     const retC = !tr.returns || tr.returns.base === 'void'
       ? 'void' : cTypeOfFull(tr.returns, `return type of '${tr.name}'`);
@@ -686,20 +691,74 @@ export function compileC(ast, options = {}) {
       .join(', ');
     return { retC, params: params || 'void' };
   };
+  // ---- @derive Memo machinery (emitted only when used) ----
+  // Wrapper/body split, as in the Rust backend: calls (including a body's
+  // own recursive calls) resolve to the wrapper under the plain name,
+  // which consults a per-function cache keyed by a struct of the
+  // parameter values; the body keeps the original statements under the
+  // `__es_body` name. Key equality is the generated fieldwise equality
+  // (eqExprFor), so record/array/enum parameters key like any other
+  // value; a NaN real parameter never hits, as in the Rust backend.
+  // Caches are process-lifetime (the Rust backend's default mode; its
+  // per-config reset exists only for calibration measurement, which the
+  // C backend does not emit). Hit/miss counts print as the trailing
+  // {"memo":{...}} line at the end of main, name-sorted, functions with
+  // no calls omitted — the same line the other engines produce.
+  const memoDecls = fnDecls.filter((t) => t.memoized);
+  for (const tr of memoDecls) {
+    for (const pp of tr.parameters || []) {
+      if (pp.type.base === 'record' || pp.type.base === 'array') equalityHelper(pp.type);
+    }
+  }
+  if (eqHelperLines.length > 0) { lines.push(...eqHelperLines, ''); }
+  for (const tr of memoDecls) {
+    const fnEsc = escIdent(tr.name);
+    const fields = (tr.parameters || []).map((pp, i) => ({ name: `a${i}`, type: pp.type }));
+    const keyTd = `EigMemoKey_${fnEsc}`;
+    lines.push(fields.length === 0
+      ? `typedef struct { int _empty; } ${keyTd};`
+      : `typedef struct { ${fields.map((f) => `${cTypeOfFull(f.type, `memo key field of '${tr.name}'`)} ${f.name};`).join(' ')} } ${keyTd};`);
+    const { retC } = fnSignature(tr);
+    const entryTd = `EigMemoEntry_${fnEsc}`;
+    lines.push(retC === 'void'
+      ? `typedef struct { ${keyTd} key; } ${entryTd};`
+      : `typedef struct { ${keyTd} key; ${retC} val; } ${entryTd};`);
+    const eqParts = fields.map((f) => eqExprFor(f.type, `a.${f.name}`, `b.${f.name}`));
+    lines.push(`static bool eig_memo_eq_${fnEsc}(${keyTd} a, ${keyTd} b) { return ${eqParts.length ? eqParts.join(' && ') : 'true'}; }`);
+    lines.push(`static ${entryTd} *eig_memo_cache_${fnEsc} = NULL;`);
+    lines.push(`static size_t eig_memo_count_${fnEsc} = 0;`);
+    lines.push(`static size_t eig_memo_cap_${fnEsc} = 0;`);
+    lines.push(`static size_t eig_memo_hits_${fnEsc} = 0;`);
+    lines.push(`static size_t eig_memo_misses_${fnEsc} = 0;`);
+  }
+  if (memoDecls.length > 0) {
+    lines.push('static void eig_print_memo_stats(void) {');
+    lines.push('    int eig_first = 1;');
+    lines.push('    fputs("{\\"memo\\":{", stdout);');
+    for (const tr of [...memoDecls].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const fnEsc = escIdent(tr.name);
+      lines.push(`    if (eig_memo_hits_${fnEsc} + eig_memo_misses_${fnEsc} > 0) {`);
+      lines.push('        if (!eig_first) fputc(\',\', stdout);');
+      lines.push('        eig_first = 0;');
+      lines.push(`        printf("\\"${cString(tr.name)}\\":{\\"hits\\":%zu,\\"misses\\":%zu}", eig_memo_hits_${fnEsc}, eig_memo_misses_${fnEsc});`);
+      lines.push('    }');
+    }
+    lines.push('    fputs("}}\\n", stdout);');
+    lines.push('}');
+    lines.push('');
+  }
   for (const tr of fnDecls) {
     const { retC, params } = fnSignature(tr);
     lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}(${params});`);
+    if (tr.memoized) lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}__es_body(${params});`);
   }
   if (fnDecls.length > 0) lines.push('');
   for (const tr of fnDecls) {
-    if (tr.memoized) {
-      // Unreachable through the front door (the support walk refuses
-      // @derive Memo for this backend by name); kept so a bypassed walk
-      // still fails by name rather than silently recomputing.
-      throw new Error(`codegen: memoized function '${tr.name}' (@derive Memo) has no C lowering`);
-    }
     const { retC, params } = fnSignature(tr);
-    lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}(${params}) {`);
+    const bodyCName = tr.memoized
+      ? `eig_fn_${escIdent(tr.name)}__es_body`
+      : `eig_fn_${escIdent(tr.name)}`;
+    lines.push(`static ${retC} ${bodyCName}(${params}) {`);
     const ctx = {
       decl: null,
       locals: new Map((tr.parameters || []).map((pp) => [pp.name, { t: pp.type, cname: escIdent(pp.name) }])),
@@ -711,6 +770,38 @@ export function compileC(ast, options = {}) {
     }
     lines.push('}');
     lines.push('');
+    if (tr.memoized) {
+      const fnEsc = escIdent(tr.name);
+      const keyInit = (tr.parameters || []).length === 0
+        ? '._empty = 0'
+        : (tr.parameters || []).map((pp, i) => `.a${i} = ${escIdent(pp.name)}`).join(', ');
+      const argList = (tr.parameters || []).map((pp) => escIdent(pp.name)).join(', ');
+      lines.push(`static ${retC} eig_fn_${fnEsc}(${params}) {`);
+      lines.push(`    EigMemoKey_${fnEsc} __es_key = { ${keyInit} };`);
+      lines.push(`    for (size_t __es_i = 0; __es_i < eig_memo_count_${fnEsc}; __es_i++) {`);
+      lines.push(`        if (eig_memo_eq_${fnEsc}(eig_memo_cache_${fnEsc}[__es_i].key, __es_key)) {`);
+      lines.push(`            eig_memo_hits_${fnEsc}++;`);
+      lines.push(retC === 'void' ? '            return;' : `            return eig_memo_cache_${fnEsc}[__es_i].val;`);
+      lines.push('        }');
+      lines.push('    }');
+      lines.push(`    eig_memo_misses_${fnEsc}++;`);
+      lines.push(retC === 'void'
+        ? `    eig_fn_${fnEsc}__es_body(${argList});`
+        : `    ${retC} __es_result = eig_fn_${fnEsc}__es_body(${argList});`);
+      lines.push(`    if (eig_memo_count_${fnEsc} == eig_memo_cap_${fnEsc}) {`);
+      lines.push(`        size_t __es_cap = eig_memo_cap_${fnEsc} ? eig_memo_cap_${fnEsc} * 2 : 16;`);
+      lines.push(`        EigMemoEntry_${fnEsc} *__es_new = realloc(eig_memo_cache_${fnEsc}, __es_cap * sizeof(EigMemoEntry_${fnEsc}));`);
+      lines.push('        if (!__es_new) exit(2);');
+      lines.push(`        eig_memo_cache_${fnEsc} = __es_new;`);
+      lines.push(`        eig_memo_cap_${fnEsc} = __es_cap;`);
+      lines.push('    }');
+      lines.push(`    eig_memo_cache_${fnEsc}[eig_memo_count_${fnEsc}].key = __es_key;`);
+      if (retC !== 'void') lines.push(`    eig_memo_cache_${fnEsc}[eig_memo_count_${fnEsc}].val = __es_result;`);
+      lines.push(`    eig_memo_count_${fnEsc}++;`);
+      if (retC !== 'void') lines.push('    return __es_result;');
+      lines.push('}');
+      lines.push('');
+    }
   }
 
   // ---- spaces and their sample lists ----
@@ -1131,6 +1222,7 @@ export function compileC(ast, options = {}) {
   searches.forEach((decl, idx) => {
     lines.push(`    eig_search_${idx}();`);
   });
+  if (memoDecls.length > 0) lines.push('    eig_print_memo_stats();');
   lines.push('    return 0;');
   lines.push('}');
   lines.push('');
