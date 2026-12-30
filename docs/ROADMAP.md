@@ -151,6 +151,20 @@ flowchart LR
    syntax only: one semantics, full/reduced/safe-mode `profile` rungs,
    `budget` counting, evidence showing which rungs admit candidates.
    Flight-critical vs experimental separation is the acceptance premise.
+   *Status:* landed 2026-12-30 (`examples/degraded_modes.es` +
+   `tests/degraded_modes.test.mjs`): nominal 94/357 admissible (winner
+   8 panels / medium / tilt 0.125, work 92.5), reduced 96/357
+   (7 / medium / 0.25, 83), safe 0/357 — the flight-critical refusal as an
+   evidence record, not a crash; interpreter ⇄ native evidence identical
+   record-for-record including reuse counters; the 1200 program-wide
+   budget covers 1071 evaluations across the three rungs, and a shrunken
+   envelope stops the run with the budget sentence. *Certify deviation:*
+   FRONTIER F2's "`certify` where the space is continuous" is not used,
+   for two stated language reasons — ES0403 refuses a budget beside
+   `certify`, and ES0402 cannot enclose user-function calls (both cited
+   in the example header). The continuous tilt is grid-sampled under
+   `optimal_over_sampled_points`; the safe rung's whole-space sentence is
+   exact arithmetic instead (12·200·cos0·0.4 = 960 W < 1200 W load).
 5. **F5 — CEGIS spike (research label; M5-adjacent).** Discharge refutations
    (`ES0406`) become narrowing constraints for the next candidate space.
    Demote to a research note if node counts don’t fall.
