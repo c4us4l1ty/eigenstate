@@ -70,6 +70,11 @@ const EXPECTED = {
   // Crucible corpus expansion (ROADMAP F1): CSR sparse matvec vs the dense
   // reference; small integers make the checksum equality exact in-program.
   'sparse_matvec.es': { ok: true, lowers: true },
+  // Degraded-mode spacecraft example (ROADMAP F2): one bus semantics under
+  // three profile rungs (nominal/reduced/safe); the safe rung admits no
+  // candidate and refuses as an evidence record, not a crash. Certify is
+  // refused beside the budget (ES0403), so all rungs sample on the grid.
+  'degraded_modes.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.
