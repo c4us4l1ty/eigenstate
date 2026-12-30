@@ -92,6 +92,14 @@ function foldedNumber(node) {
 
 export function compileC(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
+  // Evidence emission mode (ARCHITECTURE-v1 §12 footprint classes), as in
+  // the Rust backend: 'full' prints the record, 'none' compiles it out,
+  // 'on-request' prints only when EIGENSTATE_EVIDENCE is set. Default
+  // 'full' keeps generated code byte-identical.
+  const evidenceMode = options.evidence ?? 'full';
+  if (evidenceMode !== 'full' && evidenceMode !== 'none' && evidenceMode !== 'on-request') {
+    throw new Error(`codegen: unknown evidence mode '${evidenceMode}'; available: full, none, on-request`);
+  }
   // Checked-program gate, without importing the checker (ARCHITECTURE-v1 §5):
   // from IR, validate the marker; from an AST, run the registered checker.
   if (options.ir) assertCheckedIr(options.ir); else assertCheckedAst(ast);
@@ -623,6 +631,7 @@ export function compileC(ast, options = {}) {
     }
 
     // The record, field for field what the Rust backend prints.
+    const recStart = lines.length;
     lines.push(`    printf("{\\"space\\":\\"${cString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${cString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${cString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":%zu,\\"considered\\":%zu,\\"admissible\\":%zu,\\"returned\\":%zu,", total, considered, admissible, returned);`);
     if (cachePlan) {
       const hits = cachePlan.filter((plan) => plan.cacheable).map((plan) => `eig_reuse_hits_${idx}_${cachePlan.indexOf(plan)}`).join(' + ') || '0';
@@ -714,6 +723,16 @@ export function compileC(ast, options = {}) {
     lines.push('        fputs("}}", stdout);');
     lines.push('    }');
     lines.push('    fputs("]}\\n", stdout);');
+    const recEnd = lines.length;
+    if (evidenceMode === 'none') {
+      lines.splice(recStart, recEnd - recStart, `    { volatile size_t eig_sink_${idx} = returned; (void)eig_sink_${idx}; }`);
+    } else if (evidenceMode === 'on-request') {
+      for (let k = recStart; k < recEnd; k++) {
+        if (lines[k].trim().length > 0) lines[k] = '    ' + lines[k];
+      }
+      lines.splice(recEnd, 0, `    } else { volatile size_t eig_sink_${idx} = returned; (void)eig_sink_${idx}; }`);
+      lines.splice(recStart, 0, '    if (getenv("EIGENSTATE_EVIDENCE") != NULL) {');
+    }
     if (cachePlan) {
       cachePlan.forEach((plan, ci) => {
         if (!plan.cacheable) return;

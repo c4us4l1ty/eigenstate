@@ -86,7 +86,7 @@ Usage:
      --no-constraint-reuse disables it in every backend. With --cache, a
      search is reused only when the digest of its whole dependency closure is
      unchanged (src/cache.mjs); otherwise the report names what changed.
-  eigenstate compile <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+  eigenstate compile <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--out <binary>] [--resolution N] [--evidence full|none|on-request] [--emit-rust <path.rs>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
      Compile to a standalone native binary via the selected backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
@@ -153,6 +153,7 @@ function parseFlags(args) {
     else if (a === '--support') { flags.support = true; }
     else if (a === '--execute') { flags.execute = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
+    else if (a === '--evidence') { flags.evidence = args[++i]; }
     else if (a === '--emit-c') { flags.emitC = args[++i]; }
     else if (a === '--out') { flags.out = args[++i]; }
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
@@ -792,7 +793,7 @@ async function compileCmd(args) {
     }
     let cSrc;
     try {
-      cSrc = descriptor.emit(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse });
+      cSrc = descriptor.emit(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse, evidence: flags.evidence });
     } catch (e) {
       console.error(`COMPILE FAILED: ${e.message}`);
       process.exit(1);
@@ -815,7 +816,7 @@ async function compileCmd(args) {
   }
   let rustSrc;
   try {
-    rustSrc = descriptor.emit(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse });
+    rustSrc = descriptor.emit(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse, evidence: flags.evidence });
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);

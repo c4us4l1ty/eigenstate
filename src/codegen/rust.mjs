@@ -116,6 +116,16 @@ function rustTypeOf(t, what) {
 export function compileRust(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
   const measurePerConfig = options.measurePerConfig === true;
+  // Evidence emission mode (ARCHITECTURE-v1 §12 footprint classes): 'full'
+  // prints the search record as ever; 'none' compiles the record out
+  // entirely (the kernel artifact: computation runs, nothing prints);
+  // 'on-request' keeps the writer but prints only when the
+  // EIGENSTATE_EVIDENCE environment variable is set (the minimal-CLI
+  // artifact). Default 'full' keeps generated code byte-identical.
+  const evidenceMode = options.evidence ?? 'full';
+  if (evidenceMode !== 'full' && evidenceMode !== 'none' && evidenceMode !== 'on-request') {
+    throw new Error(`codegen: unknown evidence mode '${evidenceMode}'; available: full, none, on-request`);
+  }
   // Checked-program gate, without importing the checker (ARCHITECTURE-v1 §5):
   // from IR, validate the marker; from an AST, run the checker ESIR has
   // registered (src/check.mjs registers it on import).
@@ -1206,8 +1216,8 @@ export function compileRust(ast, options = {}) {
     lines.push(`    {`);
     // `certified` is bound only where it is used: a sampler has none, and an
     // unused binding in generated code is a warning the project does not ship.
-    lines.push(`        let (total, considered, admissible, result, search_error${decl.strategy === 'certify' ? ', certified' : ', _certified'}) = eig_search_${idx}();`);
-    if (decl.profile) lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
+    lines.push(`        let (total, considered, admissible, result, search_error${decl.strategy === 'certify' && evidenceMode !== 'none' ? ', certified' : ', _certified'}) = eig_search_${idx}();`);
+    if (decl.profile && evidenceMode !== 'none') lines.push(`        let profile = eig_profile_${escIdent(decl.profile)}();`);
     // A refused search emits one JSON record carrying the error and exits
     // nonzero: no winner is reported for a selection that cannot be ranked.
     // The message contains only identifier characters, spaces, digits, ';'
@@ -1215,8 +1225,14 @@ export function compileRust(ast, options = {}) {
     // escaping; keeping it interpolation-only avoids a fragile replace chain.
     lines.push(`        if let Some(e) = search_error {`);
     lines.push(`            println!("{{\\\"space\\\":\\\"${escString(decl.space)}\\\",\\\"profile\\\":${decl.profile ? `\\\"${escString(decl.profile)}\\\"` : 'null'},\\\"mode\\\":\\\"${escString(decl.mode)}\\\",\\\"resolution\\\":${resolution},\\\"error\\\":\\\"{}\\\"}}", eig_json_escape(&e));`);
+    if (evidenceMode === 'none') {
+      lines[lines.length - 1] = '            std::hint::black_box(&e);';
+    } else if (evidenceMode === 'on-request') {
+      lines[lines.length - 1] = `            if std::env::var_os("EIGENSTATE_EVIDENCE").is_some() { ${lines[lines.length - 1].trim()} }`;
+    }
     lines.push(`            std::process::exit(1);`);
     lines.push(`        }`);
+    const jsStart = lines.length;
     lines.push(`        let mut js = String::new();`);
     lines.push(`        js.push_str("{\\"space\\":\\"${escString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${escString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${escString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":");`);
     // A certified search has no grid total: it partitioned a continuum, so the
@@ -1370,6 +1386,16 @@ export function compileRust(ast, options = {}) {
     lines.push(`        }`);
     lines.push(`        js.push_str("]}");`);
     lines.push(`        println!("{}", js);`);
+    const jsEnd = lines.length;
+    if (evidenceMode === 'none') {
+      lines.splice(jsStart, jsEnd - jsStart, '        std::hint::black_box(result.len());');
+    } else if (evidenceMode === 'on-request') {
+      for (let k = jsStart; k < jsEnd; k++) {
+        if (lines[k].trim().length > 0) lines[k] = '    ' + lines[k];
+      }
+      lines.splice(jsEnd, 0, '        } else {', '            std::hint::black_box(result.len());', '        }');
+      lines.splice(jsStart, 0, '        if std::env::var_os("EIGENSTATE_EVIDENCE").is_some() {');
+    }
     lines.push(`    }`);
     void structName;
   });
