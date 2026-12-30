@@ -787,7 +787,7 @@ experimentally but its gate remains open on the canonical measurements, M4 parti
 (`quantity`, `budget` and `law` enforced; `contract` needs a prover), M5 partial
 (parameter/algorithm variation, plus the Appendix B representation pair with
 an executable witness verifier; the structural-discovery exit gate remains
-open), M6/M7 not started.
+M6 first evidence landed (F4 L1 finite evolution loop, gate open), M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
 |---|---|---|
@@ -797,7 +797,7 @@ open), M6/M7 not started.
 | **M3 — Universal incremental** | I2 slice 1 measured; reuse counters in evidence; slices 2–3 remain | (a) **(implemented experimentally; gate not opened)** constraint pruning by read-set, with the canonical-control measurements and triggered falsifier above; (b) node-level memo; (c) cross-workload harness |
 | **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
 | **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) **(done)** witness schema; (b) **(done)** promotion gate (I7); (c) **(Appendix B pair done; structural candidate open)** Cartesian ↔ elements with the executable `orbital-elements` verifier (`examples/representation_*.es`, `tests/representation.test.mjs`); the first *structural* candidate (spatial partition) and the exit gate remain open and unclaimed |
-| **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver |
+| **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver; **(first evidence)** F4 L1 finite evolution loop (`bench/evolution_loop.mjs`): rk4@4000 → rk4@1000 across generations with journal admissions — the gate remains open beyond one finite run on one workload |
 | **M7 — Open-ended evolution** | sustained novelty under fixed rules; **no completion date promised** | capability-isolated organism execution; novelty measure; environment mutation |
 
 Two rules for the roadmap itself: a gate is not open until its exit evidence
