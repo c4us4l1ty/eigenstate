@@ -66,7 +66,7 @@ flowchart LR
 |---|---|---|---|
 | **M0 — Semantics frozen** | Every construct lowers or is refused *from status*; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | **Done for the supported subset** (ESIR 0.2.0; slices a–d in ARCH §15). The v0.1 dialect/crate were removed 2026-12-30 | Freeze decision: rename ESIR 0.2.0 → v1 only when ARCH §15’s M0 exit is formally declared; **F6 effect totality** (below) |
 | **M1 — Realization core** | Arrays/indexing in IR + both engines with parity; layout as a searched dimension with witness | **Done for the native slice** (`[T; N]` parity, AoS/SoA runtime witness) | Broaden differential shapes for arrays (differential suite extension) |
-| **M2 — Resource-aware execution** | Calibrated cost model on one workload whose ranking matches measurement; footprint budgets measured for three classes | **Partial:** `measure` driver, Rust/C profiles, benchmark-local orbital calibration exist; canonical orbital cost still `calibration: "none"`; per-class budgets measured where artifacts exist (`bench/footprint.mjs`) — evidence met via C on its subset, over via Rust; kernel/CLI blocked on emission modes | **F1 Crucible corpus + footprint** (sequence step 1) |
+| **M2 — Resource-aware execution** | Calibrated cost model on one workload whose ranking matches measurement; footprint budgets measured for three classes | **Partial:** `measure` driver, Rust/C profiles, benchmark-local orbital calibration exist; canonical orbital cost still `calibration: "none"`; per-class budgets measured where artifacts exist (`bench/footprint.mjs`) — evidence met via C on its subset, over via Rust; kernel and minimal CLI met via C (evidence modes), over via Rust | **F1 Crucible corpus + footprint** (sequence step 1) |
 | **M3 — Universal incremental** (“compute only what changed”) | ≥10× fewer recomputed nodes on a *real* workload (target); reuse counters in evidence | **Partial, framing demoted:** I2 slice 1 (constraint pruning) shipped experimentally — 32× nodes on a derived workload, **1.0× on canonical orbital; the pre-registered <2× falsifier fired** (ARCH §8). Slice 3 (demand-driven causal recomputation) unbuilt | Node-level memo (slice 2); slice 3 only when Experiments B/C show real locality; cross-workload harness via F1 |
 | **M4 — Laws & obligations** | `quantity`/`budget`/`law` enforced; one invariant drives a search; contracts discharge beyond runtime checks | **Partial:** quantity/budget/law shipped; contract runtime-checked in both engines; interval discharge fragment shipped for branched arithmetic (`src/discharge.mjs`) | **F6 effect totality**; path-sensitive/call-graph discharge only behind a workload the fragment cannot decide (§10 Q3) |
 | **M5 — Representation evolution** | One *structural* realization beats every hand-written candidate on the declared objective, carrying a witness | **Partial:** witness schema, promotion gate (I7), Cartesian↔elements pair with shipped verifier done; structural candidate **open** | **F3 fidelity morphism with ε**; first structural candidate (spatial partition) from Experiment A/C workloads |
@@ -198,8 +198,9 @@ flowchart LR
    per-workload `evidence_budget` in corpus results): evidence class
    ≤128 KiB met via the C backend where it lowers (14,536–14,608 B,
    no slower than Rust small); Rust small over budget at
-   336,544–393,976 B on all 13 cases; kernel ≤16 KiB and minimal CLI
-   ≤32 KiB unmeasured — no evidence-free emission artifact exists yet.
+   336,544–393,976 B on all 13 cases; kernel ≤16 KiB met via C
+   (14,520 B, evidence:none), minimal CLI ≤32 KiB met via C
+   (14,544 B, evidence:on-request) — both over via Rust.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆

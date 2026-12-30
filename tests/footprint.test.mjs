@@ -21,10 +21,11 @@ test('footprint: class budgets are the ARCH §12 table (definition 1)', () => {
   assert.equal(FOOTPRINT_CLASSES.kernel.budget_bytes, 16 * 1024);
   assert.equal(FOOTPRINT_CLASSES.minimal_cli.budget_bytes, 32 * 1024);
   assert.equal(FOOTPRINT_CLASSES.evidence.budget_bytes, 128 * 1024);
-  // Kernel and minimal-CLI have no measurable artifact in tree yet;
-  // the driver must say so rather than invent a number.
-  assert.equal(FOOTPRINT_CLASSES.kernel.status, 'unmeasured');
-  assert.equal(FOOTPRINT_CLASSES.minimal_cli.status, 'unmeasured');
+  // All three classes have measurable artifacts in tree: the kernel
+  // class via evidence:none, the minimal-CLI class via
+  // evidence:on-request (see bench/footprint.mjs).
+  assert.equal(FOOTPRINT_CLASSES.kernel.status, 'measured');
+  assert.equal(FOOTPRINT_CLASSES.minimal_cli.status, 'measured');
   assert.equal(FOOTPRINT_CLASSES.evidence.status, 'measured');
 });
 
@@ -75,5 +76,33 @@ test('footprint: driver measures portable-search on both backends with timings',
   assert.equal(kase.c_small.verdict, 'within');
   assert.ok(kase.c_small.def1_bytes <= 128 * 1024);
   assert.ok(kase.c_small.median_ms > 0, 'C size ships with its timing');
-  assert.equal(doc.classes.kernel.status, 'unmeasured');
+  assert.equal(doc.classes.kernel.status, 'measured');
+  assert.equal(doc.classes.minimal_cli.status, 'measured');
+  assert.equal(doc.classes.evidence.status, 'measured');
+
+test('footprint: driver measures the kernel class (evidence:none) and minimal CLI (evidence:on-request)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'es-footprint-test-'));
+  const out = join(dir, 'kernel.json');
+  const r = spawnSync(process.execPath, [
+    join(ROOT, 'bench/footprint.mjs'),
+    '--only', 'kernel-int', '--runs', '1', '--out', out,
+  ], { cwd: ROOT, encoding: 'utf8', timeout: 600000 });
+  assert.equal(r.status, 0, `driver failed: ${r.stderr ?? ''}\n${r.stdout ?? ''}`);
+  const doc = JSON.parse(readFileSync(out, 'utf8'));
+  const kase = doc.cases.find((c) => c.id === 'kernel-int');
+  assert.ok(kase, 'kernel-int case recorded');
+  assert.equal(kase.class, 'kernel');
+  assert.equal(kase.evidence, 'none');
+  assert.equal(kase.budget_bytes, 16 * 1024);
+  // C kernel artifact: within the 16 KiB kernel budget.
+  assert.equal(kase.c_small.status, 'measured');
+  assert.equal(kase.c_small.verdict, 'within');
+  assert.ok(kase.c_small.def1_bytes <= 16 * 1024);
+  assert.ok(kase.c_small.median_ms > 0, 'kernel size ships with its timing');
+  // Rust kernel artifact: std-dominated, over the kernel budget.
+  assert.equal(kase.rust_small.status, 'measured');
+  assert.equal(kase.rust_small.verdict, 'over');
+  assert.equal(doc.summary.kernel.cases, 1);
+  assert.equal(doc.summary.kernel.c_small.within, 1);
+});
 });

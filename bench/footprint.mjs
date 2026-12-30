@@ -13,12 +13,17 @@
 // Budgets are targets, not claims (ROADMAP F1), and are reported
 // separately from parity: this driver exits 0 when measurement
 // completes, whatever the verdicts; `within`/`over`/`backend_refused`
-// are data. The kernel (<= 16 KiB) and minimal-CLI (<= 32 KiB)
-// classes have no measurable artifact in tree today — every compiled
-// binary emits the evidence record, and neither backend has an
-// evidence-free (or evidence-on-request) emission mode — so they are
-// reported as unmeasured with the blocker named, not silently
-// dropped. (The nearest measured artifact, portable_search via the C
+// are data.
+//
+// All three classes are measured. The evidence class compiles with
+// evidence emission `full` (the record always prints). The kernel
+// class uses bench/workloads/kernel_int.es — an integer-only kernel
+// with no I/O — compiled with evidence `none` (the record is
+// compiled out; the computation still runs). The minimal-CLI class
+// uses causal-damping-feasibility compiled with evidence
+// `on-request` (the record prints only when EIGENSTATE_EVIDENCE is
+// set — the `orbital_bin` shape from §12, on the C-lowerable corpus
+// workload; no orbital_bin artifact exists in tree).
 // backend, is an evidence-class binary and is counted there.)
 //
 // Usage:
@@ -43,14 +48,14 @@ export const FOOTPRINT_CLASSES = Object.freeze({
   kernel: Object.freeze({
     budget_bytes: 16 * 1024,
     label: 'fixed-point numeric kernel, no I/O',
-    status: 'unmeasured',
-    reason: 'no evidence-free kernel artifact in tree: every compiled binary emits the evidence record, and no backend has an emission mode with printing compiled out (the §12 first case). The nearest measured artifact (portable-search via the C backend) is an evidence-class binary, counted under `evidence` below.',
+    status: 'measured',
+    artifact: 'bench/workloads/kernel_int.es compiled with evidence:none (integer-only kernel; the search runs, the record is compiled out)',
   }),
   minimal_cli: Object.freeze({
     budget_bytes: 32 * 1024,
     label: 'minimal CLI',
-    status: 'unmeasured',
-    reason: 'no minimal-CLI artifact in tree (no orbital_bin with evidence emitted on request only); needs the same evidence-on-request emission mode as the kernel class.',
+    status: 'measured',
+    artifact: 'bench/workloads/damping_feasibility.es compiled with evidence:on-request (record prints only when EIGENSTATE_EVIDENCE is set); no orbital_bin artifact exists in tree, so the C-lowerable corpus workload stands in for the §12 first case',
   }),
   evidence: Object.freeze({
     budget_bytes: 128 * 1024,
@@ -91,8 +96,8 @@ async function measureCaseBackend(kase, backend, workDir, runs) {
   mkdirSync(dir, { recursive: true });
   const common = { backend, profile: 'small', workDir: dir, runs, captureOutput: true };
   const measured = backend === 'c'
-    ? await measureCompiled({ ...common, cSrc: compileC(ast) })
-    : await measureCompiled({ ...common, rustSrc: compileRust(ast, { source: kase.source, resolution: kase.resolution ?? 16 }) });
+    ? await measureCompiled({ ...common, cSrc: compileC(ast, { evidence: kase.evidence }) })
+    : await measureCompiled({ ...common, rustSrc: compileRust(ast, { source: kase.source, resolution: kase.resolution ?? 16, evidence: kase.evidence }) });
   const def1 = def1Bytes(measured);
   return {
     status: 'measured',
@@ -100,7 +105,7 @@ async function measureCaseBackend(kase, backend, workDir, runs) {
     build_bytes: measured.build?.bytes ?? null,
     median_ms: measured.time?.median ?? null,
     flags: measured.build?.flags ?? [],
-    verdict: budgetVerdict(def1, FOOTPRINT_CLASSES.evidence.budget_bytes),
+    verdict: budgetVerdict(def1, FOOTPRINT_CLASSES[kase.class].budget_bytes),
   };
 }
 
@@ -113,8 +118,10 @@ async function main() {
 
   const manifest = JSON.parse(readFileSync(join(ROOT, 'bench/corpus.json'), 'utf8'));
   const cases = [
-    ...manifest.workloads.map((w) => ({ id: w.id, source: w.source, resolution: w.resolution ?? 16 })),
-    { id: 'portable-search', source: 'examples/portable_search.es', resolution: 16 },
+    ...manifest.workloads.map((w) => ({ id: w.id, source: w.source, resolution: w.resolution ?? 16, class: 'evidence', evidence: 'full' })),
+    { id: 'portable-search', source: 'examples/portable_search.es', resolution: 16, class: 'evidence', evidence: 'full' },
+    { id: 'kernel-int', source: 'bench/workloads/kernel_int.es', resolution: 16, class: 'kernel', evidence: 'none' },
+    { id: 'damping-minimal-cli', source: 'bench/workloads/damping_feasibility.es', resolution: 16, class: 'minimal_cli', evidence: 'on-request' },
   ].filter((c) => !ONLY || c.id === ONLY);
   if (cases.length === 0) { console.error(`footprint: no case matches --only ${ONLY}`); process.exit(1); }
 
@@ -128,11 +135,15 @@ async function main() {
     classes: FOOTPRINT_CLASSES,
     cases: [],
   };
-  const tally = { rust: { within: 0, over: 0, refused: 0 }, c: { within: 0, over: 0, refused: 0 } };
+  const tally = {};
+  for (const cname of Object.keys(FOOTPRINT_CLASSES)) {
+    tally[cname] = { rust: { within: 0, over: 0, refused: 0 }, c: { within: 0, over: 0, refused: 0 }, cases: 0 };
+  }
 
   for (const kase of cases) {
-    console.log(`-- ${kase.id} (${kase.source}) [evidence <= ${FOOTPRINT_CLASSES.evidence.budget_bytes} bytes]`);
-    const entry = { id: kase.id, source: kase.source, class: 'evidence', budget_bytes: FOOTPRINT_CLASSES.evidence.budget_bytes };
+    console.log(`-- ${kase.id} (${kase.source}) [${kase.class} <= ${FOOTPRINT_CLASSES[kase.class].budget_bytes} bytes, evidence ${kase.evidence}]`);
+    tally[kase.class].cases += 1;
+    const entry = { id: kase.id, source: kase.source, class: kase.class, evidence: kase.evidence, budget_bytes: FOOTPRINT_CLASSES[kase.class].budget_bytes };
     for (const backend of ['rust', 'c']) {
       const key = `${backend}_small`;
       try {
@@ -142,30 +153,24 @@ async function main() {
       }
       const r = entry[key];
       if (r.status === 'measured') {
-        tally[backend][r.verdict === 'within' ? 'within' : 'over'] += 1;
+        tally[kase.class][backend][r.verdict === 'within' ? 'within' : 'over'] += 1;
         console.log(`   ${backend}/small: def1=${r.def1_bytes} median=${r.median_ms?.toFixed(2)} ms verdict=${r.verdict}`);
       } else {
-        tally[backend].refused += 1;
+        tally[kase.class][backend].refused += 1;
         console.log(`   ${backend}/small: ${r.status}: ${r.reason}`);
       }
     }
     results.cases.push(entry);
   }
 
-  results.summary = {
-    evidence: {
-      budget_bytes: FOOTPRINT_CLASSES.evidence.budget_bytes,
-      cases: cases.length,
-      rust_small: tally.rust,
-      c_small: tally.c,
-    },
-    kernel: { budget_bytes: FOOTPRINT_CLASSES.kernel.budget_bytes, status: 'unmeasured' },
-    minimal_cli: { budget_bytes: FOOTPRINT_CLASSES.minimal_cli.budget_bytes, status: 'unmeasured' },
-  };
-  console.log(`\nsummary: evidence (${cases.length} cases, budget ${FOOTPRINT_CLASSES.evidence.budget_bytes} B) — ` +
-    `rust/small within=${tally.rust.within} over=${tally.rust.over} refused=${tally.rust.refused}; ` +
-    `c/small within=${tally.c.within} over=${tally.c.over} refused=${tally.c.refused}`);
-  console.log('kernel (<= 16384 B) and minimal_cli (<= 32768 B): unmeasured — no artifact in tree (see classes in JSON output)');
+  results.summary = {};
+  for (const cname of Object.keys(FOOTPRINT_CLASSES)) {
+    const t = tally[cname];
+    results.summary[cname] = { budget_bytes: FOOTPRINT_CLASSES[cname].budget_bytes, cases: t.cases, rust_small: t.rust, c_small: t.c };
+    console.log(`\nsummary: ${cname} (${t.cases} cases, budget ${FOOTPRINT_CLASSES[cname].budget_bytes} B) — ` +
+      `rust/small within=${t.rust.within} over=${t.rust.over} refused=${t.rust.refused}; ` +
+      `c/small within=${t.c.within} over=${t.c.over} refused=${t.c.refused}`);
+  }
 
   if (OUT) {
     writeFileSync(OUT, JSON.stringify(results, null, 2) + '\n');

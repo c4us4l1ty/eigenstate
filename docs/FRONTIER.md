@@ -213,7 +213,7 @@ No claim in this section borrows evidence across ARCH §3’s regimes.
 | Dimension | Rust (incumbent) | Blood (pre-alpha) | Rattle (research preview) | Eigenstate today (verified) |
 |---|---|---|---|---|
 | Edit→check | seconds | ~0.2 s incremental (their tree) | <100 ms incremental is a *goal* | ~95 ms median for `check --json` on the orbital example, process startup included (README) |
-| Binary footprint | MBs typical; KiB possible with heroic effort | wasm benchmark 25–27 % < Rust after gzip | competitive with LLVM O3 (their claim) | C backend: `portable_search.es` → **14,608 bytes** under `small` (20,704 under `default`; `bench/footprint.mjs`, 2026-12-30). Rust backend default profile recorded at 3,816,872 bytes, unstripped, opt-level 2 (ARCH §1, 2026-12-29 run); `strip`/`lto`/`abort`/`small` profiles exist, per-class budgets **measured where artifacts exist** (evidence met via C on its subset; Rust over; kernel/CLI unmeasured — ARCH §12) |
+| Binary footprint | MBs typical; KiB possible with heroic effort | wasm benchmark 25–27 % < Rust after gzip | competitive with LLVM O3 (their claim) | C backend: `portable_search.es` → **14,608 bytes** under `small` (20,704 under `default`; `bench/footprint.mjs`, 2026-12-30). Rust backend default profile recorded at 3,816,872 bytes, unstripped, opt-level 2 (ARCH §1, 2026-12-29 run); `strip`/`lto`/`abort`/`small` profiles exist, per-class budgets **measured where artifacts exist** (evidence met via C on its subset; Rust over; kernel/CLI within budget via C (14,520 B evidence:none; 14,544 B evidence:on-request), over via Rust — ARCH §12) |
 | Execution | reference | native + wasm | verified backend ≈ LLVM O3 | parity with *itself* is proven (interpreter ⇄ Rust ⇄ C, field-by-field); parity/speed vs hand-written Rust is **not claimed** — the Crucible reports local timings without language claims |
 | Correctness evidence | types + borrow checker + tests | ownership (gaps stated) + property tests + model checking | end-to-end proof to x86 bytes, with stated holes | dimensional types, checked contracts/laws/budgets, interval discharge for a fragment, `certify` proofs about unsampled points; `formally_proven` deliberately unspent |
 | Effects/testability | traits, manual mocks | services named per function, substituted in tests | contracts over effects | checked capability gating; `scope` narrows authority statically |
@@ -431,7 +431,7 @@ KiB-class *for that workload class*. The Rust backend’s recorded default is
 3.8 MB because every binary carries an evidence JSON writer and Rust runtime
 overhead; `strip`/`lto`/`abort`/`small` (`opt-level=z`, panic=abort, fat LTO,
 strip) profiles exist in `src/codegen/native.mjs` and the per-class budgets
-remain unmeasured. Budgets (targets, not claims): fixed-point kernel without
+are now all measured (ARCH §12). Budgets (targets, not claims): fixed-point kernel without
 I/O ≤ 16 KiB; minimal CLI ≤ 32 KiB; with evidence output ≤ 128 KiB — each
 with its timing, because **a smaller binary that is slower on the same
 workload is a regression, not a win** (ARCH §12). The structural lever Rust

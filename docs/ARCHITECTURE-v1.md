@@ -738,13 +738,31 @@ by the C backend on the subset it lowers — `portable_search` 14,608 B
 2.40 ms) — smaller and no slower; the C backend refuses the other 11
 corpus workloads (fn declarations not yet lowered). Rust `small`
 binaries run 336,544–393,976 B on all 13 evidence cases — over
-budget, Rust-runtime dominated. The kernel (≤16 KiB) and minimal-CLI
-(≤32 KiB) classes remain **unmeasured**: no evidence-free (or
-evidence-on-request) emission mode exists in either backend, so no
-artifact for those classes can be built yet — the blocker is named
-here rather than papered over. The corpus harness records the
+budget, Rust-runtime dominated. The corpus harness records the
 evidence verdict per workload (`evidence_budget`) separately from
 parity.
+
+**All three classes measured 2026-12-30** (same driver, `--runs 3`):
+both backends gained an `evidence` emission mode (`full` | `none` |
+`on-request`; `compile --evidence`, default `full` — emission
+byte-identical to the historical output), which is what makes the
+kernel and minimal-CLI classes buildable artifacts at all. The
+kernel class (`bench/workloads/kernel_int.es`, integer-only kernel
+with no I/O, evidence compiled out) measures 14,520 B via C `small`
+(median 1.83 ms) — **within** the 16 KiB budget; Rust `small` runs
+324,344 B at 2.07 ms, over (Rust-runtime dominated, as on the
+evidence class). The minimal-CLI class
+(`causal-damping-feasibility`, evidence on request only —
+`EIGENSTATE_EVIDENCE` gates the record) measures 14,544 B via C
+`small` (2.28 ms) — **within** the 32 KiB budget; Rust `small` runs
+353,016 B at 2.10 ms, over. No `orbital_bin` artifact exists in
+tree, so the C-lowerable corpus workload stands in for the §12
+first case; the shapes §12 names (propagator with evidence compiled
+out, `orbital_bin` with evidence on request) are now expressible,
+and the C artifacts additionally compile the JSON writer out
+entirely, so the C-kernel artifact is also the ladder's
+"no formatting machinery" case. The search computation itself is
+unchanged in every mode; `none`/`on-request` only omit printing.
 
 ## 13. Crucible v2
 
@@ -809,7 +827,7 @@ M6 first evidence landed (F4 L1 finite evolution loop, gate open), M7 not starte
 |---|---|---|
 | **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`; (d) **(done)** `.es` reservation — the orbit-lab crate and historical corpus were removed in the 2026-12-30 cleanup (§Appendix A; preserved in git history), and `tests/support_matrix.test.mjs` requires every canonical `examples/*.es` and `tests/fixtures/*.es` file to parse as v0.2 |
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) **(done for the native slice)** AoS/SoA codegen dimension, sparse subsample rows, interpreter/native parity and runtime witness in `tests/layout.test.mjs`; (c) differential shapes for arrays remain the broader differential-suite extension |
-| **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented; per-class budgets are now measured where artifacts exist (`bench/footprint.mjs`, 2026-12-30: evidence class met via C on the C-lowerable subset at 14,536–14,608 B, over budget via Rust at 336–394 KiB; kernel/minimal-CLI classes blocked on evidence-free emission modes — see §12); (c) **(done for benchmark-local calibration only)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration remains `calibration: none`, and per-class budgets remain open |
+| **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented; per-class budgets are now measured where artifacts exist (`bench/footprint.mjs`, 2026-12-30: evidence class met via C on the C-lowerable subset at 14,536–14,608 B, over budget via Rust at 336–394 KiB; kernel class met via C at 14,520 B (evidence:none) and minimal CLI at 14,544 B (evidence:on-request), both over budget via Rust — see §12); (c) **(done for benchmark-local calibration only)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration remains `calibration: none`, and per-class budgets remain open |
 | **M3 — Universal incremental** | I2 slice 1 measured; reuse counters in evidence; slices 2–3 remain | (a) **(implemented experimentally; gate not opened)** constraint pruning by read-set, with the canonical-control measurements and triggered falsifier above; (b) node-level memo; (c) cross-workload harness |
 | **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
 | **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) **(done)** witness schema; (b) **(done)** promotion gate (I7); (c) **(Appendix B pair done; structural candidate open)** Cartesian ↔ elements with the executable `orbital-elements` verifier (`examples/representation_*.es`, `tests/representation.test.mjs`); the first *structural* candidate (spatial partition) and the exit gate remain open and unclaimed |
