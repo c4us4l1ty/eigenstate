@@ -911,7 +911,13 @@ represented as Cartesian `(x, y, vx, vy)` versus as orbital elements
 domain samples — 144 points, measured max error ~1.5e-8 km — φ round-trip,
 analytic/empirical bound at ε = 1e-4 km, and execution of the retained payload),
 wired to `promote --witness-verifier orbital-elements` and covered by
-`tests/representation.test.mjs`. This is a *representational* switch with a
+`tests/representation.test.mjs`. **F3 slice (2026-12-30):** the bound is
+now computed per declared domain box — analytic Newton term enclosed per
+cell, RK4 step-halving term at cell vertices (still a labelled empirical
+estimate; a rigorous interval enclosure of the truncation term over `D`
+remains future work) — and `bound.enclosure.boxEnclosures` records
+outward-rounded interval enclosures of the conversion and advance maps
+per cell, recomputed and containment-checked by the verifier. This is a *representational* switch with a
 witness; it does not claim the M5 exit test (a structural realization beating
 hand-written candidates on three workloads), which remains open.
 

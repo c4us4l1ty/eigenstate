@@ -121,6 +121,15 @@ The schema is deliberately explicit:
   error. Its record digest covers the complete record except the digest field.
 - `bound` is an `interval` or `analytic` record with a domain digest, an
   `enclosure` JSON value, a non-negative `maxError`, and its own record digest.
+  The shipped verifier's enclosure also carries `boxEnclosures` (F3): per
+  declared-domain cell, the cell's halving max and analytic Newton term plus
+  outward-rounded interval enclosures of the conversion and advance maps
+  over that cell. `maxError` is the worst cell total; the verifier
+  recomputes the enclosures, requires an exact match, and checks each
+  enclosure contains the point maps at the cell's vertices. Enclosure
+  widths are map variation over the cell, not errors, and carry no
+  tolerance gate; the RK4 halving term remains a labelled empirical
+  estimate at cell vertices.
 - Both differential and bound errors must be at most `tolerance`.
 - `evidence.witnessDigest` is the digest of the complete witness and
   `evidence.phiDigest` is the digest of `phi.map`.

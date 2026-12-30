@@ -20,10 +20,15 @@
 //      exactly — a witness whose numbers were typed rather than measured
 //      fails here;
 //   2. checks φ ∘ φ⁻¹ round-trips on every domain point;
-//   3. recomputes the analytic bound components (Kepler Newton tolerance
-//      a·tol, plus the RK4 step-halving difference measured on the domain —
-//      an empirical error estimate, labelled as such in the enclosure) and
-//      requires the recorded bound to match and to sit within ε;
+//   3. recomputes the bound over declared domain *boxes* (the cells between
+//      consecutive spec values): per cell, the analytic Kepler Newton term
+//      a_hi·tol plus the RK4 step-halving difference at the cell vertices
+//      (an empirical estimate, labelled as such), taking the max over cells;
+//      and it encloses the φ-conversion and Kepler-advance maps over each
+//      cell with outward-rounded interval arithmetic (src/interval.mjs),
+//      checking the enclosures contain the sampled point maps at every cell
+//      vertex. Recorded bound and box enclosures must match recomputation
+//      and the bound must sit within ε (F3 tolerance contract);
 //   4. when the candidate carries a retained source payload, executes it
 //      (checked, on the reference interpreter) and compares its printed
 //      final position at the canonical case against the elements model
@@ -35,6 +40,10 @@
 // the CLI fails closed without a verifier. Registering a second verifier
 // here (a named, shipped, reviewed implementation — never a plugin loaded
 // from a candidate) is the only way the set grows.
+import {
+  iv, add as ivAdd, sub as ivSub, mul as ivMul, sinI, cosI, sqrtI,
+  width as ivWidth, mid as ivMid, nextDown, nextUp,
+} from './interval.mjs';
 import { parse } from './parser.mjs';
 import { checkProgram } from './check.mjs';
 import { evaluateProgram } from './program.mjs';
@@ -171,9 +180,138 @@ function periodOf(a, mu) {
   return 2 * Math.PI * Math.sqrt(a ** 3 / mu);
 }
 
+// ---------------------------------------------------------------------------
+// Box enclosures (F3): the maps φ⁻¹ and the Kepler advance, enclosed over
+// each cell of the declared domain by outward-rounded interval arithmetic.
+// Enclosure widths are *map variation over the cell* (kilometres across an
+// 800 km-wide a-cell), not errors — they carry no ε gate. Their load-bearing
+// roles are App B's recorded witness component and the verifier's
+// containment check: the enclosure must contain the point map at every cell
+// vertex, which exercises this code path against the point propagators.
+// ---------------------------------------------------------------------------
+
+const TWO_PI = 2 * Math.PI;
+
+function domainCells(spec) {
+  const edges = (xs) => xs.slice(1).map((hi, i) => [xs[i], hi]);
+  const A = edges(spec.a_km); const E = edges(spec.e);
+  const O = edges(spec.omega_rad); const M = edges(spec.m0_rad);
+  if (!A.length || !E.length || !O.length || !M.length) return [];
+  const cells = [];
+  for (const a_km of A) for (const e of E) for (const omega_rad of O) for (const m0_rad of M) {
+    cells.push({ a_km, e, omega_rad, m0_rad });
+  }
+  return cells;
+}
+
+function wrapParts(box) {
+  // Split an angle interval into sub-intervals inside [0, 2π]; the caller
+  // hulls the parts' position enclosures (position is periodic, so the
+  // hull is sound).
+  let { lo, hi } = box;
+  if (hi - lo >= TWO_PI) return [iv(0, TWO_PI)];
+  const shift = -TWO_PI * Math.floor(lo / TWO_PI);
+  lo += shift; hi += shift;
+  if (hi <= TWO_PI) return [iv(lo, hi)];
+  return [iv(lo, TWO_PI), iv(0, hi - TWO_PI)];
+}
+
+function encloseKeplerE(mBox, eBox) {
+  // Hull of every E solving E - e·sinE = M for (M, e) in the boxes, by
+  // bisection on the interval residual: a sub-interval is discarded only
+  // when its residual interval excludes 0, which proves no root for any
+  // (M, e) in the boxes lies there. Survivors always cover all roots;
+  // refinement is capped for cost and stopped at 5e-4 rad (position slack
+  // a·5e-4 is already far below cell-scale variation).
+  const residual = (E) => ivSub(ivSub(E, ivMul(eBox, sinI(E))), mBox);
+  const alive = (piece) => {
+    const r = residual(piece);
+    return !(r.hi < 0 || r.lo > 0);
+  };
+  // Only newborn pieces pay a residual evaluation; survivors cover all
+  // roots by the discard rule, whatever the refinement depth.
+  let pieces = [];
+  if (alive(iv(0, TWO_PI))) pieces.push(iv(0, TWO_PI));
+  for (let splits = 0; splits < 512 && pieces.length > 0; splits += 1) {
+    let wi = -1; let widest = 5e-4;
+    pieces.forEach((piece, i) => {
+      const wd = ivWidth(piece);
+      if (wd > widest) { widest = wd; wi = i; }
+    });
+    if (wi < 0) break;
+    const [piece] = pieces.splice(wi, 1);
+    const m = ivMid(piece);
+    for (const child of [iv(piece.lo, m), iv(m, piece.hi)]) {
+      if (alive(child)) pieces.push(child);
+    }
+  }
+  if (pieces.length === 0) throw new Error('orbital-elements enclosure: Kepler bisection lost the root');
+  let lo = Infinity; let hi = -Infinity;
+  for (const piece of pieces) { lo = Math.min(lo, piece.lo); hi = Math.max(hi, piece.hi); }
+  return iv(nextDown(nextDown(lo)), nextUp(nextUp(hi)));
+}
+
+function hullOf(a, b) {
+  return iv(Math.min(a.lo, b.lo), Math.max(a.hi, b.hi));
+}
+
+/** Interval enclosure of the elements->position map over one cell. */
+function encloseElementsPosition(cell, advance, spec) {
+  const a = iv(cell.a_km[0], cell.a_km[1]);
+  const e = iv(cell.e[0], cell.e[1]);
+  const om = iv(cell.omega_rad[0], cell.omega_rad[1]);
+  let mBox = iv(cell.m0_rad[0], cell.m0_rad[1]);
+  if (advance) {
+    // n·t with t = frac·period(a): the a-dependence cancels analytically
+    // (n·t = 2π·frac). The constant is widened a few ulps for its rounding;
+    // the verifier's containment check at cell vertices is the guard that
+    // this analytic shortcut stays inside the point propagator's value.
+    const nt = TWO_PI * spec.t_fraction_of_period;
+    const ntBox = iv(nextDown(nextDown(nt)), nextUp(nextUp(nt)));
+    mBox = ivAdd(mBox, ntBox);
+  }
+  const sq = sqrtI(ivSub(iv(1, 1), ivMul(e, e)));
+  const cw = cosI(om); const sw = sinI(om);
+  let x = null; let y = null;
+  for (const part of wrapParts(mBox)) {
+    const E = encloseKeplerE(part, e);
+    const xp = ivMul(a, ivSub(cosI(E), e));
+    const yp = ivMul(ivMul(a, sq), sinI(E));
+    const px = ivSub(ivMul(cw, xp), ivMul(sw, yp));
+    const py = ivAdd(ivMul(sw, xp), ivMul(cw, yp));
+    x = x === null ? px : hullOf(x, px);
+    y = y === null ? py : hullOf(y, py);
+  }
+  return { x: [x.lo, x.hi], y: [y.lo, y.hi] };
+}
+
+const inputKey = (a_km, e, omega_rad, m0_rad) => `${a_km}|${e}|${omega_rad}|${m0_rad}`;
+
+function evaluateCells(spec, halvingByInput) {
+  return domainCells(spec).map((box) => {
+    if (box.e[1] >= 1) {
+      throw new Error(`orbital-elements enclosure: domain cell reaches e = ${box.e[1]} >= 1; the Kepler enclosure is for bound orbits`);
+    }
+    let halvingMaxKm = 0;
+    for (const a_km of box.a_km) for (const e of box.e) {
+      for (const omega_rad of box.omega_rad) for (const m0_rad of box.m0_rad) {
+        halvingMaxKm = Math.max(halvingMaxKm, halvingByInput.get(inputKey(a_km, e, omega_rad, m0_rad)) ?? 0);
+      }
+    }
+    return {
+      box,
+      halvingMaxKm,
+      newtonBoundKm: box.a_km[1] * spec.newton_tolerance_rad,
+      conversion: encloseElementsPosition(box, false, spec),
+      advance: encloseElementsPosition(box, true, spec),
+    };
+  });
+}
+
 function evaluateDomain(spec) {
   const mu = spec.mu_km3_s2;
   const samples = [];
+  const halvingByInput = new Map();
   let maxError = 0;
   let halvingMax = 0;
   let roundtripMax = 0;
@@ -190,7 +328,9 @@ function evaluateDomain(spec) {
           roundtripMax = Math.max(roundtripMax, Math.hypot(sBack.x - s0.x, sBack.y - s0.y));
           const rk = rk4Propagate(s0, t, spec.rk4_steps, mu);
           const rkFine = rk4Propagate(s0, t, spec.rk4_steps * 2, mu);
-          halvingMax = Math.max(halvingMax, Math.hypot(rkFine.x - rk.x, rkFine.y - rk.y));
+          const halving = Math.hypot(rkFine.x - rk.x, rkFine.y - rk.y);
+          halvingMax = Math.max(halvingMax, halving);
+          halvingByInput.set(inputKey(a_km, e, omega_rad, m0_rad), halving);
           const elT = elementsPropagate(el, t, mu);
           const error = Math.hypot(rk.x - elT.x, rk.y - elT.y);
           maxError = Math.max(maxError, error);
@@ -201,9 +341,17 @@ function evaluateDomain(spec) {
   }
   const aMax = Math.max(...spec.a_km);
   const newtonBound = aMax * spec.newton_tolerance_rad;
+  // F3: the bound is the worst cell total over the declared domain boxes —
+  // per-cell analytic Newton term (a_hi(cell)·tol) plus per-cell halving max
+  // at the vertices. With no cells (some dimension lists a single value)
+  // the bound falls back to the global sum, and boxEnclosures is empty.
+  const boxEnclosures = evaluateCells(spec, halvingByInput);
+  const boundMaxError = boxEnclosures.length > 0
+    ? Math.max(...boxEnclosures.map((c) => c.halvingMaxKm + c.newtonBoundKm))
+    : halvingMax + newtonBound;
   return {
     samples, maxError, halvingMax, roundtripMax, newtonBound,
-    boundMaxError: halvingMax + newtonBound,
+    boundMaxError, boxEnclosures,
   };
 }
 
@@ -225,7 +373,7 @@ export function buildOrbitalElementsWitness({
   spec = ORBITAL_DOMAIN_SPEC,
   tolerance = ORBITAL_TOLERANCE_KM,
 } = {}) {
-  const { samples, maxError, halvingMax, newtonBound, boundMaxError } = evaluateDomain(spec);
+  const { samples, maxError, halvingMax, newtonBound, boundMaxError, boxEnclosures } = evaluateDomain(spec);
   const phiMap = describeMap('cartesian-to-orbital-elements');
   const inverseMap = describeMap('orbital-elements-to-cartesian');
   const phiTypeCheck = {
@@ -248,11 +396,12 @@ export function buildOrbitalElementsWitness({
     status: 'pass',
     domainDigest: domain.digest,
     enclosure: {
-      method: 'kepler-newton-tolerance-bound plus rk4-step-halving-difference (empirical estimate)',
+      method: 'per-cell max over declared domain boxes of (rk4 step-halving difference at cell vertices, empirical estimate, + analytic Kepler Newton bound a_hi·tol enclosed per cell); boxEnclosures records per-cell outward-rounded interval enclosures of the conversion and advance maps',
       newton_tolerance_rad: spec.newton_tolerance_rad,
       newton_bound_km: newtonBound,
       step_halving_max_km: halvingMax,
       rk4_steps: spec.rk4_steps,
+      boxEnclosures,
     },
     maxError: boundMaxError,
   };
@@ -325,6 +474,9 @@ export async function verifyOrbitalElementsWitness(witness, candidate = null) {
     || !(spec.t_fraction_of_period > 0) || !(spec.newton_tolerance_rad > 0)) {
     fail('domain spec carries an invalid rk4_steps / t_fraction_of_period / newton_tolerance_rad');
   }
+  if (spec.e.some((v) => !(v >= 0 && v < 1))) {
+    fail('domain spec.e must lie in [0, 1): the Kepler enclosure and maps are for bound orbits');
+  }
   // Defence in depth: promotion validates the schema first, but a direct
   // caller must not be able to pass NaN here — every `error > tolerance`
   // comparison below is false against NaN, which would wave any error through.
@@ -353,6 +505,31 @@ export async function verifyOrbitalElementsWitness(witness, candidate = null) {
   }
   if (recomputed.boundMaxError > witness.tolerance) {
     fail(`bound ${recomputed.boundMaxError} km exceeds tolerance ${witness.tolerance} km`);
+  }
+
+  // F3: recorded box enclosures must match recomputation exactly, and each
+  // enclosure must contain the point maps at the cell's vertices — the
+  // containment check exercises the interval code path against the point
+  // propagators, so a bug in either side refuses the witness by name.
+  if (JSON.stringify(witness.bound?.enclosure?.boxEnclosures) !== JSON.stringify(recomputed.boxEnclosures)) {
+    fail('recorded box enclosures do not match recomputation');
+  }
+  for (const cell of recomputed.boxEnclosures) {
+    for (const a_km of cell.box.a_km) for (const e of cell.box.e) {
+      for (const omega_rad of cell.box.omega_rad) for (const m0_rad of cell.box.m0_rad) {
+        const s0 = elementsToCartesian(a_km, e, omega_rad, m0_rad, spec.mu_km3_s2);
+        const [cx0, cx1] = cell.conversion.x; const [cy0, cy1] = cell.conversion.y;
+        if (s0.x < cx0 || s0.x > cx1 || s0.y < cy0 || s0.y > cy1) {
+          fail(`box enclosure does not contain the sampled conversion at a=${a_km} e=${e} omega=${omega_rad} M0=${m0_rad}`);
+        }
+        const tt = spec.t_fraction_of_period * periodOf(a_km, spec.mu_km3_s2);
+        const adv = elementsPropagate({ a_km, e, omega_rad, m0_rad }, tt, spec.mu_km3_s2);
+        const [ax0, ax1] = cell.advance.x; const [ay0, ay1] = cell.advance.y;
+        if (adv.x < ax0 || adv.x > ax1 || adv.y < ay0 || adv.y > ay1) {
+          fail(`box enclosure does not contain the sampled advance at a=${a_km} e=${e} omega=${omega_rad} M0=${m0_rad}`);
+        }
+      }
+    }
   }
 
   let payloadExecuted = false;

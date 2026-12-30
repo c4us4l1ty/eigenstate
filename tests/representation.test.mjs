@@ -140,6 +140,61 @@ test('representation: a payload that prints the wrong orbit fails the tie-in', a
     /payload final position disagrees/);
 });
 
+test('representation: F3 box enclosures are recorded per cell and contain the point maps', () => {
+  const witness = buildOrbitalElementsWitness({});
+  const cells = witness.bound.enclosure.boxEnclosures;
+  // Cells between consecutive spec values: (3-1)(4-1)(3-1)(4-1).
+  assert.equal(cells.length, 36);
+  // The bound is the worst cell total, and each cell's analytic term is
+  // enclosed at the cell's own a_hi, not the global a_max.
+  const worst = Math.max(...cells.map((c) => c.halvingMaxKm + c.newtonBoundKm));
+  assert.equal(witness.bound.maxError, worst);
+  for (const cell of cells) {
+    assert.equal(cell.newtonBoundKm, cell.box.a_km[1] * ORBITAL_DOMAIN_SPEC.newton_tolerance_rad);
+    assert.ok(cell.conversion.x[0] <= cell.conversion.x[1] && cell.advance.y[0] <= cell.advance.y[1]);
+    // The recorded enclosures contain the point maps at every cell vertex.
+    for (const a_km of cell.box.a_km) for (const e of cell.box.e) {
+      for (const omega_rad of cell.box.omega_rad) for (const m0_rad of cell.box.m0_rad) {
+        const s0 = elementsToCartesian(a_km, e, omega_rad, m0_rad);
+        assert.ok(s0.x >= cell.conversion.x[0] && s0.x <= cell.conversion.x[1]
+          && s0.y >= cell.conversion.y[0] && s0.y <= cell.conversion.y[1],
+        `conversion enclosure misses vertex a=${a_km} e=${e} omega=${omega_rad} M0=${m0_rad}`);
+        const tt = ORBITAL_DOMAIN_SPEC.t_fraction_of_period * 2 * Math.PI * Math.sqrt(a_km ** 3 / MU_EARTH_KM3_S2);
+        const adv = elementsPropagate({ a_km, e, omega_rad, m0_rad }, tt);
+        assert.ok(adv.x >= cell.advance.x[0] && adv.x <= cell.advance.x[1]
+          && adv.y >= cell.advance.y[0] && adv.y <= cell.advance.y[1],
+        `advance enclosure misses vertex a=${a_km} e=${e} omega=${omega_rad} M0=${m0_rad}`);
+      }
+    }
+  }
+});
+
+test('representation: tampered box enclosures fail recomputation (F3)', async () => {
+  const witness = buildOrbitalElementsWitness({});
+  const tampered = structuredClone(witness);
+  tampered.bound.enclosure.boxEnclosures[0].advance.x[1] *= 1.5;
+  const { digest: _d, ...boundBody } = tampered.bound;
+  tampered.bound = { ...boundBody, digest: recordDigest(boundBody) };
+  await assert.rejects(() => verifyOrbitalElementsWitness(tampered, null),
+    /box enclosures do not match recomputation/);
+});
+
+test('representation: an epsilon below the measured bound is refused by name (F3 exit)', async () => {
+  const measured = buildOrbitalElementsWitness({});
+  const tooStrict = buildOrbitalElementsWitness({ tolerance: measured.bound.maxError / 4 });
+  await assert.rejects(() => verifyOrbitalElementsWitness(tooStrict, null), /exceeds tolerance/);
+  // The CLI refuses the same promotion before any verifier runs: the schema
+  // layer names the tolerance relation, and the exit is non-zero.
+  const dir = join(work, 'eps-journal');
+  const candidate = candidateFor(ELEMENTS, 'representation_elements.es', 'representation', tooStrict);
+  const file = join(work, 'eps-candidate.json');
+  writeFileSync(file, JSON.stringify(candidate, null, 2));
+  const r = spawnSync(process.execPath, [CLI, 'promote', file, '--promotion', dir, '--by', 'eps-test',
+    '--reason', 'epsilon below measured bound', '--witness-verifier', 'orbital-elements'], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr + r.stdout, /tolerance/);
+});
+
 /** Observable digests: what each side actually prints over the domain. */
 function observableDigest(propagate) {
   const positions = [];
