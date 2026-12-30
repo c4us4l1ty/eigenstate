@@ -324,7 +324,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     certifyOverIntervals: false,
     layoutGrid: false,
     lowersKinds: Object.freeze([
-      'Fn', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
+      'Fn', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
       // Statement kinds the emitted C executes inside fn bodies (the same
       // nine the native backend lowers; anything else in a body is refused
       // by the walk's fail-closed default or the printer, by name).
@@ -345,7 +345,6 @@ export const BACKEND_SUPPORT = Object.freeze({
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Task: 'task declarations (the C backend has no task scheduler)',
-      Record: 'record declarations (value types are not lowered by the C backend)',
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
@@ -359,7 +358,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'array']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
@@ -561,7 +560,7 @@ function certifyNativeBlockers(ast, node) {
 }
 
 // The second backend's subset (`src/codegen/c.mjs`). C lowers spaces,
-// constraints, laws, profiles, functions and `grid` searches; records, tasks,
+// constraints, laws, profiles, functions, records and `grid` searches; tasks,
 // memoisation and everything else is refused with its own name, in the same
 // list, so `compile --support` answers for it exactly as it does for Rust.
 

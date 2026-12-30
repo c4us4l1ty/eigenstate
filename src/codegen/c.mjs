@@ -17,10 +17,10 @@
 //   * functions: statements (let/assign/index-assign/if/while/for/return/
 //     print/expression statements) and the expression kinds the Rust backend
 //     handles, except the builtins it refuses — including fixed-size arrays
-//     as value structs, and a user `main` that runs before the searches,
-//     exactly as in the Rust backend.
+//     and record declarations as value structs, and a user `main` that runs
+//     before the searches, exactly as in the Rust backend.
 //
-// It does not lower: tasks, records, budgets, contracts, stores, memoisation
+// It does not lower: tasks, budgets, contracts, stores, memoisation
 // (`@derive Memo`), services, race/par, scope, `subsample` and `certify`.
 // Each of those is a refusal with its name, not a silently different program.
 //
@@ -176,29 +176,115 @@ export function compileC(ast, options = {}) {
   const fnByName = new Map(fnDecls.map((t) => [t.name, t]));
   let stmtUniq = 0;
 
-  // Fixed-size arrays are value types: a struct wrapping the elements, so
-  // parameters, locals and returns copy exactly as the Rust backend's
-  // arrays do (assignment and index-assignment mutate the local copy).
-  const arrayTypedefs = new Map(); // canonical type key -> typedef name
-  const arrayTypedefLines = [];
-  function arrayTypeKey(t) {
-    if (t.base === 'array') return `array[${arrayTypeKey(t.elem)};${t.size}]`;
+  // Fixed-size arrays and records are value types: structs (an array wraps
+  // its elements in `.v[]`), so parameters, locals and returns copy exactly
+  // as the Rust backend's do (assignment and index-assignment mutate the
+  // local copy). Every typedef the module mentions is registered before
+  // emission — records from the module's own declarations, arrays by the
+  // prescan below — and emitted in dependency order: a record may hold an
+  // array or another record, and an array may hold a record, so neither
+  // kind can simply precede the other.
+  const recordDecls = new Map((m.records || []).map((r) => [r.name, r]));
+  const typedefNodes = new Map(); // type key -> { name, deps: [key], line }
+  const typedefOrder = []; // registration order; emission is a DFS over it
+  let arrCount = 0;
+  function typeKey(t) {
+    if (t.base === 'array') return `array[${typeKey(t.elem)};${t.size}]`;
     return `${t.base}${t.name ? `:${t.name}` : ''}`;
   }
-  function arrayTypedef(t) {
-    const key = arrayTypeKey(t);
-    const existing = arrayTypedefs.get(key);
-    if (existing) return existing;
-    const name = `EigArr_${arrayTypedefs.size}`;
-    arrayTypedefs.set(key, name);
-    const elemC = t.elem.base === 'array' ? arrayTypedef(t.elem) : cTypeOf(t.elem, 'array element');
-    arrayTypedefLines.push(`typedef struct { ${elemC} v[${t.size}]; } ${name};`);
-    return name;
+  function ensureTypedef(t) {
+    // Registers array/record type `t` (and its dependencies) if new and
+    // returns its type key; scalars return null (cTypeOf names them).
+    if (t.base === 'array') {
+      const key = typeKey(t);
+      if (!typedefNodes.has(key)) {
+        const name = `EigArr_${arrCount++}`;
+        const node = { name, deps: [], line: null };
+        typedefNodes.set(key, node);
+        typedefOrder.push(key);
+        node.deps = [ensureTypedef(t.elem)].filter(Boolean);
+        node.line = () => `typedef struct { ${cTypeOfFull(t.elem, 'array element')} v[${t.size}]; } ${name};`;
+      }
+      return key;
+    }
+    if (t.base === 'record') {
+      const key = `record:${t.name}`;
+      if (!typedefNodes.has(key)) {
+        const rec = recordDecls.get(t.name);
+        if (!rec) throw new Error(`codegen: record type '${t.name}' has no declaration in the IR`);
+        const name = `EigRec_${escIdent(t.name)}`;
+        const node = { name, deps: [], line: null };
+        typedefNodes.set(key, node);
+        typedefOrder.push(key);
+        node.deps = rec.fields
+          .filter((f) => f.type.base === 'array' || f.type.base === 'record')
+          .map((f) => ensureTypedef(f.type));
+        node.line = () => (rec.fields.length === 0
+          ? `typedef struct { int _empty; } ${name};`
+          : `typedef struct { ${rec.fields.map((f) => `${cTypeOfFull(f.type, `field '${f.name}' of record '${t.name}'`)} ${escIdent(f.name)};`).join(' ')} } ${name};`);
+      }
+      return key;
+    }
+    return null;
   }
+  for (const rec of m.records || []) ensureTypedef({ base: 'record', name: rec.name });
   function cTypeOfFull(type, what) {
     if (!type) throw new Error(`codegen: ${what} has no type in the IR`);
-    if (type.base === 'array') return arrayTypedef(type);
+    if (type.base === 'array' || type.base === 'record') {
+      return typedefNodes.get(ensureTypedef(type)).name;
+    }
     return cTypeOf(type, what);
+  }
+  function arrayTypedef(t) {
+    return typedefNodes.get(ensureTypedef(t)).name;
+  }
+  function emitTypedefs() {
+    // Depth-first post-order over the registration order: dependencies
+    // (inner arrays, field records) precede their dependents, and the walk
+    // is deterministic, so the emitted bytes are too.
+    const done = new Set();
+    const out = [];
+    function visit(key) {
+      if (done.has(key)) return;
+      done.add(key);
+      const node = typedefNodes.get(key);
+      for (const d of node.deps) visit(d);
+      out.push(node.line());
+    }
+    for (const key of typedefOrder) visit(key);
+    return out;
+  }
+
+  // Record/array equality: C has no `==` for structs, and the language
+  // admits `a == b` on both (the checker accepts what the corpus does not
+  // yet use). One generated helper per compared type, fieldwise/elementwise
+  // through the same recursion, emitted after the typedefs it reads.
+  const eqHelpers = new Map(); // type key -> helper name
+  const eqHelperLines = [];
+  function eqExprFor(t, a, b) {
+    if (t.base === 'record' || t.base === 'array') return `${equalityHelper(t)}(${a}, ${b})`;
+    if (t.base === 'enum' || t.base === 'string') return `(strcmp(${a}, ${b}) == 0)`;
+    return `(${a} == ${b})`;
+  }
+  function equalityHelper(t) {
+    const key = typeKey(t);
+    const existing = eqHelpers.get(key);
+    if (existing) return existing;
+    const td = cTypeOfFull(t, 'equality operand');
+    const name = `eig_eq_${td}`;
+    eqHelpers.set(key, name);
+    if (t.base === 'record') {
+      const rec = recordDecls.get(t.name);
+      const parts = rec.fields.map((f) => eqExprFor(f.type, `a.${escIdent(f.name)}`, `b.${escIdent(f.name)}`));
+      eqHelperLines.push(`static bool ${name}(${td} a, ${td} b) { return ${parts.length ? parts.join(' && ') : 'true'}; }`);
+    } else {
+      const elemEq = eqExprFor(t.elem, 'a.v[i]', 'b.v[i]');
+      eqHelperLines.push(`static bool ${name}(${td} a, ${td} b) {`);
+      eqHelperLines.push(`    for (int i = 0; i < ${t.size}; i++) if (!${elemEq}) return false;`);
+      eqHelperLines.push('    return true;');
+      eqHelperLines.push('}');
+    }
+    return name;
   }
   function bindName(ctx, name) {
     // The C name for a new binding of `name` in this scope: the plain name
@@ -239,6 +325,17 @@ export function compileC(ast, options = {}) {
       return `(${emitExpr(node.l, ctx)} % ${emitExpr(node.r, ctx)})`;
     }
     if (['<', '<=', '>', '>=', '==', '!='].includes(op)) {
+      // Record/array equality is fieldwise/elementwise (helpers above);
+      // an ordering on a struct has no C form and no language meaning the
+      // checker admits, so it refuses by name here rather than casting.
+      if (lt?.base === 'record' || lt?.base === 'array' || rt?.base === 'record' || rt?.base === 'array') {
+        if (op !== '==' && op !== '!=') {
+          throw new Error(`codegen: operator '${op}' on a ${lt?.base === 'array' || rt?.base === 'array' ? 'array' : 'record'} value has no C lowering`);
+        }
+        const h = equalityHelper(lt?.base === 'record' || lt?.base === 'array' ? lt : rt);
+        const call = `${h}(${emitExpr(node.l, ctx)}, ${emitExpr(node.r, ctx)})`;
+        return op === '==' ? call : `(!${call})`;
+      }
       // Enum and string operands compare as strings; the IR says which, and
       // the C form follows from it rather than from a guess about the operand.
       if ((op === '==' || op === '!=') && (lt?.base === 'enum' || lt?.base === 'string' || rt?.base === 'enum' || rt?.base === 'string')) {
@@ -247,6 +344,9 @@ export function compileC(ast, options = {}) {
       if (lt?.base === 'int' && rt?.base === 'int') return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
       if (lt?.base === 'bool' && rt?.base === 'bool') return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
       return `((double)(${emitExpr(node.l, ctx)}) ${op} (double)(${emitExpr(node.r, ctx)}))`;
+    }
+    if (lt?.base === 'record' || lt?.base === 'array' || rt?.base === 'record' || rt?.base === 'array') {
+      throw new Error(`codegen: operator '${op}' on a record/array value has no C lowering`);
     }
     if (op === '/') return `((double)(${emitExpr(node.l, ctx)}) / (double)(${emitExpr(node.r, ctx)}))`;
     if (['+', '-', '*'].includes(op)) {
@@ -261,6 +361,9 @@ export function compileC(ast, options = {}) {
     const a = () => emitExpr(node.args[0], ctx);
     const b = () => emitExpr(node.args[1], ctx);
     const at = node.args[0]?.t?.base;
+    if (at === 'record' || at === 'array' || node.args[1]?.t?.base === 'record' || node.args[1]?.t?.base === 'array') {
+      throw new Error(`codegen: builtin '${name}' on a record/array value has no C lowering`);
+    }
     switch (name) {
       case 'abs': return at === 'int' ? `eig_iabs(${a()})` : `fabs(${a()})`;
       case 'min': return at === 'int' ? `eig_imin(${a()}, ${b()})` : `eig_min(${a()}, ${b()})`;
@@ -302,13 +405,14 @@ export function compileC(ast, options = {}) {
       case 'ident': return localCName(ctx, node.name, 'identifier');
       case 'field': {
         const obj = node.obj;
-        if (obj && obj.k === 'ident' && ctx.locals.has(obj.name)) {
-          // A record field on a local: record declarations are refused by
-          // name at the support walk, so this is unreachable for a program
-          // that reaches emission; say so rather than guess.
-          throw new Error(`codegen: field access '.${node.name}' has no C lowering`);
+        // A record value: member access on whatever produced it — a local
+        // or parameter, a call result, an index, a nested field, a literal.
+        // Records are value structs, so `.field` is the C spelling (the
+        // cfg/profile search structs below are the only other `.`).
+        if (obj && obj.t?.base === 'record') {
+          return `${emitExpr(obj, ctx)}.${escIdent(node.name)}`;
         }
-        if (obj && obj.k === 'ident' && (obj.name === 'cfg' || obj.name === 'profile') && ctx.decl) {
+        if (obj && obj.k === 'ident' && (obj.name === 'cfg' || obj.name === 'profile') && ctx.decl && !ctx.locals.has(obj.name)) {
           if (obj.name === 'profile' && !ctx.decl.profile) throw new Error(`codegen: objective reads profile.${node.name} but the search declares no profile`);
           // Integer dimensions stay int64_t (so modulo, indexing and int
           // arithmetic see integers), enum dimensions stay strings, real
@@ -352,7 +456,12 @@ export function compileC(ast, options = {}) {
         return `((${td}){ ${parts.join(', ')} })`;
       }
       case 'print': return `${printHelperFor(node.e.t)}(${emitExpr(node.e, ctx)})`;
-      case 'recordlit': throw new Error('codegen: record literals have no C lowering (record declarations are refused by name)');
+      case 'recordlit': {
+        const td = cTypeOfFull(node.t || { base: 'record', name: node.name }, `record literal '${node.name}'`);
+        const parts = (node.fields || []).map((f) => `.${escIdent(f.name)} = ${emitExpr(f.e, ctx)}`);
+        if (parts.length === 0) parts.push('._empty = 0');
+        return `((${td}){ ${parts.join(', ')} })`;
+      }
       case 'range': throw new Error('codegen: a range value has no C lowering outside a for-loop');
       default: throw new Error(`codegen: '${node.k}' has no C lowering`);
     }
@@ -550,17 +659,25 @@ export function compileC(ast, options = {}) {
   if (m.profiles.length > 0) lines.push('');
 
   // ---- functions ----
-  // Every array type the module mentions gets its typedef before any
-  // prototype or body uses it (the walk is deterministic, so the numbering
-  // is too). Prototypes come first so calls may recurse and routines may
-  // be mutually recursive, as the Rust backend allows.
-  (function prescanArrays(node) {
+  // Every array type — and every record/array type an equality compares —
+  // the module mentions is registered before any prototype or body uses
+  // it (the walk is deterministic, so the numbering is too), then emitted
+  // in dependency order, followed by the equality helpers over them.
+  // Prototypes come first so calls may recurse and routines may be
+  // mutually recursive, as the Rust backend allows.
+  (function prescan(node) {
     if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { node.forEach(prescanArrays); return; }
+    if (Array.isArray(node)) { node.forEach(prescan); return; }
     if (node.base === 'array' && node.elem && Number.isInteger(node.size)) arrayTypedef(node);
-    Object.values(node).forEach(prescanArrays);
+    if (node.k === 'binary' && (node.op === '==' || node.op === '!=')) {
+      if (node.lt?.base === 'record' || node.lt?.base === 'array') equalityHelper(node.lt);
+      else if (node.rt?.base === 'record' || node.rt?.base === 'array') equalityHelper(node.rt);
+    }
+    Object.values(node).forEach(prescan);
   })(m);
-  if (arrayTypedefLines.length > 0) { lines.push(...arrayTypedefLines, ''); }
+  const typedefLines = emitTypedefs();
+  if (typedefLines.length > 0) { lines.push(...typedefLines, ''); }
+  if (eqHelperLines.length > 0) { lines.push(...eqHelperLines, ''); }
   const fnSignature = (tr) => {
     const retC = !tr.returns || tr.returns.base === 'void'
       ? 'void' : cTypeOfFull(tr.returns, `return type of '${tr.name}'`);

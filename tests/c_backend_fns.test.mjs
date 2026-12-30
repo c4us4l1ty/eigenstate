@@ -3,8 +3,9 @@
 // has always lowered and the C backend used to refuse wholesale ("fn
 // declarations (the C backend has no statement emitter)"). Each program's
 // C binary record must reproduce the interpreter's (the conformance kit's
-// `shared` projection), and what C still cannot lower — records, memoized
-// functions — must be refused by name.
+// `shared` projection), and what C still cannot lower — memoized
+// functions — must be refused by name. Records lower since the record
+// slice; their parity cases live in tests/c_backend_records.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -141,14 +142,13 @@ test('c fns: a user main prints (string/int/real/bool) before the searches', { s
   assert.ok(lines[4].startsWith('{'), 'the search record follows main, as in the Rust backend');
 });
 
-test('c fns: records and memoized functions refuse by name', () => {
+test('c fns: memoized functions refuse by name (records lower)', () => {
   const rec = `
     record point { x: real y: real }
     space s { x: real in [0.0, 1.0] }
     eigenstate { space s minimize cfg.x as err strategy grid mode one }`;
-  assert.ok(backendRefusals(parse(rec), 'c').some((r) => /record declarations/.test(r)),
-    'record declarations must be refused by name');
-  assert.throws(() => compileC(parse(rec)), /record declarations/);
+  assert.deepEqual(backendRefusals(parse(rec), 'c'), [],
+    'record declarations lower in the C backend (value structs)');
 
   const memo = `
     @derive Memo
