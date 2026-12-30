@@ -70,7 +70,7 @@ flowchart LR
 | **M3 — Universal incremental** (“compute only what changed”) | ≥10× fewer recomputed nodes on a *real* workload (target); reuse counters in evidence | **Partial, framing demoted:** I2 slice 1 (constraint pruning) shipped experimentally — 32× nodes on a derived workload, **1.0× on canonical orbital; the pre-registered <2× falsifier fired** (ARCH §8). Slice 3 (demand-driven causal recomputation) unbuilt | Node-level memo (slice 2); slice 3 only when Experiments B/C show real locality; cross-workload harness via F1 |
 | **M4 — Laws & obligations** | `quantity`/`budget`/`law` enforced; one invariant drives a search; contracts discharge beyond runtime checks | **Partial:** quantity/budget/law shipped; contract runtime-checked in both engines; interval discharge fragment shipped for branched arithmetic (`src/discharge.mjs`) | **F6 effect totality**; path-sensitive/call-graph discharge only behind a workload the fragment cannot decide (§10 Q3) |
 | **M5 — Representation evolution** | One *structural* realization beats every hand-written candidate on the declared objective, carrying a witness | **Partial:** witness schema, promotion gate (I7), Cartesian↔elements pair with shipped verifier done; structural candidate **open** | **F3 fidelity morphism with ε**; first structural candidate (spatial partition) from Experiment A/C workloads |
-| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Not started** (promotion/rollback infrastructure exists and is tested; no improvement loop has run) | **F4 evolution loop (meta-evolution L1)** after F1’s driver exists |
+| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation) | L2 operator evolution gated on a second L1-style exit; knowledge-base fields at the second admitted discovery |
 | **M7 — Open-ended evolution** | Sustained novelty under fixed rules (heredity, variation, selection, isolation, novelty measure) | **Not started; no completion date promised** | Capability-isolated organism execution + novelty measure; L2–L4 only behind L1 evidence (FRONTIER App. A.1) |
 
 ### Live falsifiers (pre-registered; if triggered, the claim is withdrawn, not reworded — ARCH §16)
@@ -194,6 +194,24 @@ flowchart LR
    labelled as such until then. L2 (operator evolution),
    L3 (objective/environment evolution under invariant meta-constraints),
    L4 (ontology) stay gated behind L1’s exit test occurring once.
+   *Status:* L1 landed 2026-12-30 (`bench/evolution_loop.mjs`,
+   `npm run evolution:loop`, `tests/evolution.test.mjs` in the full suite).
+   Finite run (4 generations, population 6, ≤200 evaluations, declared
+   seed): fitness is externally measured (printed position vs the analytic
+   model, ε = 1e-3 km), variation is three typed operators on the genome
+   {integrator, steps}, admission is journal promotion on strict fitness
+   improvement only. **Exit test passed:** admissions rk4@4000 (seed) →
+   rk4@2000 → rk4@1000 (error 6.5e-10 km); the last two were outside the
+   author's generator (seeds rk4@4000/euler@4000), proven by journal
+   lineage. 26 dispositions logged (kills: error-over-eps 5,
+   duplicate-semantics 8); novelty (declared behaviour-digest distance)
+   0.94 / 0.875 on the outside-generator admissions; deterministic under
+   seed across runs and execution modes. Journal semantics stays invariant
+   across realization promotions (position at 1e-6 km rounding — the
+   promotion rule); loop dedup/novelty use exact behaviour digests.
+   L1's exit has now occurred once, so L2 is ungated in principle but
+   remains unbuilt; knowledge-base validity/failure fields still await
+   their trigger.
 
 **Substrate strategy (settled 2026-12-30, assessment final decision):
 B now, A as the long-term direction.** *Immediate (B, heterogeneous):*
