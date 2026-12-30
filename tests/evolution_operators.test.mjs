@@ -26,7 +26,8 @@ import { join } from 'node:path';
 
 import { OPERATORS, UNIFORM_POLICY } from '../bench/evolution_loop.mjs';
 import {
-  ADAPTATION, L2_LABEL, WORKLOADS, adaptPolicy, compareToBaseline, runOperatorEvolution,
+  ADAPTATION, L2_LABEL, WORKLOADS, adaptPolicy, compareToBaseline,
+  creditProfile, profilesAreDistinct, runOperatorEvolution,
 } from '../bench/evolution_operators.mjs';
 
 const zeroStats = () => Object.fromEntries(OPERATORS.map((name) => [name, {
@@ -84,28 +85,35 @@ test('L2: the meta-loop is deterministic and its verdict is honest', async () =>
     assert.deepEqual(first.config.operators, [...OPERATORS]);
     assert.deepEqual(first.config.baselinePolicy, [...UNIFORM_POLICY]);
     assert.deepEqual(first.config.adaptation, { ...ADAPTATION });
-    for (const run of first.runs) {
-      assert.ok(run.policy.every(Number.isInteger) && run.policy.every((w) => w >= 1));
-      assert.ok(run.fitness === null || Number.isInteger(run.fitness));
+    assert.deepEqual(first.workloads.map((entry) => entry.workload), [...WORKLOADS]);
+    for (const entry of first.workloads) {
+      for (const run of entry.runs) {
+        assert.ok(run.policy.every(Number.isInteger) && run.policy.every((w) => w >= 1));
+        assert.ok(run.fitness === null || Number.isInteger(run.fitness));
+      }
+      // Meta-generation 0 is the author's uniform policy; later generations are
+      // adapted from credit and are not required to differ (convergence is fine).
+      assert.deepEqual(entry.runs[0].policy, [...UNIFORM_POLICY]);
+      assert.equal(entry.runs[0].uniform, true);
+      for (const cmp of entry.comparisons) {
+        assert.ok(['better-fitness', 'same-fitness-fewer-evaluations',
+          'same-fitness-same-evaluations', 'worse-fitness', 'no-incumbent',
+          'baseline-had-no-incumbent'].includes(cmp.status));
+        assert.equal(cmp.strictly_better, cmp.status === 'better-fitness'
+          || cmp.status === 'same-fitness-fewer-evaluations');
+      }
     }
 
-    // Meta-generation 0 is the author's uniform policy; later generations are
-    // adapted from credit and are not required to differ (convergence is fine).
-    assert.deepEqual(first.runs[0].policy, [...UNIFORM_POLICY]);
-    assert.equal(first.runs[0].uniform, true);
-
-    // Verdict consistency, and the gate cannot open on one workload.
+    // The verdict is a function of what happened, and it names its own blocker
+    // when it is shut. Two workloads now exist, so "fewer than two" is not an
+    // available excuse any more.
     const v = first.verdict;
-    assert.equal(v.exit_test_met, false);
-    assert.ok(v.workloads_declared < v.workloads_required);
-    assert.equal(WORKLOADS.length, 1);
-    for (const cmp of first.comparisons) {
-      assert.ok(['better-fitness', 'same-fitness-fewer-evaluations',
-        'same-fitness-same-evaluations', 'worse-fitness', 'no-incumbent',
-        'baseline-had-no-incumbent'].includes(cmp.status));
-      assert.equal(cmp.strictly_better, cmp.status === 'better-fitness'
-        || cmp.status === 'same-fitness-fewer-evaluations');
-    }
+    assert.equal(v.workloads_declared, WORKLOADS.length);
+    assert.ok(v.workloads_declared >= 2);
+    assert.notEqual(v.blocked_by, 'fewer_than_two_workloads');
+    assert.equal(v.exit_test_met, v.beats_baseline_on_every_workload
+      && v.adapted_policy_is_not_uniform && v.credit_profiles_distinct);
+    if (!v.exit_test_met) assert.equal(typeof v.blocked_by, 'string');
   } finally {
     rmSync(dirA, { recursive: true, force: true });
     rmSync(dirB, { recursive: true, force: true });
@@ -122,4 +130,61 @@ test('L2: comparison prefers fitness, then evaluations', () => {
     'worse-fitness');
   assert.equal(compareToBaseline(baseline, { fitness: null, evaluations: 0, incumbent: null }).status,
     'no-incumbent');
+});
+
+test('L2: a credit profile names the operator that paid, and only admission credit counts', () => {
+  // Draws and selections are not evidence: only an admission credits an operator.
+  const drawsOnly = zeroStats();
+  drawsOnly['steps-double'].draws = 40;
+  drawsOnly['steps-double'].selected = 12;
+  assert.equal(creditProfile(drawsOnly).dominant, null);
+  assert.equal(creditProfile(drawsOnly).total_credit, 0);
+
+  const halving = creditProfile(withCredit([1.5, 0, 0]));
+  assert.equal(halving.dominant, 'steps-halve');
+  assert.equal(halving.dominant_share, 1);
+
+  const mixed = creditProfile(withCredit([0.75, 0.25, 0]));
+  assert.equal(mixed.dominant, 'steps-halve');
+  assert.equal(mixed.dominant_share, 0.75);
+});
+
+test('L2: two workloads that reward the same operator do not count as two', () => {
+  // This is the criterion a workload count cannot fake. Two copies of the same
+  // signal are one measurement, however many workloads are declared.
+  const same = [creditProfile(withCredit([1.5, 0, 0])), creditProfile(withCredit([0.5, 0, 0]))];
+  assert.equal(profilesAreDistinct(same), false);
+
+  const different = [creditProfile(withCredit([1.5, 0, 0])), creditProfile(withCredit([0, 1.0, 0]))];
+  assert.equal(profilesAreDistinct(different), true);
+
+  // No credit at all is not a distinct profile: it is an absence of signal.
+  assert.equal(profilesAreDistinct([creditProfile(zeroStats()), creditProfile(withCredit([1, 0, 0]))]), false);
+});
+
+test('L2: the shipped run reports its blocker by name, not just a false flag', async () => {
+  // One declared workload → the gate cannot open whatever the numbers say. The
+  // blocker names the *first* condition that failed: with a single
+  // meta-generation there is no adapted policy to compare, which is checked
+  // before the workload count.
+  const single = await runOperatorEvolution({
+    metaGenerations: 1, generations: 1, maxEvaluations: 2,
+    workloads: ['orbital-cartesian-rk4'],
+  });
+  assert.equal(single.verdict.exit_test_met, false);
+  assert.equal(single.verdict.workloads_declared, 1);
+  assert.equal(single.verdict.blocked_by, 'no_adapted_policy');
+  assert.equal(single.workloads.length, 1);
+
+  // The real run declares two workloads, so its blocker (if any) must be one of
+  // the conditions that a workload count cannot fix.
+  const twoWorkloads = await runOperatorEvolution({
+    metaGenerations: 2, generations: 2, populationSize: 2, offspringPerParent: 2, maxEvaluations: 6,
+  });
+  assert.equal(twoWorkloads.verdict.workloads_declared, 2);
+  if (!twoWorkloads.verdict.exit_test_met) {
+    assert.ok(['workloads_share_one_credit_profile',
+      'adapted_policy_did_not_beat_baseline_on_every_workload'].includes(twoWorkloads.verdict.blocked_by),
+    `unexpected blocker ${twoWorkloads.verdict.blocked_by}`);
+  }
 });

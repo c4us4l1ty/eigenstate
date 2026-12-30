@@ -63,7 +63,7 @@ export const ADAPTATION = Object.freeze({
   maxTotal: 12,
 });
 
-export const WORKLOADS = Object.freeze(['orbital-cartesian-rk4']);
+export const WORKLOADS = Object.freeze(['orbital-cartesian-rk4', 'orbital-cartesian-eccentric']);
 
 /** Pure adaptation step: (weights, operatorStats) → next weights. */
 export function adaptPolicy(weights, operatorStats) {
@@ -102,6 +102,7 @@ export function adaptPolicy(weights, operatorStats) {
 async function runUnderPolicy(policy, config, dir, label) {
   const report = await runEvolution({
     journalDir: join(dir, label),
+    workload: config.workload,
     generations: config.generations,
     populationSize: config.populationSize,
     offspringPerParent: config.offspringPerParent,
@@ -146,36 +147,47 @@ export function compareToBaseline(baseline, adapted) {
   };
 }
 
-/**
- * Run the L2 meta-loop: a uniform baseline, then `metaGenerations - 1` runs
- * whose policy is adapted from the previous run's credit.
- */
-export async function runOperatorEvolution({
-  metaGenerations = 3,
-  seed = 0xC0FFEE,
-  generations = 4,
-  populationSize = 6,
-  offspringPerParent = 2,
-  maxEvaluations = 200,
-  workdir = null,
-} = {}) {
-  const ownDir = workdir === null;
-  const dir = workdir ?? mkdtempSync(join(tmpdir(), 'es-evolution-l2-'));
-  const config = { seed, generations, populationSize, offspringPerParent, maxEvaluations };
-  const runs = [];
-  try {
-    let policy = [...UNIFORM_POLICY];
-    for (let meta = 0; meta < metaGenerations; meta += 1) {
-      const run = await runUnderPolicy(policy, config, dir, `meta-${meta}`);
-      run.meta = meta;
-      run.uniform = policy.every((w) => w === UNIFORM_POLICY[0]);
-      runs.push(run);
-      if (meta + 1 < metaGenerations) policy = adaptPolicy(policy, run.operatorStats);
-    }
-  } finally {
-    if (ownDir) rmSync(dir, { recursive: true, force: true });
-  }
+/** Which operator the credit signal actually rewarded, and by how much. */
+export function creditProfile(operatorStats) {
+  const credit = OPERATORS.map((name) => ({
+    operator: name,
+    credit: operatorStats?.[name]?.credit ?? 0,
+    admissions: operatorStats?.[name]?.admissions ?? 0,
+  }));
+  const ranked = [...credit].sort((a, b) => b.credit - a.credit || a.operator.localeCompare(b.operator));
+  const total = ranked.reduce((sum, entry) => sum + entry.credit, 0);
+  return {
+    credit,
+    // Only operators that earned *admission* credit count: a draw is not a signal.
+    dominant: ranked[0].credit > 0 ? ranked[0].operator : null,
+    dominant_share: total > 0 ? ranked[0].credit / total : null,
+    total_credit: total,
+  };
+}
 
+/**
+ * Two workloads whose credit lands on the same operator in the same direction
+ * are one workload measured twice. This is the check that stops a second copy
+ * from being counted as generality: it compares *which* operator paid, not just
+ * whether the numbers improved.
+ */
+export function profilesAreDistinct(profiles) {
+  const dominant = profiles.map((profile) => profile.dominant);
+  if (dominant.some((name) => name === null)) return false;
+  return new Set(dominant).size === dominant.length;
+}
+
+/** The L2 meta-loop on one workload: uniform baseline, then adapted policies. */
+async function runWorkload(workload, config, dir) {
+  const runs = [];
+  let policy = [...UNIFORM_POLICY];
+  for (let meta = 0; meta < config.metaGenerations; meta += 1) {
+    const run = await runUnderPolicy(policy, { ...config, workload }, dir, `${workload}-meta-${meta}`);
+    run.meta = meta;
+    run.uniform = policy.every((w) => w === UNIFORM_POLICY[0]);
+    runs.push(run);
+    if (meta + 1 < config.metaGenerations) policy = adaptPolicy(policy, run.operatorStats);
+  }
   const baseline = runs[0];
   const comparisons = runs.slice(1).map((run) => ({
     meta: run.meta, policy: run.policy, ...compareToBaseline(baseline, run),
@@ -183,16 +195,10 @@ export async function runOperatorEvolution({
   const best = runs.slice(1)
     .filter((run) => run.incumbent)
     .sort((a, b) => a.fitness - b.fitness || a.evaluations - b.evaluations)[0] ?? null;
-  const adaptedPolicyWon = Boolean(best && compareToBaseline(baseline, best).strictly_better);
-  const body = {
-    label: L2_LABEL,
-    finite: true,
-    config: {
-      ...config, metaGenerations, adaptation: { ...ADAPTATION },
-      operators: [...OPERATORS],
-      baselinePolicy: [...UNIFORM_POLICY],
-      workloads: [...WORKLOADS],
-    },
+  const won = Boolean(best && compareToBaseline(baseline, best).strictly_better);
+  const profile = creditProfile(baseline.operatorStats);
+  return {
+    workload,
     runs: runs.map((run) => ({
       meta: run.meta,
       policy: run.policy,
@@ -206,16 +212,75 @@ export async function runOperatorEvolution({
     })),
     comparisons,
     verdict: {
-      adapted_policy_is_not_uniform: Boolean(best),
       baseline_fitness: baseline.fitness,
       baseline_evaluations: baseline.evaluations,
       best_adapted: best ? { policy: best.policy, fitness: best.fitness, evaluations: best.evaluations } : null,
-      beats_baseline_on_this_workload: adaptedPolicyWon,
-      workloads_declared: WORKLOADS.length,
+      beats_baseline: won,
+      adapted_policy_is_not_uniform: Boolean(best),
+      credit_profile: profile,
+    },
+  };
+}
+
+/**
+ * Run the L2 meta-loop on every declared workload: each gets its own uniform
+ * baseline and its own adapted policies, from the same rule and the same seed.
+ */
+export async function runOperatorEvolution({
+  metaGenerations = 3,
+  seed = 0xC0FFEE,
+  generations = 4,
+  populationSize = 6,
+  offspringPerParent = 2,
+  maxEvaluations = 200,
+  workdir = null,
+  workloads = WORKLOADS,
+} = {}) {
+  const ownDir = workdir === null;
+  const dir = workdir ?? mkdtempSync(join(tmpdir(), 'es-evolution-l2-'));
+  const config = { seed, generations, populationSize, offspringPerParent, maxEvaluations, metaGenerations };
+  const perWorkload = [];
+  try {
+    for (const workload of workloads) perWorkload.push(await runWorkload(workload, config, dir));
+  } finally {
+    if (ownDir) rmSync(dir, { recursive: true, force: true });
+  }
+
+  const profiles = perWorkload.map((entry) => entry.verdict.credit_profile);
+  const distinct = profilesAreDistinct(profiles);
+  const beatsEverywhere = perWorkload.every((entry) => entry.verdict.beats_baseline);
+  const anyAdapted = perWorkload.every((entry) => entry.verdict.adapted_policy_is_not_uniform);
+  // Three conditions, and the third is the one a workload count alone cannot
+  // satisfy: the workloads must reward *different* operators. Adapting well on
+  // two copies of one signal is one measurement, not generality.
+  const exitMet = beatsEverywhere && anyAdapted && perWorkload.length >= 2 && distinct;
+  const body = {
+    label: L2_LABEL,
+    finite: true,
+    config: {
+      ...config,
+      adaptation: { ...ADAPTATION },
+      operators: [...OPERATORS],
+      baselinePolicy: [...UNIFORM_POLICY],
+      workloads: [...workloads],
+    },
+    workloads: perWorkload,
+    verdict: {
+      workloads_declared: perWorkload.length,
       workloads_required: 2,
-      // The second condition (two workloads) cannot be met with one declared
-      // workload, so the gate stays shut no matter how the numbers look.
-      exit_test_met: adaptedPolicyWon && WORKLOADS.length >= 2,
+      beats_baseline_on_every_workload: beatsEverywhere,
+      adapted_policy_is_not_uniform: anyAdapted,
+      credit_profiles_distinct: distinct,
+      dominant_operators: profiles.map((profile) => profile.dominant),
+      // Said out loud so a negative result is readable without the code:
+      // `exit_test_met: false` has three possible causes and the driver names
+      // the one that applies.
+      blocked_by: exitMet ? null
+        : !anyAdapted ? 'no_adapted_policy'
+          : !beatsEverywhere ? 'adapted_policy_did_not_beat_baseline_on_every_workload'
+            : !distinct ? 'workloads_share_one_credit_profile'
+              : 'fewer_than_two_workloads',
+      exit_test_met: exitMet,
     },
   };
   return { ...body, digest: recordDigest(body) };
@@ -228,12 +293,14 @@ function optValue(name, fallback) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  const workloadArg = optValue('--workload', null);
   const report = await runOperatorEvolution({
     metaGenerations: Number(optValue('--meta-generations', '3')),
     seed: Number(optValue('--seed', '0xC0FFEE')),
     generations: Number(optValue('--generations', '4')),
     populationSize: Number(optValue('--population', '6')),
     maxEvaluations: Number(optValue('--max-evaluations', '200')),
+    ...(workloadArg ? { workloads: [workloadArg] } : {}),
   });
   const quiet = process.argv.includes('--quiet');
   const out = optValue('--out', null);
@@ -249,27 +316,35 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.log(`declared: ${OPERATORS.join(', ')}; baseline policy ${JSON.stringify(UNIFORM_POLICY)}; `
       + `adaptation ${ADAPTATION.rule} α=${ADAPTATION.alpha} spread=${ADAPTATION.spread} `
       + `weights [${ADAPTATION.minWeight}, ${ADAPTATION.maxWeight}] total ≤ ${ADAPTATION.maxTotal}`);
-    for (const run of report.runs) {
-      const stats = OPERATORS.map((name) => {
-        const s = run.operatorStats[name];
-        return `${name}: draws=${s.draws} eval=${s.evaluations} sel=${s.selected} adm=${s.admissions} credit=${s.credit.toFixed(3)}`;
-      });
-      console.log(`meta ${run.meta} policy ${JSON.stringify(run.policy)} `
-        + `-> incumbent ${run.incumbent ? `${run.incumbent.integrator}@${run.incumbent.steps}` : 'none'} `
-        + `fitness ${run.fitness} evaluations ${run.evaluations} admissions ${run.admissions}`);
-      for (const line of stats) console.log(`    ${line}`);
-    }
-    for (const cmp of report.comparisons) {
-      console.log(`meta ${cmp.meta} vs baseline: ${cmp.status} `
-        + `(fitness ${cmp.adaptedFitness} vs ${cmp.baselineFitness}, `
-        + `evaluations ${cmp.adaptedEvaluations} vs ${cmp.baselineEvaluations})`);
+    for (const entry of report.workloads) {
+      console.log(`\n== workload ${entry.workload}`);
+      for (const run of entry.runs) {
+        console.log(`meta ${run.meta} policy ${JSON.stringify(run.policy)} `
+          + `-> incumbent ${run.incumbent ? `${run.incumbent.integrator}@${run.incumbent.steps}` : 'none'} `
+          + `fitness ${run.fitness} evaluations ${run.evaluations} admissions ${run.admissions}`);
+        for (const name of OPERATORS) {
+          const s = run.operatorStats[name];
+          console.log(`    ${name}: draws=${s.draws} eval=${s.evaluations} sel=${s.selected} `
+            + `adm=${s.admissions} credit=${s.credit.toFixed(3)}`);
+        }
+      }
+      for (const cmp of entry.comparisons) {
+        console.log(`meta ${cmp.meta} vs baseline: ${cmp.status} `
+          + `(fitness ${cmp.adaptedFitness} vs ${cmp.baselineFitness}, `
+          + `evaluations ${cmp.adaptedEvaluations} vs ${cmp.baselineEvaluations})`);
+      }
+      const v = entry.verdict;
+      console.log(`adapted policy ${v.beats_baseline ? 'beat' : 'did not beat'} the uniform baseline `
+        + `(credit went to ${v.credit_profile.dominant ?? 'no operator'})`);
     }
     const v = report.verdict;
-    console.log(`adapted policy ${v.beats_baseline_on_this_workload ? 'beat' : 'did not beat'} the uniform baseline `
-      + `on ${v.workloads_declared} workload(s); L2's exit test needs ${v.workloads_required}.`);
-    console.log(v.exit_test_met
-      ? 'EXIT: L2 gate met.'
-      : 'EXIT: L2 gate NOT met — operator evolution is implemented and measured, not claimed.');
-    console.log(`run digest: ${report.digest}`);
+    console.log(`\nworkloads: ${v.workloads_declared} declared (${v.workloads_required} required); `
+      + `dominant operators ${JSON.stringify(v.dominant_operators)}; `
+      + `profiles distinct: ${v.credit_profiles_distinct}`);
+    console.log(`exit test (L2): ${v.exit_test_met ? 'MET' : 'NOT MET'}`
+      + `${v.blocked_by ? ` — blocked by ${v.blocked_by}` : ''}`);
+    const failed = v.workloads_declared < 2 || !v.beats_baseline_on_every_workload
+      || !v.adapted_policy_is_not_uniform || !v.credit_profiles_distinct;
+    process.exitCode = failed ? 1 : 0;
   }
 }

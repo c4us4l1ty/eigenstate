@@ -31,7 +31,7 @@ import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { openPromotion } from '../src/promotion.mjs';
 import {
-  runEvolution, SEED_GENOMES, OPERATORS, DEFAULT_SEED, EPS_KM,
+  runEvolution, renderGenome, SEED_GENOMES, OPERATORS, DEFAULT_SEED, EPS_KM, WORKLOADS,
 } from '../bench/evolution_loop.mjs';
 
 const work = mkdtempSync(join(tmpdir(), 'es-evolution-'));
@@ -119,4 +119,45 @@ test('evolution L1: the fixed evaluation budget is enforced with logged kills', 
 
 test('evolution L1: seeds are the whole generator (incumbent provenance)', () => {
   assert.deepEqual(SEED_GENOMES.map(genomeKey), ['rk4@4000', 'euler@4000']);
+});
+
+test('evolution L1: declared workloads are data, and the default renders byte-identically', () => {
+  const genome = { integrator: 'rk4', steps: 4000 };
+  const source = renderGenome(genome);
+  // The default workload is the one the loop shipped with: its case constants
+  // must render exactly as the hard-coded header did, or every recorded digest
+  // moves and L1 is no longer reproducible.
+  assert.match(source, /fn case_a\(\) -> real<km> \{ return 7200\.0 \}/);
+  assert.match(source, /fn case_e\(\) -> real \{ return 0\.2 \}/);
+  assert.match(source, /fn case_omega\(\) -> real \{ return 0\.7 \}/);
+  assert.match(source, /fn case_m0\(\) -> real \{ return 1\.1 \}/);
+  assert.match(source, /fn case_time_s\(\) -> real<s> \{ return 1500\.0 \}/);
+
+  const eccentric = renderGenome(genome, 'orbital-cartesian-eccentric');
+  assert.notEqual(eccentric, source);
+  assert.match(eccentric, /fn case_a\(\) -> real<km> \{ return 26560\.0 \}/);
+  assert.match(eccentric, /fn case_e\(\) -> real \{ return 0\.7 \}/);
+  assert.match(eccentric, /fn case_time_s\(\) -> real<s> \{ return 3600\.0 \}/);
+  // Everything else is the same program shape: a workload changes the case, not
+  // the genome, the operators or the fitness rule.
+  const normalize = (text) => text.replace(/fn case_(a|e|omega|m0|time_s)\(\) -> [^\n]*\n/g, 'CASE\n');
+  assert.equal(normalize(eccentric), normalize(source));
+
+  assert.deepEqual(Object.keys(WORKLOADS).sort(), ['orbital-cartesian-eccentric', 'orbital-cartesian-rk4']);
+  assert.throws(() => renderGenome(genome, 'orbital-hyperbolic'), /unknown workload 'orbital-hyperbolic'/);
+});
+
+test('evolution L1: the workload decides admissibility, and the report records which one ran', async () => {
+  const dir = mkdtempSync(join(work, 'workload-journal-'));
+  const report = await runEvolution({
+    journalDir: dir,
+    workload: 'orbital-cartesian-eccentric',
+    generations: 1,
+    maxEvaluations: 2,
+  });
+  assert.equal(report.config.workload, 'orbital-cartesian-eccentric');
+  assert.equal(report.config.epsKm, WORKLOADS['orbital-cartesian-eccentric'].toleranceKm);
+  assert.equal(report.config.workloads === undefined, true, 'the L1 report names its one workload');
+  await assert.rejects(() => runEvolution({ journalDir: join(dir, 'bad'), workload: 'nope' }),
+    /unknown workload 'nope'/);
 });
