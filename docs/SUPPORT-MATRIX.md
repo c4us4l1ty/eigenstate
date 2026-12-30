@@ -58,7 +58,7 @@ bound is not implemented in this backend.
 | `Constraint` | lowers |
 | `Law` | lowers |
 | `Budget` | refuses — budget declarations (the C backend carries no counter) |
-| `Contract` | refuses — contract declarations (the C backend checks no clauses) |
+| `Contract` | lowers |
 | `Quantity` | inert — registered intent, no codegen effect |
 | `Capability` | inert — registered intent, no codegen effect |
 | `Cost` | inert — registered intent, no codegen effect |
@@ -94,7 +94,7 @@ bound is not implemented in this backend.
 | `Scope` | refuses — scope |
 | `Space` | lowers |
 | `Constraint` | lowers |
-| `Contract` | refuses — contract declarations (the C backend checks no clauses) |
+| `Contract` | lowers |
 | `Service` | refuses — service |
 | `Eigenstate` | lowers |
 

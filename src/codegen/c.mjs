@@ -20,10 +20,11 @@
 //     and record declarations as value structs, and a user `main` that runs
 //     before the searches, exactly as in the Rust backend. `@derive Memo`
 //     functions keep their body under a `__es_body` name behind a caching
-//     wrapper (per-function cache keyed by the parameter values), as in
-//     the Rust backend.
+//     wrapper (per-function cache keyed by the parameter values), and a
+//     `contract C for f` keeps the body under `__es_inner` behind a checking
+//     wrapper — both as in the Rust backend.
 //
-// It does not lower: tasks, budgets, contracts, stores, services,
+// It does not lower: tasks, budgets, stores, services,
 // race/par, scope, `subsample` and `certify`.
 // Each of those is a refusal with its name, not a silently different program.
 //
@@ -36,6 +37,7 @@
 import { buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
+import { contractMessage } from '../contract.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
@@ -749,15 +751,24 @@ export function compileC(ast, options = {}) {
   }
   for (const tr of fnDecls) {
     const { retC, params } = fnSignature(tr);
+    // `contract C for f` (I1) wraps the function that does the work, exactly as
+    // the Rust backend does: every call — including a body's own recursive
+    // calls — is checked, and no call site has to know a contract exists. The
+    // wrapper sits outermost, over the memo wrapper when there is one, so a
+    // cached value still passed its clauses on the call that computed it.
     lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}(${params});`);
+    if (tr.contract) lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}__es_inner(${params});`);
     if (tr.memoized) lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}__es_body(${params});`);
   }
   if (fnDecls.length > 0) lines.push('');
   for (const tr of fnDecls) {
     const { retC, params } = fnSignature(tr);
+    const contract = tr.contract || null;
     const bodyCName = tr.memoized
       ? `eig_fn_${escIdent(tr.name)}__es_body`
-      : `eig_fn_${escIdent(tr.name)}`;
+      : contract
+        ? `eig_fn_${escIdent(tr.name)}__es_inner`
+        : `eig_fn_${escIdent(tr.name)}`;
     lines.push(`static ${retC} ${bodyCName}(${params}) {`);
     const ctx = {
       decl: null,
@@ -776,7 +787,7 @@ export function compileC(ast, options = {}) {
         ? '._empty = 0'
         : (tr.parameters || []).map((pp, i) => `.a${i} = ${escIdent(pp.name)}`).join(', ');
       const argList = (tr.parameters || []).map((pp) => escIdent(pp.name)).join(', ');
-      lines.push(`static ${retC} eig_fn_${fnEsc}(${params}) {`);
+      lines.push(`static ${retC} ${contract ? `eig_fn_${fnEsc}__es_inner` : `eig_fn_${fnEsc}`}(${params}) {`);
       lines.push(`    EigMemoKey_${fnEsc} __es_key = { ${keyInit} };`);
       lines.push(`    for (size_t __es_i = 0; __es_i < eig_memo_count_${fnEsc}; __es_i++) {`);
       lines.push(`        if (eig_memo_eq_${fnEsc}(eig_memo_cache_${fnEsc}[__es_i].key, __es_key)) {`);
@@ -799,6 +810,42 @@ export function compileC(ast, options = {}) {
       if (retC !== 'void') lines.push(`    eig_memo_cache_${fnEsc}[eig_memo_count_${fnEsc}].val = __es_result;`);
       lines.push(`    eig_memo_count_${fnEsc}++;`);
       if (retC !== 'void') lines.push('    return __es_result;');
+      lines.push('}');
+      lines.push('');
+    }
+    if (contract) {
+      const fnEsc = escIdent(tr.name);
+      const callee = `eig_fn_${fnEsc}__es_inner`;
+      const argList = (tr.parameters || []).map((pp) => escIdent(pp.name)).join(', ');
+      const clauseCtx = (extra = []) => ({
+        decl: null,
+        locals: new Map([...(tr.parameters || []).map((pp) => [pp.name, { t: pp.type, cname: escIdent(pp.name) }]), ...extra]),
+        counters: new Map(),
+      });
+      lines.push(`static ${retC} eig_fn_${fnEsc}(${params}) {`);
+      if (contract.requires) {
+        const msg = contractMessage('requires', contract.name, tr.name, contract.requiresText);
+        lines.push(`    if (!(${emitExpr(contract.requires, clauseCtx())})) {`);
+        lines.push(`        fprintf(stderr, "%s\\n", "${cString(msg)}");`);
+        lines.push('        exit(1);');
+        lines.push('    }');
+      }
+      if (retC !== 'void') {
+        lines.push(`    ${retC} __es_result = ${callee}(${argList});`);
+        if (contract.ensures) {
+          const msg = contractMessage('ensures', contract.name, tr.name, contract.ensuresText);
+          // The clause names the returned value `result`, as the checker typed
+          // it; binding it here is what makes the same expression mean the same
+          // thing in every engine.
+          lines.push(`    if (!(${emitExpr(contract.ensures, clauseCtx([['result', { t: tr.returns, cname: '__es_result' }]]))})) {`);
+          lines.push(`        fprintf(stderr, "%s\\n", "${cString(msg)}");`);
+          lines.push('        exit(1);');
+          lines.push('    }');
+        }
+        lines.push('    return __es_result;');
+      } else {
+        lines.push(`    ${callee}(${argList});`);
+      }
       lines.push('}');
       lines.push('');
     }

@@ -519,6 +519,13 @@ mode where a free identifier was tolerated — so `requires a` was accepted.
   `runtime_checked`: a proof informs a reader, it never removes a check.
 - **`status['contract:<name>']` is `runtime_checked`**, and `contract` leaves
   `module.inert`.
+- **Both emitters enforce it** (C since 2026-12-30). The Rust and C backends
+  emit the same shape — body under `__es_inner`, wrapper under the plain name
+  checking `requires` before the call and `ensures` on the returned value,
+  outermost over the memo wrapper so a cache hit cannot bypass the clauses — and
+  both print the sentence from `src/contract.mjs` to stderr and exit 1. The C
+  backend used to refuse `contract` by name; that refusal row is gone
+  (`BACKEND_SUPPORT`, `tests/c_backend_contracts.test.mjs`).
 - **Refused rather than recorded** (`ES0405`): no target function, an unknown
   target, a second contract for the same function, a parameter list that does
   not match the function, no clause, or `ensures` on a function that returns

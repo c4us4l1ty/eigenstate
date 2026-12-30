@@ -324,7 +324,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     certifyOverIntervals: false,
     layoutGrid: false,
     lowersKinds: Object.freeze([
-      'Fn', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
+      'Fn', 'Contract', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
       // Statement kinds the emitted C executes inside fn bodies (the same
       // nine the native backend lowers; anything else in a body is refused
       // by the walk's fail-closed default or the printer, by name).
@@ -350,7 +350,9 @@ export const BACKEND_SUPPORT = Object.freeze({
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
       Store: 'store', Replay: 'replay',
       Budget: "budget declarations (the C backend carries no counter)",
-      Contract: "contract declarations (the C backend checks no clauses)",
+      // `Contract` left this row on 2026-12-30: the C backend now emits the
+      // same checking wrapper the Rust backend does, with the same sentence and
+      // exit status (src/codegen/c.mjs, tests/c_backend_contracts.test.mjs).
       // `Derive` had a row here once; it was dead — `@derive` is a property
       // of a declaration (`decl.derives`), never a node kind, and the only
       // derive with semantics (`Memo`) is checked by the walk as a property
@@ -358,7 +360,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array', 'contract']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
