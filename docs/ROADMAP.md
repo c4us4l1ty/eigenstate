@@ -114,9 +114,16 @@ flowchart LR
    parity pass at default/small profiles (sandbox, rustc 1.88.0 via
    @rustbin, `--runs 3`: small builds 336,544–340,640 bytes; native medians
    within ~2× of the counterparts — parity, not speedup, is the claim).
-   Corpus is now 5 workloads. Full ARCH §13 expansion (ray tracing,
-   compression, crypto, memory/cache, concurrency, cognition, evolution,
-   simulation) and the budget work remain.
+   Corpus is now 5 workloads. *Expanded again 2026-12-30:*
+   + `raytrace-render` (recursive ray tracing over fixed arrays searched
+   over (bounces, samples) against an in-program reference render; the
+   0.08 profile tolerance prices flat shading out at every sample count —
+   winner {single, 2} at work 384, 6/12 admissible; hand-Rust counterpart
+   mirrors the trace/sample/checksum order exactly). Parity pass at
+   default/small (sandbox, `--runs 3`: small build 340,640 bytes, median
+   2.84 ms vs counterpart 2.02 ms). Corpus is now 6 workloads. Full
+   ARCH §13 expansion (compression, crypto, memory/cache, concurrency,
+   cognition, simulation) and the budget work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆

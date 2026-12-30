@@ -75,6 +75,10 @@ const EXPECTED = {
   // candidate and refuses as an evidence record, not a crash. Certify is
   // refused beside the budget (ES0403), so all rungs sample on the grid.
   'degraded_modes.es': { ok: true, lowers: true },
+  // Crucible corpus expansion (ROADMAP F1): recursive ray tracing over
+  // fixed arrays searched over (bounces, samples); the profile tolerance
+  // against the in-program reference render prices flat shading out.
+  'raytrace.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.
