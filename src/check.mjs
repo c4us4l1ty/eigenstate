@@ -1567,6 +1567,11 @@ export function checkProgram(ast) {
           return node;
         }
         node.expr = expect(node.expr, target.elem, `element of '${node.name}'`, env, opaque);
+        // Erasure accounting (src/thermo.mjs): writing an element destroys the
+        // previous element's bits, and the width is the element type's. The
+        // annotation is what lets the interpreter charge the declared width
+        // instead of guessing from the value.
+        node._erasureType = target.elem;
         const k = foldConstant(node.index);
         if (k !== null && Number.isInteger(k) && (k < 0 || k >= target.size)) {
           err(`index ${k} is out of bounds for '${node.name}' of length ${target.size}; valid indices are 0..${target.size - 1}`);
@@ -1580,6 +1585,9 @@ export function checkProgram(ast) {
           return node;
         }
         node.expr = expect(node.expr, env.get(node.name), `assignment to '${node.name}'`, env, opaque);
+        // Rebinding destroys the previous value: charge the variable's declared
+        // width at run time (src/thermo.mjs, `bitsForType`).
+        node._erasureType = env.get(node.name);
         return node;
       }
       case 'ExprStmt': node.expr = checkExpr(node.expr, env, opaque); return node;

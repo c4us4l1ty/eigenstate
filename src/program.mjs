@@ -424,6 +424,8 @@ export async function evaluateProgram(ast, options = {}) {
     bitsErased: rt.thermo.bitsErased,
     T: rt.thermo.T,
     measuredJ: options.measuredJ ?? 0,
+    sites: { ...rt.thermo.sites },
+    unaccounted: rt.thermo.sites.unaccounted,
   });
 
   return report;

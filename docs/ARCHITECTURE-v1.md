@@ -588,8 +588,25 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   bare `unbound identifier 'energy'` (which reads like a typo and teaches
   nothing). The refusal is deliberately unconditional: the day an energy
   measurement profile exists, this check is where it gets its calibration, so
-  there is exactly one place to change. Erasure accounting wired to a
-  calibrated model remains open.
+  there is exactly one place to change.
+- **(2026-12-30) Erasure accounting now runs under a declared calibration.**
+  It used to be close to a fiction: `admit`/`refuse` charged one bit each, no
+  other destructive write charged anything, and the single width function
+  (`eraseBitsFor`) derived a "width" from the *value* — `ceil(log2(|v|+2))`, so
+  3.0 and 4.0 both counted 3 bits, 1e-9 counted 1, and an `int` erased less than
+  a `real` holding the same number. It was also never called. What replaced it
+  (`src/thermo.mjs`) charges the storage width of the *declared type* at the site
+  that destroys it: `int`/`real`/their quantities 64 bits (the `double` /
+  `int64_t` every emitter uses), `bool` 1, `[T; N]` N × width(T), a record the
+  sum of its fields, an enum its tag. A fresh binding is free; a rebinding —
+  including a `let` that runs again in a loop body — or an element write is
+  charged. Every report carries `calibration: "declared-width"`, the width
+  table, a per-site breakdown, and an `unaccounted_erasures` count: a site whose
+  type cannot be derived is counted with zero bits and *reported*, never
+  guessed. The Landauer floor is arithmetic on those bits and says nothing about
+  measured energy — `efficiency` stays `null` until `measuredJ` is supplied.
+  What remains open is the calibrated *energy* model (I5's `minimize energy`,
+  `ES0409`), not the erasure count.
 - Add a measurement driver that records wall time, peak RSS, bytes written,
   and (where the platform exposes it) energy, per search and per realization.
 - `src/thermo.mjs` gains the **erasure accounting** dimension: for a declared
@@ -1008,7 +1025,7 @@ claims (§3 separation rule).
 | `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; constraint pruning is implemented experimentally (I2 slice 1), witness handling remains I4 |
 | `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage; later a native branch-and-bound backend |
 | `src/lineage.mjs`, `src/cache.mjs` | retain; closure keys become candidate identity (I7); add causal edges (I2) |
-| `src/thermo.mjs` | retain; become erasure accounting (I5) |
+| `src/thermo.mjs` | retain; **is** erasure accounting under a declared-width calibration (2026-12-30): typed widths at every destructive write, per-site breakdown, `unaccounted_erasures` for sites it cannot type; the energy half of I5 stays open (`ES0409`) |
 | `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |
 | `src/codegen/native.mjs` | retain; add footprint profiles and measurement |
 | `bin/eigenstate.mjs` | retain; add `--support --json`, `verify` (evidence replay), `promote` (I7) |
