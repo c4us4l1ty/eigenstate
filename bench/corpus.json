@@ -1,7 +1,7 @@
 {
   "tool": "eigenstate-crucible-corpus",
   "version": "0.1.0",
-  "note": "Crucible corpus (ROADMAP F1): orbital propagation, integer matmul over fixed arrays, the causal-locality feasibility workload, N-body integrator search, sparse CSR matvec, and recursive ray tracing. Expand per ARCHITECTURE-v1 section 13 as baselines land. Every workload is checked and solved by the interpreter, compiled by the Eigenstate Rust backend under the named footprint profiles, and compared field-by-field; a counterpart, when named, is hand-written Rust compiled by the same rustc driver.",
+  "note": "Crucible corpus (ROADMAP F1): orbital propagation, integer matmul over fixed arrays, the causal-locality feasibility workload, N-body integrator search, sparse CSR matvec, recursive ray tracing, and an LZ codec searched over window and match length. Expand per ARCHITECTURE-v1 section 13 as baselines land. Every workload is checked and solved by the interpreter, compiled by the Eigenstate Rust backend under the named footprint profiles, and compared field-by-field; a counterpart, when named, is hand-written Rust compiled by the same rustc driver.",
   "workloads": [
     {
       "id": "orbital-design",
@@ -37,6 +37,12 @@
       "source": "examples/raytrace.es",
       "resolution": 16,
       "counterpart": "bench/raytrace_rust_counterpart.rs"
+    },
+    {
+      "id": "compression-codec",
+      "source": "examples/compression.es",
+      "resolution": 16,
+      "counterpart": "bench/compression_rust_counterpart.rs"
     }
   ]
 }

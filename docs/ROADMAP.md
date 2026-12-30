@@ -121,9 +121,18 @@ flowchart LR
    winner {single, 2} at work 384, 6/12 admissible; hand-Rust counterpart
    mirrors the trace/sample/checksum order exactly). Parity pass at
    default/small (sandbox, `--runs 3`: small build 340,640 bytes, median
-   2.84 ms vs counterpart 2.02 ms). Corpus is now 6 workloads. Full
-   ARCH §13 expansion (compression, crypto, memory/cache, concurrency,
-   cognition, simulation) and the budget work remain.
+   2.84 ms vs counterpart 2.02 ms). Corpus is now 6 workloads. *Expanded
+   again 2026-12-30:* + `compression-codec` (greedy LZ tokenizer over a
+   formula-defined 256-symbol message, searched over (window,
+   min_match); objective is declared encoded bits, constraints are an
+   exact lossless round-trip checksum and a 16384 work cap that prices
+   the widest window out despite its smaller 470-bit encoding — winner
+   {standard, 2} at 529 bits, 10/15 admissible; hand-Rust counterpart
+   mirrors the tokenizer/decoder exactly). Parity pass at
+   default/small (sandbox, `--runs 3`: small build 361,208 bytes, median
+   5.86 ms vs counterpart 2.72 ms). Corpus is now 7 workloads. Full
+   ARCH §13 expansion (crypto, memory/cache, concurrency, cognition,
+   simulation) and the budget work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
