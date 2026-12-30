@@ -95,6 +95,11 @@ const EXPECTED = {
   // declared domain; both programs lower natively.
   'representation_cartesian.es': { ok: true, lowers: true },
   'representation_elements.es': { ok: true, lowers: true },
+  // M5 structural candidate: particle-wise summation versus a cell-partitioned
+  // traversal of one particle set. Both engines lower it; the search returns
+  // the 3x3 partition, which beats both hand-written candidates on counted
+  // work with a differential witness (src/structural.mjs, tests/structural_gate).
+  'structural_partition.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved
