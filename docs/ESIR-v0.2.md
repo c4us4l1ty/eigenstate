@@ -549,13 +549,24 @@ not refute the converse, because at large magnitudes `fl(x + 0.5)` *is* `x`.
 |---|---|
 | `proved` | true for every input in the analysed domain, in the arithmetic the binary executes |
 | `refuted` | false for every input in the analysed domain — a clause that can never hold |
-| `open` | not settled, with the reason: a branch, a loop, a call, an array, an unbounded parameter, a truncating cast, or an enclosure that straddles the comparison |
+| `open` | not settled, with the reason: a loop, a call, an array, an unbounded parameter, a truncating cast, an enclosure that straddles the comparison, or a branched body whose paths disagree |
 
 `open` is not a failure. It is the analysis declining to make a claim it cannot
 support, and every clause left `open` keeps exactly the runtime check it had.
 `refuted` is the outcome a proof attempt is best at producing — a postcondition
 no input can satisfy, or an invariant that makes a search admit nothing — and it
 is reported as the `ES0406` warning rather than left for a run to discover.
+
+**Branched bodies are analysed path by path.** An `if` splits the environment:
+each edge refines the subject variable's interval by the guard (subject —
+operator — constant comparisons, and their `&&`/`||`/`!` combinations), edges
+the refinement proves infeasible — or the guard's own interval proves decided
+— are pruned, locals keep their defining expression and are re-evaluated under
+each path's environment, and the branches join by interval hull at the merge.
+`proved` requires every surviving path to prove the clause, `refuted` requires
+every path to refute it, and a body whose paths disagree stays `open`; the
+record carries the path count either way. Loops and calls remain refused by
+name.
 
 **What the record carries.** `module.contracts[].proof` and
 `module.laws[].proof` hold `{kind, subject, status, method, domain, margin,
@@ -1158,10 +1169,10 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | §13 gate | Status |
 |---|---|
 | 1. ESIR construction | **Done.** Construction is total (every construct lowers or throws by name), and the Rust backend consumes ESIR alone: expressions and statements are IR nodes (§1.12), as are the support contract, objective names, strategy, sample budget, guarantee, cost model, dimension bounds and type information. Exit condition met twice over: byte-identical output against the last AST-walking generator on five programs, and byte-identical output when compiling from the IR while the AST's declarations are emptied. Five golden snapshots pin it. |
-| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c`. It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding a line to that table rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
+| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c`. It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
 | 2. Status lattice | **Done** for printing, and done twice over for refusal-by-name. The refusals are derived from positive capability records (`BACKEND_SUPPORT.lowersKinds`/`inertKinds`/`unreachedKinds`/`expressionKinds`/`structuralKinds`/`refusedKinds`), not a private negative list: a kind with no recorded disposition is **fail-closed-refused** with a default sentence and fails `tests/support_matrix.test.mjs` until classified. Membership in `GRAMMAR_KINDS.expressions` or `.structural` is not itself a pass; synthetic future expression and structural kinds prove that both the walk and matrix stay unclassified until each backend records a decision. The probation rule reads the S1 status lattice entry: a backend does not emit a declaration whose status is `registered` (inert kinds exempt — registering intent is their declared role). `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, and CI asserts the committed file equals the regeneration (M0 slice c). The dead-key test found two rows that had never fired: `Derive` (a `@derive` is a declaration property, never a node kind) and the capitalized `Race`/`Par` keys — the parser produces lowercase kinds, so a checker-admitted race/par statement crashed IR construction ("no mapping for statement kind 'race'") instead of being refused by name. Both fixed: the IR maps race/par (`src/esir-expr.mjs` — the IR describes the whole language), both backends refuse them by name, and the reference interpreter now executes what it admits (`evalStmt` gained the lowercase cases; `runRace`/`runPar` existed all along). |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
-| 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No canonical objective is calibrated against measurement or labelled as if it were. `bench/orbital_calibration.mjs` is a separate benchmark-local affine timing calibration with held-out evidence; it does not change the orbital `calibration: "none"` declaration. |
+| 4. Cost-model typing (C-3) | **Done** syntactically and in evidence, including measured provenance: a calibrated declaration must carry `measured_on`/`method`/`samples`/`uncertainty` (`ES0408`), and the four fields travel in ESIR, the interpreter's `cost_model` and native evidence (`tests/cost_calibration.test.mjs`). No canonical objective is calibrated against measurement or labelled as if it were — the flagship stays `calibration: "none"`. `bench/orbital_calibration.mjs` is a separate benchmark-local affine timing calibration with held-out evidence; it does not change that declaration. The Crucible (`bench/crucible_orbital.mjs --out <file>`) writes machine-readable JSON with T/B/V/P reported as separate dimensions and M/E explicitly `null` (not measured by that driver; RSS comes from `eigenstate measure`). |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. `exp`/`log`/`sin`/`cos` are enclosed in both engines through the embedded V8 fdlibm scalar translation and the same outward-rounding rules (§1.13). Constraints now *narrow* boxes as well as prune them in both engines: forward box consistency is reported as `narrowed`, and the supported arithmetic HC4-style inverse pass is reported as `revised` (§1.13). `floor`/`ceil` enclosures and any gradient-based strategy remain absent. |
 | 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
@@ -1170,10 +1181,10 @@ sense — parent candidate, transformation history, promotion state inside the
 ESIR evidence record, which now carries declaration lineage (§1.15). The
 offline journal in `docs/PROMOTION-v0.1.md` is separate and does not change that
 boundary; a *complete* prover
-(§1.22 discharges contract postconditions and law invariants over straight-line
-arithmetic and declared boxes, and refuses everything else by name — branches,
-loops, calls, arrays and the rest of the builtin surface are not analysed, and
-nothing is machine-checked), capability grants, attenuation or revocation
+(§1.22 discharges contract postconditions and law invariants over branched
+arithmetic bodies and declared boxes, analysing each `if` path with interval
+refinement, and refuses the rest by name — loops, calls, arrays and the rest
+of the builtin surface are not analysed, and nothing is machine-checked), capability grants, attenuation or revocation
 (§1.11), candidate lineage/promotion inside ESIR (§1.15 builds *declaration*
 lineage only; the offline journal is separate), and the rest of the
 certified-search subset — `certify` runs in the emitted

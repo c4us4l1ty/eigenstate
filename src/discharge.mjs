@@ -4,9 +4,13 @@
 // obligation record — `proof`, status `registered`, discharger `none`, note
 // "nothing proves them for all inputs". That note was true, and closing it for
 // the fragment that honestly closes is the gap `docs/ARCHITECTURE-v1.md` §8
-// calls I3: straight-line arithmetic (`+ - *`, division by a nonzero constant,
-// `abs`, `min`, `max`, literals, parameters, and `cfg` fields bounded by their
-// space) over predicates built from comparisons and boolean connectives.
+// calls I3: arithmetic (`+ - *`, division by a nonzero constant, `abs`, `min`,
+// `max`, literals, parameters, and `cfg` fields bounded by their space) over
+// predicates built from comparisons and boolean connectives, including
+// branched bodies: `if`/`else` is analysed path by path, with the subject's
+// interval refined by each branch edge and branch environments joined by
+// hull at the merge. Loops, calls to user functions, and the other
+// unanalysable statements are refused by name, leaving the clause `open`.
 //
 // The enclosure is of the *float program*, not of an idealised real one. That
 // distinction is the whole design:
@@ -37,8 +41,8 @@
 //                      `result = x + c` with c > 0 is at least `x`, because
 //                      round-to-nearest is monotone (see the rule's own note)
 //   interval_enclosure everything else, as above
-//   open               the analysis could not settle it, and says why: a branch,
-//                      a call, an array, an unbounded parameter, or an
+//   open               the analysis could not settle it, and says why: a call,
+//                      an array, an unbounded parameter, a loop, or an
 //                      enclosure that straddles the comparison
 //
 // `open` is not a failure of the analysis; it is the analysis refusing to make
@@ -76,6 +80,9 @@ function outside(reason) {
 }
 
 const isPoint = (v) => v.lo === v.hi;
+
+/** Names whose defining expression is currently being re-evaluated (see 'Ident'). */
+const EVALUATING = new Set();
 
 /**
  * Knuth's `twoSum`: the rounding error of `a + b`, exactly.
@@ -222,7 +229,26 @@ export function evalNumeric(node, env) {
     case 'String': outside('a string used as a number');
     case 'Ident': {
       if (node.name === 'PI') return exact(Math.PI);
-      if (env.has(node.name)) return env.get(node.name);
+      if (env.has(node.name)) {
+        const entry = env.get(node.name);
+        // A local remembers the expression that bound it, so a branch
+        // refinement of its inputs reaches it: `let y = x` under `x <= 10`
+        // encloses y by [−∞, 10], not by x's unrefined interval. Reassignment
+        // to an expression mentioning the name itself (`y = y + 1`) falls
+        // back to the stored interval — sound (a superset), merely wider.
+        if (entry.expr && !EVALUATING.has(node.name)) {
+          EVALUATING.add(node.name);
+          try {
+            return evalNumeric(entry.expr, env);
+          } catch (e) {
+            if (e instanceof Outside) return entry;
+            throw e;
+          } finally {
+            EVALUATING.delete(node.name);
+          }
+        }
+        return entry;
+      }
       outside(`'${node.name}' is not in the analysed domain (only parameters, locals, cfg and profile fields are)`);
     }
     // eslint-disable-next-line no-fallthrough
@@ -647,7 +673,6 @@ function entryEnvFor(fn, requires) {
 // ---------------------------------------------------------------------------
 
 const UNANALYSABLE_STATEMENTS = {
-  If: 'the body branches',
   While: 'the body loops',
   For: 'the body loops',
   Admit: 'the body calls admit',
@@ -663,29 +688,189 @@ const UNANALYSABLE_STATEMENTS = {
   Eigenstate: 'the body runs a search',
 };
 
+function cloneEnv(env) {
+  const out = new Map();
+  for (const [k, v] of env) out.set(k, { ...v });
+  return out;
+}
+
+/** Interval hull of two environments: the sound join after an `if`. */
+function hullEnv(a, b) {
+  // Join *effective* intervals: a local's stored interval was computed under
+  // the unrefined environment, so re-evaluate its defining expression under
+  // the branch environment it actually arrives with (falling back to the
+  // stored interval if the expression is outside the fragment).
+  const effective = (env, key) => {
+    const entry = env.get(key);
+    if (!entry) return null;
+    if (entry.expr) {
+      try {
+        return evalNumeric({ kind: 'Ident', name: key }, env);
+      } catch (e) {
+        if (!(e instanceof Outside)) throw e;
+      }
+    }
+    return entry;
+  };
+  const out = new Map();
+  for (const key of new Set([...a.keys(), ...b.keys()])) {
+    const va = effective(a, key);
+    const vb = effective(b, key);
+    if (va && vb) {
+      out.set(key, {
+        lo: Math.min(va.lo, vb.lo), hi: Math.max(va.hi, vb.hi),
+        isInt: Boolean(va.isInt),
+      });
+    } else {
+      const v = va || vb;
+      out.set(key, { lo: -Infinity, hi: Infinity, isInt: Boolean(v.isInt) });
+    }
+  }
+  return out;
+}
+
+const NEGATED_CMP = { '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
+
 /**
- * Walk a straight-line body, returning the value of its single trailing
- * `return`.
+ * Refine `env` with the assumption that `cond` has polarity `want` (true for
+ * the then-branch, false for the else-branch).
+ *
+ * Returns a refined clone, `null` when the condition's shape cannot refine
+ * anything (the caller then analyses the branch under the unrefined clone —
+ * sound, merely less precise), or the string `'infeasible'` when the refined
+ * domain is empty, meaning no input reaches that branch.
+ *
+ * Only `subject OP constant` comparisons refine (the same shape `requires`
+ * narrowing understands), plus the boolean combinations that distribute over
+ * refinement: `a && b` on the true side, `a || b` on the false side, and `!`.
  */
-function analyseBody(body, env) {
-  const stmts = body || [];
-  let result = null;
-  for (let i = 0; i < stmts.length; i += 1) {
-    const s = stmts[i];
+function refineEnv(env, cond, want) {
+  if (!cond || typeof cond !== 'object') return null;
+  if (cond.kind === 'Unary' && cond.op === '!') return refineEnv(env, cond.operand, !want);
+  if (cond.kind === 'Binary' && cond.op === '&&' && want) {
+    const l = refineEnv(env, cond.left, true);
+    if (l === 'infeasible') return 'infeasible';
+    const mid = l === null ? env : l;
+    const r = refineEnv(mid, cond.right, true);
+    if (r === 'infeasible') return 'infeasible';
+    return r === null ? l : r;
+  }
+  if (cond.kind === 'Binary' && cond.op === '||' && !want) {
+    const l = refineEnv(env, cond.left, false);
+    if (l === 'infeasible') return 'infeasible';
+    const mid = l === null ? env : l;
+    const r = refineEnv(mid, cond.right, false);
+    if (r === 'infeasible') return 'infeasible';
+    return r === null ? l : r;
+  }
+  if (cond.kind !== 'Binary' || !['<', '<=', '>', '>=', '=='].includes(cond.op)) return null;
+
+  const subjectOf = (n) => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.kind === 'Ident' && env.has(n.name)) return n.name;
+    if (n.kind === 'Field' && n.object && n.object.kind === 'Ident'
+      && (n.object.name === 'cfg' || n.object.name === 'profile')) {
+      const key = `${n.object.name}.${n.field}`;
+      if (env.has(key)) return key;
+    }
+    return null;
+  };
+  let name = null;
+  let op = cond.op;
+  let c = null;
+  const leftName = subjectOf(cond.left);
+  const rightName = subjectOf(cond.right);
+  if (leftName !== null) {
+    c = foldConstant(cond.right);
+    name = leftName;
+  } else if (rightName !== null) {
+    c = foldConstant(cond.left);
+    name = rightName;
+    op = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==' }[cond.op];
+  }
+  if (name === null || c === null || !Number.isFinite(c)) return null;
+  if (!want) {
+    op = NEGATED_CMP[op];
+    if (op === undefined) return null; // `==` negated is `!=`: not an interval
+  }
+  const cur = env.get(name);
+  if (cur.isInt && op === '==' && !Number.isInteger(c)) return 'infeasible';
+  const nm = narrow(name, Boolean(cur.isInt), op, c);
+  if (!nm) return null;
+  const lo = Math.max(cur.lo, nm.lo);
+  const hi = Math.min(cur.hi, nm.hi);
+  if (lo > hi) return 'infeasible';
+  const out = cloneEnv(env);
+  out.set(name, { lo, hi, isInt: Boolean(cur.isInt) });
+  return out;
+}
+
+/**
+ * Analyse an `if` statement. Returns the fallthrough environment after the
+ * `if`, or null when every path through it returns (each return is recorded
+ * in `returns` with the environment its path reached it under).
+ *
+ * Three soundness rules, in order:
+ *   1. a condition the enclosure decides outright prunes the other branch;
+ *   2. a branch whose refined domain is empty is not analysed at all;
+ *   3. a branch that cannot be refined is analysed under the unrefined
+ *      environment — a superset of its real inputs, so a proof there is a
+ *      proof on the branch, and only precision is lost.
+ * Fallthroughs from both branches join by interval hull.
+ */
+function analyseIf(stmt, env, returns) {
+  let verdict = { verdict: 'unknown' };
+  try {
+    verdict = evalPredicate(stmt.test, env);
+  } catch (e) {
+    // A bare boolean identifier (or literal) is an undecidable-but-harmless
+    // condition: both branches stay. Anything else the enclosure refuses
+    // (a call, an index) is a refusal of the analysis, named as before.
+    const harmless = stmt.test && (stmt.test.kind === 'Ident' || stmt.test.kind === 'Bool');
+    if (!(e instanceof Outside) || !harmless) throw e;
+  }
+  const fallthroughs = [];
+  const runBranch = (stmts, polarity) => {
+    let branchEnv = refineEnv(env, stmt.test, polarity);
+    if (branchEnv === 'infeasible') return;
+    if (branchEnv === null) branchEnv = cloneEnv(env);
+    const fall = analyseList(stmts || [], branchEnv, returns);
+    if (fall) fallthroughs.push(fall);
+  };
+  if (verdict.verdict !== 'false') runBranch(stmt.then, true);
+  if (verdict.verdict !== 'true') runBranch(stmt.else_ || [], false);
+  if (fallthroughs.length === 0) return null;
+  if (fallthroughs.length === 1) return fallthroughs[0];
+  return hullEnv(fallthroughs[0], fallthroughs[1]);
+}
+
+/**
+ * Walk a statement list, recording every `return` reached and the environment
+ * its path carried. Returns the fallthrough environment, or null when no
+ * path falls through (every path returned).
+ */
+function analyseList(stmts, envIn, returns) {
+  let env = cloneEnv(envIn);
+  const body = stmts || [];
+  for (let i = 0; i < body.length; i += 1) {
+    const s = body[i];
     if (!s || typeof s !== 'object') outside('a malformed statement');
     if (Object.hasOwn(UNANALYSABLE_STATEMENTS, s.kind)) outside(UNANALYSABLE_STATEMENTS[s.kind]);
     switch (s.kind) {
       case 'Let':
       case 'Assign': {
         const v = evalNumeric(s.expr, env);
-        env.set(s.name, v);
+        env.set(s.name, { ...v, expr: s.expr });
         break;
       }
       case 'Return': {
-        // A return that is not the last statement is an early exit: the value
-        // depends on a path, which this fragment does not model.
-        if (i !== stmts.length - 1) outside('the body returns before its last statement');
-        result = { value: evalNumeric(s.expr, env), expr: s.expr };
+        returns.push({ value: evalNumeric(s.expr, env), expr: s.expr, env: cloneEnv(env) });
+        return null;
+      }
+      case 'If': {
+        const fall = analyseIf(s, env, returns);
+        if (!fall) return null;
+        env = fall;
         break;
       }
       // A statement whose value nothing reads cannot change a numeric
@@ -698,8 +883,23 @@ function analyseBody(body, env) {
         outside(`the body uses '${s.kind}', which is outside the analysed fragment`);
     }
   }
-  if (!result) outside('the body does not end with a return');
-  return result;
+  return env;
+}
+
+/**
+ * Walk a body statement by statement, splitting at every `if` (nested
+ * included): each edge refines the subject variable's interval, infeasible
+ * and decided edges are pruned, and branch environments join by hull at the
+ * merge. Returns every path's return value with the environment that path
+ * reached it under. A postcondition is proved exactly when it is proved on
+ * every path and refuted exactly when it fails on every path; the caller
+ * decides, and a mixture stays `open`.
+ */
+function analyseBody(body, env) {
+  const returns = [];
+  analyseList(body, env, returns);
+  if (returns.length === 0) outside('the body does not end with a return');
+  return returns;
 }
 
 /**
@@ -749,27 +949,52 @@ export function provePostcondition(fn, contract) {
   const subject = describeExpr(clause);
   try {
     const { env, domain } = entryEnvFor(fn, contract.requires);
-    const { value, expr } = analyseBody(fn.body, env);
-    const withResult = new Map(env);
-    withResult.set('result', value);
-    // Analyse the substituted predicate when the rule that needs its shape can
-    // decide it; fall back to the value-shaped one otherwise. Both are sound:
-    // the substitution is an equality, not an approximation.
-    const substituted = substituteResult(clause, expr);
-    let verdict = evalPredicate(substituted, withResult);
-    if (verdict.verdict === 'unknown') {
-      const plain = evalPredicate(clause, withResult);
-      if (plain.verdict !== 'unknown') verdict = plain;
-    }
-    if (verdict.verdict === 'true') {
+    const paths = analyseBody(fn.body, env);
+    // A branched body returns along several paths; the postcondition is
+    // proved exactly when every path proves it, and refuted exactly when
+    // every path refutes it ("false for every input" means every path, not
+    // one path). Each path is judged under the environment its branch
+    // refinement reached, with the same substituted-then-plain order as the
+    // straight-line fragment (the substitution is an equality, not an
+    // approximation).
+    const verdictOf = (path) => {
+      const withResult = new Map(path.env);
+      withResult.set('result', path.value);
+      const substituted = substituteResult(clause, path.expr);
+      let v = evalPredicate(substituted, withResult);
+      if (v.verdict === 'unknown') {
+        const plain = evalPredicate(clause, withResult);
+        if (plain.verdict !== 'unknown') v = plain;
+      }
+      return v;
+    };
+    const verdicts = paths.map(verdictOf);
+    const settled = (want) => verdicts.every((v) => v.verdict === want);
+    if (settled('true')) {
+      const margins = verdicts.map((v) => v.margin);
+      const rules = new Set(verdicts.map((v) => v.rule).filter(Boolean));
+      const becauses = new Set(verdicts.map((v) => v.because).filter(Boolean));
       return record('postcondition', subject, 'proved', {
-        domain, margin: verdict.margin ?? null, rule: verdict.rule ?? 'interval_enclosure', because: verdict.because ?? null,
+        domain,
+        margin: margins.every((m) => typeof m === 'number') ? Math.min(...margins) : null,
+        rule: rules.size === 1 ? [...rules][0] : 'interval_enclosure',
+        because: becauses.size === 1 ? [...becauses][0] : null,
+        paths: verdicts.length,
       });
     }
-    if (verdict.verdict === 'false') {
-      return record('postcondition', subject, 'refuted', { domain, reason: 'false for every input in the analysed domain' });
+    if (settled('false')) {
+      return record('postcondition', subject, 'refuted', {
+        domain, reason: 'false for every input in the analysed domain', paths: verdicts.length,
+      });
     }
-    return record('postcondition', subject, 'open', { domain, reason: verdict.why });
+    const unknownVerdict = verdicts.find((v) => v.verdict === 'unknown');
+    return record('postcondition', subject, 'open', {
+      domain,
+      reason: unknownVerdict
+        ? unknownVerdict.why
+        : 'the postcondition holds on some paths and fails on others',
+      paths: verdicts.length,
+    });
   } catch (e) {
     if (e instanceof Outside) return record('postcondition', subject, 'open', { reason: e.message });
     throw e;

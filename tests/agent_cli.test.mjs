@@ -51,8 +51,8 @@ test('agent: check --json reports a clean program as records, not prose', () => 
   assert.equal(doc.exit, 0);
   assert.equal(doc.file, 'examples/orbital_design.es');
   assert.deepEqual(doc.diagnostics, []);
-  assert.equal(doc.summary.declarations, 24);
-  assert.ok(doc.declarations.length === 24);
+  assert.equal(doc.summary.declarations, 25);
+  assert.ok(doc.declarations.length === 25);
   assert.ok(doc.declarations.every((d) => d.kind && d.status));
   assert.ok(doc.declarations.every((d) => Number.isInteger(d.line)),
     'every declaration carries the line an agent can jump to');

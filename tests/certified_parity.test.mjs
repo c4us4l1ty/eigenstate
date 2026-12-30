@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
+import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { compileNative, detectRustc } from '../src/codegen/native.mjs';
 import { backendRefusals } from '../src/esir.mjs';
 

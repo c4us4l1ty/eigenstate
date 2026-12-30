@@ -1,0 +1,152 @@
+// I5 (ARCHITECTURE-v1 §8): a calibrated cost model carries its measurement
+// provenance, or the checker refuses the claim.
+//
+// The numbers below are a real calibration run, not invented filler:
+// `npm run calibrate:orbital -- --runs 9` on 2026-12-30 (linux x64, Intel
+// Xeon @ 2.60GHz, node v22.22.3, rustc 1.88.0 via @rustbin, opt-level=2)
+// fitted `median_ms ≈ 0.0015302610689053725 + 0.000012562108286281833 ·
+// logical_work` (r² ≈ 0.9505) on 23 calibration candidates and checked the
+// ranking on 10 disjoint held-out candidates over later rounds: 32 pairwise
+// agreements, 0 contradictions, 3 uncertainty ties
+// (`calibrated_ranking_consistent_on_held_out`). The canonical flagship keeps
+// `calibration: "none"` — those numbers are true of that machine and method,
+// which is exactly what `measured_on`/`method` record. This suite applies
+// them to the flagship source in-memory and holds every engine to the same
+// evidence record.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { parse } from '../src/parser.mjs';
+import { checkProgram } from '../src/check.mjs';
+import { buildEsir, describeEsir } from '../src/esir.mjs';
+import { evaluateProgram } from '../src/program.mjs';
+import { compileRust } from '../src/codegen/rust.mjs';
+import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+import { codeFor } from '../src/diagnostics.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ORBITAL = readFileSync(join(ROOT, 'examples/orbital_design.es'), 'utf8');
+
+const MEASURED_ON = 'linux x64, Intel Xeon(R) Processor @ 2.60GHz, node v22.22.3, rustc 1.88.0 via @rustbin opt-level=2 (bench/orbital_calibration.mjs, 9 rounds)';
+const METHOD = 'affine logical_work -> median_ms (slope 0.000012562108286281833, intercept 0.0015302610689053725, r_squared 0.950516217930236) fitted on calibration candidates; ranking checked on disjoint held-out candidates and later rounds (32 agreements, 0 contradictions)';
+const SAMPLES = 297; // 9 rounds x 33 candidates of per-configuration timing samples
+const UNCERTAINTY = 0.015907380566953677; // residual standard deviation, ms
+
+/** Replace the cost block's calibration line (not the same words in the comment above it). */
+function replaceCalibration(src, replacement) {
+  const needle = 'calibration: "none"\n}';
+  assert.ok(src.includes(needle), 'flagship cost block shape changed; update this test');
+  return src.replace(needle, `${replacement}\n}`);
+}
+
+function calibratedVariant() {
+  const cal = `calibration: "affine-held-out"\n    measured_on: "${MEASURED_ON}"\n    method: "${METHOD}"\n    samples: ${SAMPLES}\n    uncertainty: ${UNCERTAINTY}`;
+  return replaceCalibration(ORBITAL, cal);
+}
+
+const META = { measuredOn: MEASURED_ON, method: METHOD, samples: SAMPLES, uncertainty: UNCERTAINTY };
+
+test('cost I5: a calibrated flagship checks clean and carries provenance in ESIR', () => {
+  const ast = parse(calibratedVariant());
+  const { errors } = checkProgram(ast);
+  assert.deepEqual(errors, []);
+  const ir = buildEsir(ast, { checked: true, source: 'orbital-calibrated' });
+  assert.deepEqual(ir.module.costModels, [{
+    name: 'work_model',
+    unit: 'newton_iteration_equivalent',
+    calibration: 'affine-held-out',
+    ...META,
+  }]);
+  const objective = ir.module.searches[0].objectives[0];
+  assert.equal(objective.calibration, 'affine-held-out');
+  assert.equal(objective.measuredOn, MEASURED_ON);
+  assert.equal(objective.samples, SAMPLES);
+  assert.equal(objective.uncertainty, UNCERTAINTY);
+  assert.match(describeEsir(ir), /measured_on "linux x64/);
+});
+
+test('cost I5: the interpreter evidence record carries the full provenance', async () => {
+  const ast = parse(calibratedVariant());
+  checkProgram(ast);
+  const report = await evaluateProgram(ast, { resolution: 4 });
+  assert.deepEqual(report.errors, []);
+  assert.deepEqual(report.eigenstates[0].cost_model, {
+    name: 'work_model',
+    unit: 'newton_iteration_equivalent',
+    calibration: 'affine-held-out',
+    ...META,
+  });
+});
+
+test('cost I5: an uncalibrated model\'s evidence is unchanged (no metadata keys)', async () => {
+  const ast = parse(ORBITAL);
+  checkProgram(ast);
+  const report = await evaluateProgram(ast, { resolution: 4 });
+  assert.deepEqual(report.eigenstates[0].cost_model, {
+    name: 'work_model',
+    unit: 'newton_iteration_equivalent',
+    calibration: 'none',
+  });
+});
+
+test('cost I5: a measured claim without provenance is refused (ES0408), field by field', () => {
+  const cases = [
+    [/calibration: "none"/, 'calibration: "affine-held-out"', /must declare measured_on/],
+    [/calibration: "none"/, `calibration: "affine-held-out" measured_on: "x"`, /must declare method/],
+    [/calibration: "none"/, `calibration: "affine-held-out" measured_on: "x" method: "y"`, /must declare samples/],
+    [/calibration: "none"/, `calibration: "affine-held-out" measured_on: "x" method: "y" samples: 3`, /must declare uncertainty/],
+    [/calibration: "none"/, `calibration: "affine-held-out" measured_on: "x" method: "y" samples: 0 uncertainty: 0.1`, /'samples' must be a positive integer/],
+    [/calibration: "none"/, `calibration: "affine-held-out" measured_on: "x" method: "y" samples: 3 uncertainty: 0.1 extra: "z"`, null], // parse error, handled below
+  ];
+  for (const [find, replacement, pattern] of cases) {
+    const src = replaceCalibration(ORBITAL, replacement);
+    if (!pattern) {
+      // An unknown field is a parse error (ES0100), before the checker runs.
+      assert.throws(() => parse(src), /unknown cost-model field 'extra'/);
+      continue;
+    }
+    const { errors } = checkProgram(parse(src));
+    assert.ok(errors.length > 0, `expected refusal for: ${replacement.slice(0, 60)}`);
+    assert.ok(errors.some((e) => pattern.test(e)), errors.join('\n'));
+    assert.ok(errors.some((e) => codeFor(e) === 'ES0408'), errors.join('\n'));
+  }
+});
+
+test('cost I5: measurement metadata beside calibration "none" is refused (ES0408)', () => {
+  const src = replaceCalibration(ORBITAL,
+    'calibration: "none" measured_on: "x" method: "y" samples: 3 uncertainty: 0.1');
+  const { errors } = checkProgram(parse(src));
+  assert.ok(errors.some((e) => /declares measurement metadata/.test(e) && codeFor(e) === 'ES0408'),
+    errors.join('\n'));
+});
+
+test('cost I5: the native binary\'s evidence record carries the same provenance', async () => {
+  assert.ok(detectRustc(), 'rustc required (npm ci installs @rustbin)');
+  const src = calibratedVariant();
+  const ast = parse(src);
+  checkProgram(ast);
+  const interp = await evaluateProgram(parse(src), { resolution: 4 });
+  const work = mkdtempSync(join(tmpdir(), 'es-cost-cal-'));
+  try {
+    const rust = compileRust(parse(src), { resolution: 4, source: 'orbital-calibrated' });
+    const built = compileNative(rust, { out: join(work, 'orbital_cal') });
+    const stdout = execFileSync(built.binary, { encoding: 'utf8' });
+    const record = stdout.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{'))
+      .map((l) => JSON.parse(l)).find((r) => r.space);
+    assert.ok(record, 'native binary emitted no search record');
+    assert.deepEqual(record.cost_model, interp.eigenstates[0].cost_model);
+    assert.deepEqual(record.cost_model, {
+      name: 'work_model',
+      unit: 'newton_iteration_equivalent',
+      calibration: 'affine-held-out',
+      ...META,
+    });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

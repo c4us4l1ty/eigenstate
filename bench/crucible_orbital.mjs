@@ -14,11 +14,19 @@
 // result parity. Interpreter-vs-native timing is reported as observed on
 // this machine, not as a language claim.
 //
-// Usage: node bench/crucible_orbital.mjs
+// Usage: node bench/crucible_orbital.mjs [--out <results.json>]
 // Exit code 0 iff all three engines select the same configuration and
 // agree on total/admissible counts.
+//
+// --out writes the Crucible v2 machine-readable results file
+// (docs/ARCHITECTURE-v1.md §13): dimensions T (time), B (binary bytes under
+// the named default profile), V (parity obligations) and P (declared
+// effort: propagator executions) reported separately, never collapsed into
+// a score. M (memory) and E (energy) are recorded as not measured by this
+// driver rather than invented — `eigenstate measure` is the RSS driver.
 
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { arch, cpus, platform } from 'node:os';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +37,11 @@ import { checkProgram } from '../src/check.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
 import { compileNative } from '../src/codegen/native.mjs';
+
+const outArg = (() => {
+  const i = process.argv.indexOf('--out');
+  return i >= 0 ? process.argv[i + 1] : null;
+})();
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RESOLUTION = 16;
@@ -61,6 +74,7 @@ console.log('checker:    examples/orbital_design.es OK (0 errors)');
 // --- 1. interpreter ---------------------------------------------------------
 console.log('\n[1/3] reference interpreter (resolution 16) ...');
 const interpTimes = [];
+const interpRunMs = [];
 let interpResult = null;
 let interpMemo = null;
 let interpCalls = null;
@@ -68,6 +82,7 @@ for (let run = 0; run < 2; run++) {
   const t0 = performance.now();
   const report = await evaluateProgram(parse(src), { resolution: RESOLUTION });
   interpTimes.push(performance.now() - t0);
+  interpRunMs.push(interpTimes[interpTimes.length - 1]);
   if (report.errors.length > 0) fail(`interpreter errors: ${report.errors.join('; ')}`);
   interpResult = report.eigenstates[0];
   interpMemo = report.memo;
@@ -81,7 +96,9 @@ console.log(`  time: median of ${interpTimes.length} run(s) = ${interpMs.toFixed
 // --- 2. Eigenstate native binary -------------------------------------------
 console.log('\n[2/3] Eigenstate-compiled native binary (resolution 16) ...');
 const rustSrc = compileRust(parse(src), { source: 'examples/orbital_design.es', resolution: RESOLUTION });
+let nativeMeta = null;
 const native = compileNative(rustSrc, { out: join(workDir, 'orbital_eigenstate') });
+nativeMeta = { bytes: native.bytes, rustcVersion: native.rustcVersion, toolchainVia: native.toolchainVia };
 let nativeResult = null;
 let nativeMemo = null;
 let nativeMs = null;
@@ -106,6 +123,8 @@ let nativeMs = null;
 console.log('\n[3/3] hand-written Rust counterpart ...');
 const counterpartSrc = readFileSync(join(ROOT, 'bench/orbital_rust_counterpart.rs'), 'utf8');
 const counterpart = compileNative(counterpartSrc, { out: join(workDir, 'orbital_counterpart') });
+const counterpartMeta = { bytes: counterpart.bytes, rustcVersion: counterpart.rustcVersion, toolchainVia: counterpart.toolchainVia };
+const counterpartRunMs = [];
 let counterpartResult = null;
 {
   const times = [];
@@ -113,6 +132,7 @@ let counterpartResult = null;
     const t0 = performance.now();
     const out = execFileSync(counterpart.binary, { encoding: 'utf8' });
     times.push(performance.now() - t0);
+    counterpartRunMs.push(times[times.length - 1]);
     counterpartResult = JSON.parse(out.trim());
   }
   console.log(`  binary=${counterpart.bytes} bytes`);
@@ -178,6 +198,62 @@ console.log(`  propagator executions (RK4 integrations + Kepler solves):`);
 console.log(`    no-memo: ${baselineProps}  (rk4_state calls=${reportNoMemo.function_calls.rk4_state}, kepler_solve calls=${reportNoMemo.function_calls.kepler_solve})`);
 console.log(`    memo:    ${memoProps}  (rk4_state misses=${interpMemo.functions.rk4_state.misses}, kepler_solve misses=${interpMemo.functions.kepler_solve.misses})`);
 console.log(`  interpreter time: no-memo ${noMemoMs.toFixed(0)} ms vs memo ${interpMs.toFixed(0)} ms (median of 2)`);
+
+if (outArg) {
+  const results = {
+    tool: 'eigenstate-crucible',
+    corpus: 'orbital-design (examples/orbital_design.es)',
+    resolution: RESOLUTION,
+    machine: {
+      platform: platform(), arch: arch(),
+      cpu: cpus()[0]?.model ?? null,
+      node: process.version,
+      rustc: nativeMeta?.rustcVersion ?? null,
+      toolchain_via: nativeMeta?.toolchainVia ?? null,
+    },
+    // §13 dimensions, separately. No collapsed score, by design.
+    dimensions: {
+      T_ms: {
+        interpreter: { median: interpMs, runs: interpRunMs },
+        eigenstate_native: { median: nativeMs, note: 'includes process startup' },
+        rust_counterpart: { median: median(counterpartRunMs), runs: counterpartRunMs, note: 'includes process startup' },
+      },
+      M_peak_rss: null,
+      E_energy: null,
+      B_bytes: {
+        definition: 'executable file bytes, default footprint profile (opt-level=2, no strip, no LTO)',
+        eigenstate_native: nativeMeta?.bytes ?? null,
+        rust_counterpart: counterpartMeta.bytes,
+      },
+      V_obligations: {
+        result_parity: 'pass',
+        memo_parity: 'pass',
+        checker_errors: 0,
+      },
+      P_effort: {
+        propagator_executions_no_memo: baselineProps,
+        propagator_executions_memo: memoProps,
+      },
+    },
+    not_measured: {
+      M_peak_rss: 'this driver does not measure RSS; use eigenstate measure',
+      E_energy: 'no energy measurement is claimed by this driver',
+    },
+    parity: {
+      chosen: nc,
+      objective: nativeResult.eigenstates[0].objective,
+      total: nativeResult.total,
+      admissible: nativeResult.admissible,
+    },
+    probe: {
+      admissible_configs_mode_all: probeResult.admissible,
+      smallest_admissible_rk4_steps: rk4Admissible.length ? Math.min(...rk4Admissible) : null,
+    },
+    memo: interpMemo?.functions ?? null,
+  };
+  writeFileSync(outArg, JSON.stringify(results, null, 2) + '\n');
+  console.log(`results: ${outArg}`);
+}
 
 console.log('\n== summary (this machine only; re-run to reproduce) ==');
 console.log(`interpreter:          ${interpMs.toFixed(1)} ms`);

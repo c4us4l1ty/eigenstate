@@ -135,10 +135,6 @@ fn main { print "m" }`);
 // ---------------------------------------------------------------------------
 
 test('proof: each construct outside the fragment is refused by name', () => {
-  const branch = prove(contractOn('if x > 0.5 { return x + 1.0 } return x', 'result >= x'));
-  assert.equal(branch.status, 'open');
-  assert.match(branch.reason, /the body branches/);
-
   const loop = prove(`contract c for f { requires x >= 0.0 ensures result >= x }
 fn f(x: real) -> real { let y: real = x while y > 1.0 { y = y - 1.0 } return y }
 fn main { print f(0.5) }`);
@@ -156,6 +152,54 @@ fn main { print f(0.5) }`);
   const max = prove(contractOn('return max(x, 0.5)', 'result >= x'));
   assert.equal(max.status, 'open');
   assert.match(max.reason, /not enough to decide/);
+});
+
+test('proof: a branched body is proved path by path, with branch refinement load-bearing', () => {
+  // Without refinement the then-branch is analysed over all of x >= -10 and
+  // `return x` cannot be shown <= 100; the branch condition is what decides it.
+  const refined = prove(contractOn(
+    'if x <= 100.0 { return x } return 50.0', 'result <= 100.0', 'x >= -10.0'));
+  assert.equal(refined.status, 'proved', refined.reason);
+  assert.equal(refined.paths, 2);
+
+  // A body that returns on both arms of an if/else.
+  const bothArms = prove(contractOn(
+    'if x > 0.5 { return x + 1.0 } else { return x + 0.25 }', 'result >= x'));
+  assert.equal(bothArms.status, 'proved', bothArms.reason);
+  assert.equal(bothArms.paths, 2);
+
+  // Fallthrough joins by hull: after the if, y is 100.0 on one path and x
+  // (refined to x <= 10.0) on the other; the hull is <= 100.0.
+  const joined = prove(contractOn(
+    'let y: real = x if x > 10.0 { y = 100.0 } return y', 'result <= 100.0', 'x >= -10.0 && x <= 200.0'));
+  assert.equal(joined.status, 'proved', joined.reason);
+
+  // An empty refined domain prunes the branch: `x > 10.0` inside `x <= 5.0`
+  // is unreachable, so its `return 0.0` cannot block the proof.
+  const pruned = prove(contractOn(
+    'if x <= 5.0 { if x > 10.0 { return 0.0 } return x } return x', 'result >= x', 'x >= 0.0'));
+  assert.equal(pruned.status, 'proved', pruned.reason);
+
+  // A condition the enclosure decides outright prunes the other arm.
+  const decided = prove(contractOn(
+    'if x >= 0.0 { return x + 1.0 } else { return 0.0 }', 'result >= x', 'x >= 0.0 && x <= 1.0'));
+  assert.equal(decided.status, 'proved', decided.reason);
+  assert.equal(decided.paths, 1);
+});
+
+test('proof: a clause true on one path and false on another is open, never proved or refuted', () => {
+  const mixed = prove(contractOn(
+    'if x > 0.5 { return 0.0 } return x', 'result >= x', 'x >= 0.0 && x <= 1.0'));
+  assert.equal(mixed.status, 'open');
+  assert.match(mixed.reason, /some paths/);
+  assert.equal(mixed.paths, 2);
+});
+
+test('proof: a clause false on every path of a branched body is refuted', () => {
+  const refuted = prove(contractOn(
+    'if x > 0.5 { return x - 1.0 } return x - 2.0', 'result >= x', 'x >= 0.0 && x <= 1.0'));
+  assert.equal(refuted.status, 'refuted', refuted.reason);
+  assert.equal(refuted.paths, 2);
 });
 
 test('proof: an unanalysable call is refused, and the reason names it', () => {

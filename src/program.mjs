@@ -237,7 +237,13 @@ export async function evaluateProgram(ast, options = {}) {
       case 'Cost':
         // A cost model has no runtime effect: it is metadata an objective
         // carries so its calibration is stated rather than implied.
-        rt.costs.set(decl.name, { name: decl.name, unit: decl.unit, calibration: decl.calibration });
+        rt.costs.set(decl.name, {
+          name: decl.name, unit: decl.unit, calibration: decl.calibration,
+          ...(decl.calibration !== 'none' ? {
+            measuredOn: decl.measuredOn, method: decl.method,
+            samples: decl.samples, uncertainty: decl.uncertainty,
+          } : {}),
+        });
         break;
       case 'Eigenstate':
         pendingEigenstates.push(decl);

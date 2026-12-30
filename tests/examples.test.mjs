@@ -62,6 +62,12 @@ const EXPECTED = {
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.
   'capability_scope.es': { ok: true, lowers: false, refuses: /scope/ },
+  // Representation evolution (Appendix B pair): the same orbit as Cartesian
+  // RK4 state and as Kepler elements, printing the same observable. The
+  // executable witness verifier (src/representation.mjs) ties them over a
+  // declared domain; both programs lower natively.
+  'representation_cartesian.es': { ok: true, lowers: true },
+  'representation_elements.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

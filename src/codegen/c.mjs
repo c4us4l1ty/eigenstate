@@ -27,8 +27,7 @@
 // runs the same obligations against every backend, so the claim "a backend can
 // be written against ESIR alone" is checked rather than asserted.
 
-import { assertChecked } from '../check.mjs';
-import { buildEsir } from '../esir.mjs';
+import { buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 
@@ -93,7 +92,9 @@ function foldedNumber(node) {
 
 export function compileC(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
-  assertChecked(ast);
+  // Checked-program gate, without importing the checker (ARCHITECTURE-v1 §5):
+  // from IR, validate the marker; from an AST, run the registered checker.
+  if (options.ir) assertCheckedIr(options.ir); else assertCheckedAst(ast);
   const ir = options.ir || buildEsir(ast, { checked: true });
   // Same decision as `compile --support`: the records in `BACKEND_SUPPORT`,
   // applied by buildEsir with the status index (probation rule included).
@@ -385,6 +386,12 @@ export function compileC(ast, options = {}) {
           name: irSearch.objectives[0].costModel,
           unit: irSearch.objectives[0].unit,
           calibration: irSearch.objectives[0].calibration,
+          ...(irSearch.objectives[0].calibration !== 'none' ? {
+            measuredOn: irSearch.objectives[0].measuredOn,
+            method: irSearch.objectives[0].method,
+            samples: irSearch.objectives[0].samples,
+            uncertainty: irSearch.objectives[0].uncertainty,
+          } : {}),
         }
         : null,
       provenance: {

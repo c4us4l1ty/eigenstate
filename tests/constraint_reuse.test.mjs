@@ -16,6 +16,7 @@ import { analyzeProgramReuse } from '../src/constraint-reuse.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { solveEigenstate } from '../src/solver.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
+import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { compileC as emitC } from '../src/codegen/c.mjs';
 import {
   compileNative, compileC as buildC, detectCc, detectRustc,

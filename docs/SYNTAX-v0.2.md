@@ -443,9 +443,16 @@ eigenstate {
   "equivalent" operation); it is a string, not a dimensional quantity.
 - `calibration` states the relationship to measured time or energy:
   `"none"` for an uncalibrated count, or a description of the measurement
-  (`"measured_on_x86_64_2026-12-29"`) when one exists.
-- Both fields are required and must be non-empty. A search that names a model
-  which was never declared is a checker error.
+  when one exists.
+- A model whose `calibration` is not `"none"` is *calibrated*, and must then
+  declare its provenance in the same block — `measured_on: "…"`,
+  `method: "…"`, `samples: <positive integer>`, `uncertainty: <number >= 0>` —
+  or the checker refuses it (`ES0408`). `calibration: "none"` carrying any of
+  those fields is refused the same way. The four fields are recorded in the
+  evidence (`cost_model` at search level, per objective in ESIR) beside the
+  model they describe.
+- `unit` and `calibration` are required and must be non-empty. A search that
+  names a model which was never declared is a checker error.
 - With no `cost` clause, every report carries
   `unit: "uncalibrated", calibration: "none"` — the absence of a model is
   stated, not implied.
@@ -454,8 +461,10 @@ eigenstate {
 
 The flagship example's `work_model` counts one unit per Newton iteration and
 four per RK4 step and is labelled `calibration: "none"`. The Crucible reports
-propagator counts and wall-clock times in separate sections; no sentence in it
-claims that the count is a time.
+propagator counts and wall-clock times in separate sections — and, with
+`--out <file>`, as separate T/B/V/P dimensions in a machine-readable JSON
+results record, with M and E explicitly not measured by that driver; no
+sentence in it claims that the count is a time.
 
 ### 4.4 Declaration status
 
@@ -856,12 +865,13 @@ caller written later is checked without knowing the contract exists.
 - **Checked, and proved where a proof exists.** The IR carries `precondition`
   and `postcondition` obligations (`runtime_checked`, discharged by
   `both_engines`) and a `proof` obligation that `src/discharge.mjs` fills: over
-  straight-line arithmetic and the domain `requires` allows, `ensures` is
-  `proved` for every input (or `refuted` for every input, or `open` with the
-  reason). A proof never removes the runtime check — the guard is what stands
-  between a proof about a domain and a call that arrives outside it. The parts
-  that need more than arithmetic (branches, loops, calls) stay unproved, which is
-  the rest of `docs/ARCHITECTURE-v1.md` §8 I3.
+  branched arithmetic bodies — each `if` path analysed under the interval its
+  guard refines, merged by hull — and the domain `requires` allows, `ensures`
+  is `proved` for every input on every path (or `refuted` on every path, or
+  `open` with the reason). A proof never removes the runtime check — the guard
+  is what stands between a proof about a domain and a call that arrives
+  outside it. The parts that need more than arithmetic (loops, calls) stay
+  unproved, which is the rest of `docs/ARCHITECTURE-v1.md` §8 I3.
 
 ### 4.10 Stores: one chain rule, two engines, one file
 

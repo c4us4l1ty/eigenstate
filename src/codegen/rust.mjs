@@ -19,9 +19,8 @@
 // search that names it (it appears in `module.constraints` with
 // `origin: "law"`).
 
-import { assertChecked } from '../check.mjs';
 import { dimSamples } from './sampling.mjs';
-import { ESIR_VERSION, buildEsir } from '../esir.mjs';
+import { ESIR_VERSION, buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
@@ -117,7 +116,10 @@ function rustTypeOf(t, what) {
 export function compileRust(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
   const measurePerConfig = options.measurePerConfig === true;
-  assertChecked(ast);
+  // Checked-program gate, without importing the checker (ARCHITECTURE-v1 §5):
+  // from IR, validate the marker; from an AST, run the checker ESIR has
+  // registered (src/check.mjs registers it on import).
+  if (options.ir) assertCheckedIr(options.ir); else assertCheckedAst(ast);
   // Structure and metadata come from ESIR; expression bodies still travel as
   // AST nodes (the IR links them rather than copying them). Where the two
   // disagreed — objective names, strategy, sample budget, cost model — the IR
@@ -1237,17 +1239,27 @@ export function compileRust(ast, options = {}) {
     // the strategy and what it guarantees, the declared cost model and its
     // calibration, and the provenance of this run. Built as JSON here and
     // injected as one escaped literal so no hand-written escaping can drift.
+    // The declared cost model exactly as the interpreter's evidence record
+    // carries it, calibration provenance included (I5); one helper so the
+    // grid and certified metadata blocks cannot drift apart.
+    const costModelOf = (srch) => (srch.objectives.length > 0 && srch.objectives[0].costModel
+      ? {
+        name: srch.objectives[0].costModel,
+        unit: srch.objectives[0].unit,
+        calibration: srch.objectives[0].calibration,
+        ...(srch.objectives[0].calibration !== 'none' ? {
+          measuredOn: srch.objectives[0].measuredOn,
+          method: srch.objectives[0].method,
+          samples: srch.objectives[0].samples,
+          uncertainty: srch.objectives[0].uncertainty,
+        } : {}),
+      }
+      : null);
     const metaJson = JSON.stringify({
       strategy: irSearch.strategy,
       guarantee: irSearch.guarantee,
       sample: irSearch.strategy === 'subsample' ? { k: irSearch.sampleBudget } : null,
-      cost_model: irSearch.objectives.length > 0 && irSearch.objectives[0].costModel
-        ? {
-          name: irSearch.objectives[0].costModel,
-          unit: irSearch.objectives[0].unit,
-          calibration: irSearch.objectives[0].calibration,
-        }
-        : null,
+      cost_model: costModelOf(irSearch),
       provenance: {
         backend: 'native',
         esir: ESIR_VERSION,
@@ -1265,13 +1277,7 @@ export function compileRust(ast, options = {}) {
     // search pushes its strategy/guarantee/sample block from the certificate
     // (the guarantee follows from the status the search proved), then this.
     const metaJsonTail = JSON.stringify({
-      cost_model: irSearch.objectives.length > 0 && irSearch.objectives[0].costModel
-        ? {
-          name: irSearch.objectives[0].costModel,
-          unit: irSearch.objectives[0].unit,
-          calibration: irSearch.objectives[0].calibration,
-        }
-        : null,
+      cost_model: costModelOf(irSearch),
       provenance: {
         backend: 'native',
         esir: ESIR_VERSION,

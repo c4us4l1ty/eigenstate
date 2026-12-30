@@ -134,15 +134,24 @@ The callback must execute/check the maps and domain evidence and return a
 own digest covers all other fields. A JSON assertion without that executable
 check is only a hypothesis.
 
-The CLI intentionally does not load arbitrary verifier plugins. It can record
-representation hypotheses and promote realization candidates, but refuses to
-promote a representation candidate with:
+The CLI intentionally does not load arbitrary verifier plugins. It ships
+one named executable verifier, `orbital-elements` (`src/representation.mjs`),
+covering the ARCHITECTURE-v1 Appendix B pair (Cartesian state + RK4 ↔ orbital
+elements + Kepler). Promote such a candidate with
+`promote --witness-verifier orbital-elements`: the verifier recomputes the
+domain samples, the φ round-trip and the analytic/empirical bound from the
+witness itself, and executes the retained elements payload, failing closed on
+any tampered number. A representation candidate promoted without a named
+verifier, with an unknown verifier name, or whose verifier does not return
+`pass`, is refused with:
 
 ```
 representation candidate requires an executable witness verifier; record it as a hypothesis instead
 ```
 
-This is a fail-closed boundary, not a claim that no verifier can ever be added.
+This is a fail-closed boundary, not a claim that no verifier can ever be added:
+a new representation pair joins by adding a named shipped verifier, never by
+loading a plugin.
 
 ## Commands
 
@@ -153,6 +162,11 @@ node bin/eigenstate.mjs candidate candidate.json --promotion /tmp/es-promotions 
 # Append an explicit realization admission decision.
 node bin/eigenstate.mjs promote candidate.json --promotion /tmp/es-promotions \
   --by reviewer --reason "orbital parity and Crucible passed" --json
+
+# Promote a representation candidate with the shipped Appendix B verifier.
+node bin/eigenstate.mjs promote elements-candidate.json --promotion /tmp/es-promotions \
+  --witness-verifier orbital-elements \
+  --by reviewer --reason "Appendix B witness within tolerance over D" --json
 
 # Restore a retained candidate that was previously promoted.
 node bin/eigenstate.mjs rollback <candidate-id> --promotion /tmp/es-promotions \
@@ -190,8 +204,11 @@ the resulting status, candidate id, current id, and appended entry (or an
   interpreter and Rust paths. This closes the mechanical byte-identical
   rollback test, but it is not a real-workload Crucible admission or a claim
   that all language behaviors are preserved.
-- The CLI does not provide an executable representation verifier or automatic
-  Crucible runner integration. Those need real workload evidence, not a plugin
-  that merely returns `pass`.
+- The CLI provides exactly one executable representation verifier
+  (`orbital-elements`, for the Appendix B Cartesian ↔ elements pair, with
+  `tests/representation.test.mjs` as its evidence). No other representation
+  pair has a shipped verifier, arbitrary verifier plugins are not loaded, and
+  there is no automatic Crucible runner integration. Those need real workload
+  evidence, not a plugin that merely returns `pass`.
 - No autonomous evolution, live self-modification, capability-isolated candidate
   execution, or unrestricted representation invention is implemented.

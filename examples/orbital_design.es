@@ -254,6 +254,16 @@ constraint trajectory_fidelity {
     position_agreement_km(cfg.solver, cfg.steps) <= profile.agreement_bound_km
 }
 
+// Conservation as law, not just as profile tuning: whatever profile a search
+// over this space is declared under, a returned configuration must conserve
+// orbital energy to 1e-9 relative drift. Both engines evaluate the invariant
+// for every configuration (runtime_checked); the prover records it `open`
+// because the invariant calls a user function, which has no interval form —
+// the obligation stays visible in `check` rather than being discharged away.
+law energy_conservation {
+    invariant { energy_drift_relative(cfg.solver, cfg.steps) <= 0.000000001 }
+}
+
 // The declared cost model for the objective below. It names what the number
 // counts and states that it has NOT been calibrated against measured time or
 // energy, so every report of this search carries `calibration: "none"` rather
@@ -266,7 +276,7 @@ cost work_model {
 eigenstate {
     space orbital
     profile workstation
-    subject to [energy_fidelity, trajectory_fidelity]
+    subject to [energy_fidelity, trajectory_fidelity, energy_conservation]
     cost work_model
     minimize work(cfg.solver, cfg.steps) as work
     mode one
