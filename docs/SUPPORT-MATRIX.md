@@ -51,8 +51,8 @@ bound is not implemented in this backend.
 
 | Construct | Disposition |
 |---|---|
-| `Fn` | refuses — fn declarations (the C backend has no statement emitter) |
-| `Task` | refuses — task declarations (the C backend has no statement emitter) |
+| `Fn` | lowers |
+| `Task` | refuses — task declarations (the C backend has no task scheduler) |
 | `Record` | refuses — record declarations (value types are not lowered by the C backend) |
 | `Space` | lowers |
 | `Constraint` | lowers |
@@ -72,15 +72,15 @@ bound is not implemented in this backend.
 
 | Construct | Disposition |
 |---|---|
-| `Let` | unreached — only inside refused constructs |
-| `Assign` | unreached — only inside refused constructs |
-| `IndexAssign` | unreached — only inside refused constructs |
-| `ExprStmt` | unreached — only inside refused constructs |
-| `PrintStmt` | unreached — only inside refused constructs |
-| `Return` | unreached — only inside refused constructs |
-| `If` | unreached — only inside refused constructs |
-| `While` | unreached — only inside refused constructs |
-| `For` | unreached — only inside refused constructs |
+| `Let` | lowers |
+| `Assign` | lowers |
+| `IndexAssign` | lowers |
+| `ExprStmt` | lowers |
+| `PrintStmt` | lowers |
+| `Return` | lowers |
+| `If` | lowers |
+| `While` | lowers |
+| `For` | lowers |
 | `Admit` | refuses — admit |
 | `Refuse` | refuses — refuse |
 | `Observe` | refuses — observe |
@@ -133,7 +133,6 @@ bound is not implemented in this backend.
 |---|---|
 | `len` | builtin 'len' |
 | `push` | builtin 'push' |
-| `print` | builtin 'print' |
 | `round` | builtin 'round' (the C backend lowers floor and ceil only) |
 
 ### C: refused search strategies

@@ -13,13 +13,16 @@
 //   * constraint predicates (including laws, which enter the IR as constraints);
 //   * `grid` searches with one or more objectives, `mode all | one | pareto`,
 //     and an optional limit;
-//   * profiles (a struct of folded constants) and every objective expression the
-//     Rust backend's expression printer handles, except the builtins it refuses.
+//   * profiles (a struct of folded constants);
+//   * functions: statements (let/assign/index-assign/if/while/for/return/
+//     print/expression statements) and the expression kinds the Rust backend
+//     handles, except the builtins it refuses — including fixed-size arrays
+//     as value structs, and a user `main` that runs before the searches,
+//     exactly as in the Rust backend.
 //
-// It does not lower: functions and tasks (there is no statement emitter here),
-// records, arrays, budgets, contracts, stores, memoisation, services, race/par,
-// scope, `subsample` and `certify`. Each of those is a refusal with its name, not
-// a silently different program.
+// It does not lower: tasks, records, budgets, contracts, stores, memoisation
+// (`@derive Memo`), services, race/par, scope, `subsample` and `certify`.
+// Each of those is a refusal with its name, not a silently different program.
 //
 // The numbers must match the interpreter, and the *sampling rule* is the thing
 // that decides whether they do: `src/codegen/sampling.mjs` computes the sample
@@ -33,9 +36,15 @@ import { dimSamples } from './sampling.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
-/** A C identifier from an Eigenstate name. */
+/** A C identifier from an Eigenstate name (never a C keyword). */
+const C_KEYWORDS = new Set(['auto', 'break', 'case', 'char', 'const', 'continue',
+  'default', 'do', 'double', 'else', 'enum', 'extern', 'float', 'for', 'goto', 'if',
+  'inline', 'int', 'long', 'register', 'restrict', 'return', 'short', 'signed',
+  'sizeof', 'static', 'struct', 'switch', 'typedef', 'union', 'unsigned', 'void',
+  'volatile', 'while', '_Bool', '_Complex', '_Imaginary', 'bool', 'true', 'false']);
 function escIdent(name) {
-  return String(name).replace(/[^A-Za-z0-9_]/g, '_');
+  const s = String(name).replace(/[^A-Za-z0-9_]/g, '_');
+  return C_KEYWORDS.has(s) ? `${s}_` : s;
 }
 
 /** A C string literal body: the one place escaping happens. */
@@ -63,7 +72,8 @@ function cTypeOf(type, what) {
   if (type.base === 'real') return 'double';
   if (type.base === 'int') return 'int64_t';
   if (type.base === 'bool') return 'bool';
-  if (type.base === 'enum') return 'const char *';
+  if (type.base === 'enum' || type.base === 'string') return 'const char *';
+  if (type.base === 'void') return 'void';
   throw new Error(`codegen: the C backend cannot represent ${what} of type '${type.base}'`);
 }
 
@@ -149,135 +159,292 @@ export function compileC(ast, options = {}) {
     return plans?.some((plan) => plan.cacheable) ? plans : null;
   };
 
-  // ---- expression printers (IR nodes only) ----
-  const profileOf = (decl) => decl.profile;
+  // ---- typed expression and statement emission (IR nodes) ----
+  // One printer serves searches (constraints/objectives over cfg/profile)
+  // and fn bodies (locals/parameters): the context says which identifiers
+  // exist. Types come from the IR (`node.t`), so an int stays int64_t and a
+  // real is double, exactly as the Rust printer decides from the same
+  // records; `/` is always real division (the language types int/int as
+  // real), `%` is integer-only (the checker admits no other form).
+  //
+  // Bindings carry their C name explicitly: a `let` that shadows an outer
+  // binding (legal in the language and in Rust, illegal as a C
+  // redeclaration in one scope) gets a fresh suffixed name, and its
+  // initializer is emitted against the outer binding first — the order
+  // both the language and Rust evaluate it in.
+  const fnDecls = m.transforms || [];
+  const fnByName = new Map(fnDecls.map((t) => [t.name, t]));
+  let stmtUniq = 0;
 
-  function num(node, decl) {
+  // Fixed-size arrays are value types: a struct wrapping the elements, so
+  // parameters, locals and returns copy exactly as the Rust backend's
+  // arrays do (assignment and index-assignment mutate the local copy).
+  const arrayTypedefs = new Map(); // canonical type key -> typedef name
+  const arrayTypedefLines = [];
+  function arrayTypeKey(t) {
+    if (t.base === 'array') return `array[${arrayTypeKey(t.elem)};${t.size}]`;
+    return `${t.base}${t.name ? `:${t.name}` : ''}`;
+  }
+  function arrayTypedef(t) {
+    const key = arrayTypeKey(t);
+    const existing = arrayTypedefs.get(key);
+    if (existing) return existing;
+    const name = `EigArr_${arrayTypedefs.size}`;
+    arrayTypedefs.set(key, name);
+    const elemC = t.elem.base === 'array' ? arrayTypedef(t.elem) : cTypeOf(t.elem, 'array element');
+    arrayTypedefLines.push(`typedef struct { ${elemC} v[${t.size}]; } ${name};`);
+    return name;
+  }
+  function cTypeOfFull(type, what) {
+    if (!type) throw new Error(`codegen: ${what} has no type in the IR`);
+    if (type.base === 'array') return arrayTypedef(type);
+    return cTypeOf(type, what);
+  }
+  function bindName(ctx, name) {
+    // The C name for a new binding of `name` in this scope: the plain name
+    // unless an outer binding is being shadowed, then a suffixed fresh one.
+    const base = escIdent(name);
+    if (!ctx.locals.has(name)) return base;
+    const n = (ctx.counters.get(name) || 1) + 1;
+    ctx.counters.set(name, n);
+    return `${base}__${n}`;
+  }
+  function localCName(ctx, name, what) {
+    const b = ctx.locals.get(name);
+    if (!b) throw new Error(`codegen: ${what} '${name}' has no C lowering in this position`);
+    return b.cname;
+  }
+
+  function printHelperFor(t) {
+    switch (t?.base) {
+      case 'int': return 'eig_print_int';
+      case 'real': return 'eig_print_double';
+      case 'bool': return 'eig_print_bool';
+      case 'enum': case 'string': return 'eig_print_string';
+      default: throw new Error(`codegen: print of a '${t?.base || '?'}' value has no C lowering`);
+    }
+  }
+
+  function emitBinary(node, ctx) {
+    const op = node.op;
+    const lt = node.lt;
+    const rt = node.rt;
+    if (op === '&&' || op === '||') {
+      return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
+    }
+    if (op === '%') {
+      if (!(lt && lt.base === 'int' && rt && rt.base === 'int')) {
+        throw new Error("codegen: '%' on non-integer operands has no C lowering");
+      }
+      return `(${emitExpr(node.l, ctx)} % ${emitExpr(node.r, ctx)})`;
+    }
+    if (['<', '<=', '>', '>=', '==', '!='].includes(op)) {
+      // Enum and string operands compare as strings; the IR says which, and
+      // the C form follows from it rather than from a guess about the operand.
+      if ((op === '==' || op === '!=') && (lt?.base === 'enum' || lt?.base === 'string' || rt?.base === 'enum' || rt?.base === 'string')) {
+        return `(strcmp(${emitExpr(node.l, ctx)}, ${emitExpr(node.r, ctx)}) ${op === '==' ? '==' : '!='} 0)`;
+      }
+      if (lt?.base === 'int' && rt?.base === 'int') return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
+      if (lt?.base === 'bool' && rt?.base === 'bool') return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
+      return `((double)(${emitExpr(node.l, ctx)}) ${op} (double)(${emitExpr(node.r, ctx)}))`;
+    }
+    if (op === '/') return `((double)(${emitExpr(node.l, ctx)}) / (double)(${emitExpr(node.r, ctx)}))`;
+    if (['+', '-', '*'].includes(op)) {
+      if (lt?.base === 'int' && rt?.base === 'int') return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
+      return `((double)(${emitExpr(node.l, ctx)}) ${op} (double)(${emitExpr(node.r, ctx)}))`;
+    }
+    throw new Error(`codegen: operator '${op}' has no C lowering`);
+  }
+
+  function emitBuiltin(node, ctx) {
+    const name = node.name;
+    const a = () => emitExpr(node.args[0], ctx);
+    const b = () => emitExpr(node.args[1], ctx);
+    const at = node.args[0]?.t?.base;
+    switch (name) {
+      case 'abs': return at === 'int' ? `eig_iabs(${a()})` : `fabs(${a()})`;
+      case 'min': return at === 'int' ? `eig_imin(${a()}, ${b()})` : `eig_min(${a()}, ${b()})`;
+      case 'max': return at === 'int' ? `eig_imax(${a()}, ${b()})` : `eig_max(${a()}, ${b()})`;
+      case 'sqrt': return `sqrt(${a()})`;
+      case 'floor': return `((int64_t)floor(${a()}))`;
+      case 'ceil': return `((int64_t)ceil(${a()}))`;
+      case 'sin': return `sin(${a()})`;
+      case 'cos': return `cos(${a()})`;
+      case 'exp': return `exp(${a()})`;
+      case 'log': return `log(${a()})`;
+      case 'pow': {
+        // Repeated multiplication for a literal integer exponent, matching
+        // the Rust backend's powi path (see eig_powi in the preamble).
+        const k = foldedNumber(node.args[1]);
+        if (k !== null && Number.isInteger(k) && Math.abs(k) <= 64) return `eig_powi(${a()}, ${k})`;
+        throw new Error('codegen: pow in C needs a literal integer exponent (|n| <= 64)');
+      }
+      case 'print': return `${printHelperFor(node.args[0]?.t)}(${a()})`;
+      default:
+        throw new Error(`codegen: builtin '${name}' has no C lowering`);
+    }
+  }
+
+  function emitExpr(node, ctx) {
     switch (node.k) {
       case 'num': {
         const t = node.t || {};
-        if (t.base === 'int' || (Number.isInteger(node.v) && t.dimension === undefined)) {
-          return `((double)${Number.isInteger(node.v) ? `${node.v}LL` : cDouble(node.v)})`;
-        }
-        return `((double)${cDouble(node.v)})`;
+        if (t.base === 'int' && Number.isInteger(node.v)) return `${node.v}LL`;
+        return cDouble(node.v);
       }
-      case 'const': return '((double)M_PI)';
-      case 'cast': return num(node.e, decl);
-      case 'convert': {
-        if (!Number.isFinite(node.factor)) throw new Error('codegen: unit conversion factor is not finite');
-        return `((${num(node.e, decl)}) * ${cDouble(node.factor)})`;
+      case 'bool': return node.v ? 'true' : 'false';
+      case 'str': return `"${cString(node.v ?? '')}"`;
+      case 'enumlit': return `"${cString(node.variant)}"`;
+      case 'const': {
+        if ((node.name || 'PI') === 'PI') return 'EIG_PI';
+        throw new Error(`codegen: constant '${node.name}' has no C lowering`);
       }
-      case 'unary':
-        if (node.op === '-') return `(-(${num(node.e, decl)}))`;
-        throw new Error(`codegen: unary '${node.op}' has no C lowering`);
-      case 'binary': {
-        const op = node.op;
-        if (op === '%') {
-          // Integer remainder: exact in both languages when both sides are
-          // integers, which is the only form the checker admits.
-          if (!(node.lt && node.lt.base === 'int' && node.rt && node.rt.base === 'int')) {
-            throw new Error("codegen: '%' on non-integer operands has no C lowering");
-          }
-          return `((double)(${intExpr(node.l, decl)} % ${intExpr(node.r, decl)}))`;
-        }
-        if (['+', '-', '*', '/'].includes(op)) {
-          return `((${num(node.l, decl)}) ${op} (${num(node.r, decl)}))`;
-        }
-        throw new Error(`codegen: operator '${op}' has no C lowering in an arithmetic position`);
-      }
+      case 'ident': return localCName(ctx, node.name, 'identifier');
       case 'field': {
         const obj = node.obj;
-        if (obj && obj.k === 'ident' && obj.name === 'cfg') {
-          return `((double)cfg->${escIdent(node.name)})`;
+        if (obj && obj.k === 'ident' && ctx.locals.has(obj.name)) {
+          // A record field on a local: record declarations are refused by
+          // name at the support walk, so this is unreachable for a program
+          // that reaches emission; say so rather than guess.
+          throw new Error(`codegen: field access '.${node.name}' has no C lowering`);
         }
-        if (obj && obj.k === 'ident' && obj.name === 'profile') {
-          if (!profileOf(decl)) throw new Error(`codegen: objective reads profile.${node.name} but the search declares no profile`);
-          return `((double)profile.${escIdent(node.name)})`;
+        if (obj && obj.k === 'ident' && (obj.name === 'cfg' || obj.name === 'profile') && ctx.decl) {
+          if (obj.name === 'profile' && !ctx.decl.profile) throw new Error(`codegen: objective reads profile.${node.name} but the search declares no profile`);
+          // Integer dimensions stay int64_t (so modulo, indexing and int
+          // arithmetic see integers), enum dimensions stay strings, real
+          // dimensions are doubles.
+          const base = obj.name === 'cfg' ? `cfg->${escIdent(node.name)}` : `profile.${escIdent(node.name)}`;
+          return node.t?.base === 'real' ? `((double)${base})` : base;
         }
         throw new Error(`codegen: field access '.${node.name}' has no C lowering`);
       }
-      case 'builtin': {
-        const name = node.name;
-        const a = () => num(node.args[0], decl);
-        const b = () => num(node.args[1], decl);
-        switch (name) {
-          case 'abs': return `fabs(${a()})`;
-          case 'min': return `eig_min(${a()}, ${b()})`;
-          case 'max': return `eig_max(${a()}, ${b()})`;
-          case 'sqrt': return `sqrt(${a()})`;
-          case 'floor': return `((double)((int64_t)floor(${a()})))`;
-          case 'ceil': return `((double)((int64_t)ceil(${a()})))`;
-          case 'sin': return `sin(${a()})`;
-          case 'cos': return `cos(${a()})`;
-          case 'exp': return `exp(${a()})`;
-          case 'log': return `log(${a()})`;
-          case 'pow': {
-            const k = foldedNumber(node.args[1]);
-            if (k !== null && Number.isInteger(k) && Math.abs(k) <= 64) return `eig_powi(${a()}, ${k})`;
-            throw new Error('codegen: pow in C needs a literal integer exponent (|n| <= 64)');
-          }
-          default:
-            throw new Error(`codegen: builtin '${name}' has no C lowering`);
-        }
+      case 'cast': {
+        const inner = emitExpr(node.e, ctx);
+        const from = node.e.t?.base;
+        const to = node.t?.base;
+        if (to === 'real' && from === 'int') return `((double)${inner})`;
+        if (to === 'int' && from === 'real') return `((int64_t)${inner})`;
+        return inner;
       }
-      default:
-        throw new Error(`codegen: '${node.k}' has no C lowering in an arithmetic position`);
+      case 'convert': {
+        if (!Number.isFinite(node.factor)) throw new Error('codegen: unit conversion factor is not finite');
+        return `((${emitExpr(node.e, ctx)}) * ${cDouble(node.factor)})`;
+      }
+      case 'unary': {
+        if (node.op === '-') return `(-(${emitExpr(node.e, ctx)}))`;
+        if (node.op === '!') return `(!${emitExpr(node.e, ctx)})`;
+        throw new Error(`codegen: unary '${node.op}' has no C lowering`);
+      }
+      case 'binary': return emitBinary(node, ctx);
+      case 'builtin': return emitBuiltin(node, ctx);
+      case 'call': {
+        if (!fnByName.has(node.name)) throw new Error(`codegen: call to unknown function '${node.name}' in the C backend`);
+        const args = (node.args || []).map((arg) => emitExpr(arg, ctx)).join(', ');
+        return `eig_fn_${escIdent(node.name)}(${args})`;
+      }
+      case 'index': return `${emitExpr(node.obj, ctx)}.v[${emitExpr(node.idx, ctx)}]`;
+      case 'arraylit': {
+        const elems = node.elems || [];
+        const elemType = node.t?.elem || elems[0]?.t;
+        if (!elemType) throw new Error('codegen: array literal without an element type in the C backend');
+        const td = arrayTypedef({ base: 'array', elem: elemType, size: node.t?.size ?? elems.length });
+        const parts = elems.map((e, i) => `.v[${i}] = ${emitExpr(e, ctx)}`);
+        return `((${td}){ ${parts.join(', ')} })`;
+      }
+      case 'print': return `${printHelperFor(node.e.t)}(${emitExpr(node.e, ctx)})`;
+      case 'recordlit': throw new Error('codegen: record literals have no C lowering (record declarations are refused by name)');
+      case 'range': throw new Error('codegen: a range value has no C lowering outside a for-loop');
+      default: throw new Error(`codegen: '${node.k}' has no C lowering`);
     }
   }
 
-  function intExpr(node, decl) {
-    if (node.k === 'num' && Number.isInteger(node.v)) return `${node.v}LL`;
-    if (node.k === 'field') {
-      const obj = node.obj;
-      if (obj && obj.k === 'ident' && obj.name === 'cfg') return `cfg->${escIdent(node.name)}`;
-      if (obj && obj.k === 'ident' && obj.name === 'profile') return `profile.${escIdent(node.name)}`;
-    }
-    if (node.k === 'cast') return intExpr(node.e, decl);
-    if (node.k === 'binary' && ['+', '-', '*', '%'].includes(node.op)) {
-      return `(${intExpr(node.l, decl)} ${node.op} ${intExpr(node.r, decl)})`;
-    }
-    throw new Error(`codegen: '${node.k}' has no integer C lowering`);
+  function emitBlock(stmts, ctx, depth, out) {
+    // A block's lets do not leak: each block emits against a copy of the
+    // binding map (the rename counters stay shared, so names stay unique
+    // across the whole function body).
+    const inner = { decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters };
+    for (const s of stmts || []) emitStmt(s, inner, depth, out);
   }
 
-  function cond(node, decl) {
+  function emitStmt(node, ctx, depth, out) {
+    const pad = '    '.repeat(depth);
     switch (node.k) {
-      case 'bool': return node.v ? 'true' : 'false';
-      case 'unary':
-        if (node.op === '!') return `(!${cond(node.e, decl)})`;
-        throw new Error(`codegen: unary '${node.op}' has no C lowering in a condition`);
-      case 'binary': {
-        const op = node.op;
-        if (['<', '<=', '>', '>=', '==', '!='].includes(op)) {
-          if (node.lt && node.lt.base === 'int' && node.rt && node.rt.base === 'int'
-              && op !== '==' && op !== '!=') {
-            return `(${intExpr(node.l, decl)} ${op} ${intExpr(node.r, decl)})`;
-          }
-          if (op === '==' || op === '!=') {
-            // Enum variants compare as strings; numbers compare as doubles. The
-            // IR says which, and the C type follows from it rather than from a
-            // guess about the operand.
-            if (node.lt && node.lt.base === 'enum') return `(strcmp(${enumExpr(node.l, decl)}, ${enumExpr(node.r, decl)}) ${op === '==' ? '==' : '!='} 0)`;
-            if (node.lt && node.lt.base === 'int' && node.rt && node.rt.base === 'int') {
-              return `(${intExpr(node.l, decl)} ${op} ${intExpr(node.r, decl)})`;
-            }
-            return `((${num(node.l, decl)}) ${op} (${num(node.r, decl)}))`;
-          }
-          return `((${num(node.l, decl)}) ${op} (${num(node.r, decl)}))`;
+      case 'let': {
+        const code = emitExpr(node.e, ctx);
+        const cname = bindName(ctx, node.name);
+        ctx.locals.set(node.name, { t: node.t, cname });
+        out.push(`${pad}${cTypeOfFull(node.t, `let '${node.name}'`)} ${cname} = ${code};`);
+        return;
+      }
+      case 'assign': {
+        out.push(`${pad}${localCName(ctx, node.name, 'assignment target')} = ${emitExpr(node.e, ctx)};`);
+        return;
+      }
+      case 'indexassign': {
+        // Index and value may both read the array being written
+        // (`a[0] = a[1] + 1`), and C leaves that evaluation order
+        // unspecified: evaluate both into temporaries first, as the Rust
+        // backend does through eig_index_set.
+        const id = stmtUniq++;
+        const vt = cTypeOfFull(node.e.t, 'assigned value');
+        out.push(`${pad}{ int64_t __es_i_${id} = ${emitExpr(node.idx, ctx)}; ${vt} __es_v_${id} = ${emitExpr(node.e, ctx)}; ${localCName(ctx, node.name, 'index-assignment target')}.v[__es_i_${id}] = __es_v_${id}; }`);
+        return;
+      }
+      case 'expr': {
+        out.push(`${pad}${emitExpr(node.e, ctx)};`);
+        return;
+      }
+      case 'print': {
+        out.push(`${pad}${printHelperFor(node.e.t)}(${emitExpr(node.e, ctx)});`);
+        return;
+      }
+      case 'return': {
+        out.push(node.e ? `${pad}return ${emitExpr(node.e, ctx)};` : `${pad}return;`);
+        return;
+      }
+      case 'if': {
+        out.push(`${pad}if (${emitExpr(node.test, ctx)}) {`);
+        emitBlock(node.then, ctx, depth + 1, out);
+        if (node.else && node.else.length > 0) {
+          out.push(`${pad}} else {`);
+          emitBlock(node.else, ctx, depth + 1, out);
         }
-        if (op === '&&') return `(${cond(node.l, decl)} && ${cond(node.r, decl)})`;
-        if (op === '||') return `(${cond(node.l, decl)} || ${cond(node.r, decl)})`;
-        throw new Error(`codegen: operator '${op}' has no C lowering in a condition`);
+        out.push(`${pad}}`);
+        return;
+      }
+      case 'while': {
+        out.push(`${pad}while (${emitExpr(node.test, ctx)}) {`);
+        emitBlock(node.body, ctx, depth + 1, out);
+        out.push(`${pad}}`);
+        return;
+      }
+      case 'for': {
+        if (node.iter?.k !== 'range') {
+          throw new Error('codegen: for-loop over a non-range value is not supported by the C backend');
+        }
+        // Inclusive range, ascending or descending as the Rust backend's
+        // `lo..=hi` / `(hi..=lo).rev()`: bounds are evaluated once into
+        // temporaries, the loop variable is bound fresh per iteration (so a
+        // write to it in the body cannot disturb the iteration), and the
+        // advance is guarded so the final step cannot overflow past hi.
+        const id = stmtUniq++;
+        const inner = { decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters };
+        const varCName = bindName(inner, node.name);
+        inner.locals.set(node.name, { t: { base: 'int' }, cname: varCName });
+        out.push(`${pad}{ int64_t __es_lo_${id} = ${emitExpr(node.iter.lo, ctx)}; int64_t __es_hi_${id} = ${emitExpr(node.iter.hi, ctx)};`);
+        out.push(`${pad}  int64_t __es_step_${id} = __es_lo_${id} <= __es_hi_${id} ? 1 : -1;`);
+        out.push(`${pad}  for (int64_t __es_cur_${id} = __es_lo_${id}; ; __es_cur_${id} += __es_step_${id}) {`);
+        out.push(`${pad}    int64_t ${varCName} = __es_cur_${id};`);
+        for (const s of node.body || []) emitStmt(s, inner, depth + 2, out);
+        out.push(`${pad}    if (__es_cur_${id} == __es_hi_${id}) break;`);
+        out.push(`${pad}  } }`);
+        return;
       }
       default:
-        throw new Error(`codegen: '${node.k}' has no C lowering in a condition`);
+        throw new Error(`codegen: cannot lower statement kind '${node.k}' in the C backend`);
     }
   }
 
-  function enumExpr(node, decl) {
-    if (node.k === 'enumlit') return `"${cString(node.variant)}"`;
-    if (node.k === 'field') return `cfg->${escIdent(node.name)}`;
-    throw new Error(`codegen: '${node.k}' is not an enum value in C`);
-  }
 
   // ---- preamble ----
   lines.push('/* Generated by Eigenstate (C backend). Do not edit. */');
@@ -287,6 +454,8 @@ export function compileC(ast, options = {}) {
   lines.push('#include <math.h>');
   lines.push('#include <stdint.h>');
   lines.push('#include <stdbool.h>');
+  // M_PI is not exposed under -std=c99 on glibc, so the constant is ours.
+  lines.push('#define EIG_PI 3.14159265358979323846');
   lines.push('');
   lines.push('static double eig_min(double a, double b) { return a < b ? a : b; }');
   lines.push('static double eig_max(double a, double b) { return a > b ? a : b; }');
@@ -312,6 +481,53 @@ export function compileC(ast, options = {}) {
   lines.push('    int c = (a < b) ? -1 : ((a > b) ? 1 : 0);');
   lines.push('    return maximize ? -c : c;');
   lines.push('}');
+  lines.push('static int64_t eig_iabs(int64_t a) { return a < 0 ? -a : a; }');
+  lines.push('static int64_t eig_imin(int64_t a, int64_t b) { return a < b ? a : b; }');
+  lines.push('static int64_t eig_imax(int64_t a, int64_t b) { return a > b ? a : b; }');
+  // `print` values, mirroring the Rust backend's Display: integers decimal,
+  // booleans true/false, strings raw, reals as the shortest decimal that
+  // round-trips, in positional notation (never an exponent). Each helper
+  // returns its argument, so print works as a statement and as a value —
+  // the same shape as the Rust printer's builtin.
+  lines.push('static int64_t eig_print_int(int64_t v) { printf("%lld\\n", (long long)v); return v; }');
+  lines.push('static bool eig_print_bool(bool v) { fputs(v ? "true\\n" : "false\\n", stdout); return v; }');
+  lines.push('static const char *eig_print_string(const char *v) { fputs(v, stdout); fputc(\'\\n\', stdout); return v; }');
+  lines.push('static double eig_print_double(double v) {');
+  lines.push('    char tmp[64];');
+  lines.push('    if (!isfinite(v)) { fputs(v != v ? "NaN\\n" : (v < 0 ? "-inf\\n" : "inf\\n"), stdout); return v; }');
+  lines.push('    if (v == 0.0) { fputs(signbit(v) ? "-0\\n" : "0\\n", stdout); return v; }');
+  lines.push('    int prec;');
+  lines.push('    for (prec = 1; prec <= 17; prec++) {');
+  lines.push('        snprintf(tmp, sizeof tmp, "%.*g", prec, v);');
+  lines.push('        if (strtod(tmp, NULL) == v) break;');
+  lines.push('    }');
+  lines.push("    char *epos = strchr(tmp, 'e');");
+  lines.push("    if (!epos) { fputs(tmp, stdout); fputc('\\n', stdout); return v; }");
+  lines.push('    int exp10 = atoi(epos + 1);');
+  lines.push('    char digits[40]; int ndig = 0; int point = 0; int seen_dot = 0;');
+  lines.push("    for (char *q = tmp; q < epos; q++) {");
+  lines.push("        if (*q == '-' || *q == '+') continue;");
+  lines.push("        if (*q == '.') { seen_dot = 1; point = ndig; continue; }");
+  lines.push('        digits[ndig++] = *q;');
+  lines.push('    }');
+  lines.push('    if (!seen_dot) point = ndig;');
+  lines.push('    int intdigits = point + exp10;');
+  lines.push("    if (tmp[0] == '-') fputc('-', stdout);");
+  lines.push('    if (intdigits <= 0) {');
+  lines.push('        fputs("0.", stdout);');
+  lines.push("        for (int i = 0; i < -intdigits; i++) fputc('0', stdout);");
+  lines.push('        for (int i = 0; i < ndig; i++) fputc(digits[i], stdout);');
+  lines.push('    } else if (intdigits >= ndig) {');
+  lines.push('        for (int i = 0; i < ndig; i++) fputc(digits[i], stdout);');
+  lines.push("        for (int i = ndig; i < intdigits; i++) fputc('0', stdout);");
+  lines.push('    } else {');
+  lines.push('        for (int i = 0; i < intdigits; i++) fputc(digits[i], stdout);');
+  lines.push("        fputc('.', stdout);");
+  lines.push('        for (int i = intdigits; i < ndig; i++) fputc(digits[i], stdout);');
+  lines.push('    }');
+  lines.push("    fputc('\\n', stdout);");
+  lines.push('    return v;');
+  lines.push('}');
   lines.push('');
 
   // ---- profiles ----
@@ -332,6 +548,53 @@ export function compileC(ast, options = {}) {
     lines.push(`static ${tname} eig_profile_${escIdent(prof.name)}(void) { ${tname} p = { ${inits} }; return p; }`);
   }
   if (m.profiles.length > 0) lines.push('');
+
+  // ---- functions ----
+  // Every array type the module mentions gets its typedef before any
+  // prototype or body uses it (the walk is deterministic, so the numbering
+  // is too). Prototypes come first so calls may recurse and routines may
+  // be mutually recursive, as the Rust backend allows.
+  (function prescanArrays(node) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(prescanArrays); return; }
+    if (node.base === 'array' && node.elem && Number.isInteger(node.size)) arrayTypedef(node);
+    Object.values(node).forEach(prescanArrays);
+  })(m);
+  if (arrayTypedefLines.length > 0) { lines.push(...arrayTypedefLines, ''); }
+  const fnSignature = (tr) => {
+    const retC = !tr.returns || tr.returns.base === 'void'
+      ? 'void' : cTypeOfFull(tr.returns, `return type of '${tr.name}'`);
+    const params = (tr.parameters || [])
+      .map((pp) => `${cTypeOfFull(pp.type, `parameter '${pp.name}' of '${tr.name}'`)} ${escIdent(pp.name)}`)
+      .join(', ');
+    return { retC, params: params || 'void' };
+  };
+  for (const tr of fnDecls) {
+    const { retC, params } = fnSignature(tr);
+    lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}(${params});`);
+  }
+  if (fnDecls.length > 0) lines.push('');
+  for (const tr of fnDecls) {
+    if (tr.memoized) {
+      // Unreachable through the front door (the support walk refuses
+      // @derive Memo for this backend by name); kept so a bypassed walk
+      // still fails by name rather than silently recomputing.
+      throw new Error(`codegen: memoized function '${tr.name}' (@derive Memo) has no C lowering`);
+    }
+    const { retC, params } = fnSignature(tr);
+    lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}(${params}) {`);
+    const ctx = {
+      decl: null,
+      locals: new Map((tr.parameters || []).map((pp) => [pp.name, { t: pp.type, cname: escIdent(pp.name) }])),
+      counters: new Map(),
+    };
+    emitBlock(tr.body, ctx, 1, lines);
+    if (retC !== 'void' && tr.body?.[tr.body.length - 1]?.k !== 'return') {
+      lines.push(`    exit(2); /* fallthrough in '${tr.name}' */`);
+    }
+    lines.push('}');
+    lines.push('');
+  }
 
   // ---- spaces and their sample lists ----
   const dimLists = new Map(); // space -> [{name, values, type}]
@@ -372,12 +635,12 @@ export function compileC(ast, options = {}) {
       const c = constraints.get(cname);
       if (!c) throw new Error(`codegen: unknown constraint '${cname}'`);
       c.predicates.forEach((pred, k) => {
-        lines.push(`static bool ${constraintFn(idx, cname, ci, k)}(const ${structName} *cfg${profArg}) { return ${cond(pred, decl)}; }`);
+        lines.push(`static bool ${constraintFn(idx, cname, ci, k)}(const ${structName} *cfg${profArg}) { return ${emitExpr(pred, { decl, locals: new Map(), counters: new Map() })}; }`);
       });
       lines.push(`static bool eig_constraint_${idx}_${ci}(const ${structName} *cfg${profArg}) { return ${c.predicates.map((_, k) => `${constraintFn(idx, cname, ci, k)}(cfg${decl.profile ? ', profile' : ''})`).join(' && ') || 'true'}; }`);
     });
     decl.objectives.forEach((o, j) => {
-      lines.push(`static double eig_objective_${idx}_${j}(const ${structName} *cfg${profArg}) { return ${num(o.expr, decl)}; }`);
+      lines.push(`static double eig_objective_${idx}_${j}(const ${structName} *cfg${profArg}) { return ${emitExpr(o.expr, { decl, locals: new Map(), counters: new Map() })}; }`);
     });
     lines.push('');
   });
@@ -747,6 +1010,7 @@ export function compileC(ast, options = {}) {
 
   // ---- main ----
   lines.push('int main(void) {');
+  if (fnByName.has('main')) lines.push('    eig_fn_main();');
   searches.forEach((decl, idx) => {
     lines.push(`    eig_search_${idx}();`);
   });
