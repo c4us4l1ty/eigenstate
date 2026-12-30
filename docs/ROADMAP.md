@@ -70,7 +70,7 @@ flowchart LR
 | **M3 — Universal incremental** (“compute only what changed”) | ≥10× fewer recomputed nodes on a *real* workload (target); reuse counters in evidence | **Partial, framing demoted:** I2 slice 1 (constraint pruning) shipped experimentally — 32× nodes on a derived workload, **1.0× on canonical orbital; the pre-registered <2× falsifier fired** (ARCH §8). Slice 3 (demand-driven causal recomputation) unbuilt | Node-level memo (slice 2); slice 3 only when Experiments B/C show real locality; cross-workload harness via F1 |
 | **M4 — Laws & obligations** | `quantity`/`budget`/`law` enforced; one invariant drives a search; contracts discharge beyond runtime checks | **Partial:** quantity/budget/law shipped; contract runtime-checked in both engines; interval discharge fragment shipped for branched arithmetic (`src/discharge.mjs`) | **F6 effect totality**; path-sensitive/call-graph discharge only behind a workload the fragment cannot decide (§10 Q3) |
 | **M5 — Representation evolution** | One *structural* realization beats every hand-written candidate on the declared objective, carrying a witness | **Partial:** witness schema, promotion gate (I7), Cartesian↔elements pair with shipped verifier done; **first structural candidate landed 2026-12-30** — `examples/structural_partition.es` + `src/structural.mjs` (`npm run structural:gate`, `tests/structural_gate.test.mjs`): the search returns a 3×3 cell partition at 446 counted work against hand-written candidates at 666 and 672, with a 3.6e-15 differential against a 1e-9 tolerance and a box-margin safety argument; the judge fails closed and shows the witness *discriminates* (widening the kernel past the box cutoff moves the winner and drops admissible 6 → 3). **Exit gate open:** I4 asks for three workloads; journal integration needs a second named verifier | **F3 fidelity morphism with ε**; structural workloads two and three (the spatial-partition and sparse-interaction shapes Experiment A/C name) |
-| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation) | L2 operator evolution gated on a second L1-style exit; knowledge-base fields at the second admitted discovery |
+| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation). **L2 slice 1 landed 2026-12-30** (`bench/evolution_operators.mjs`): the operator policy is evolved — the uniform baseline reaches rk4@1000 in 18 evaluations, the adapted `[6, 1, 1]` reaches rk4@500 in 14 — with L2's exit test (two workloads) unmet and reported as such | L2 workload two (a second payload for the loop), L3 only under versioned invariant meta-constraints; knowledge-base fields at the second admitted discovery |
 | **M7 — Open-ended evolution** | Sustained novelty under fixed rules (heredity, variation, selection, isolation, novelty measure) | **Not started; no completion date promised** | Capability-isolated organism execution + novelty measure; L2–L4 only behind L1 evidence (FRONTIER App. A.1) |
 
 ### Live falsifiers (pre-registered; if triggered, the claim is withdrawn, not reworded — ARCH §16)
@@ -293,9 +293,33 @@ flowchart LR
    seed across runs and execution modes. Journal semantics stays invariant
    across realization promotions (position at 1e-6 km rounding — the
    promotion rule); loop dedup/novelty use exact behaviour digests.
-   L1's exit has now occurred once, so L2 is ungated in principle but
-   remains unbuilt; knowledge-base validity/failure fields still await
-   their trigger.
+   L1's exit has now occurred once, so L2 is ungated in principle;
+   **L2 slice 1 landed 2026-12-30** (`bench/evolution_operators.mjs`,
+   `npm run evolution:operators`, `tests/evolution_operators.test.mjs` in the
+   full suite): the operator *policy* is evolved instead of the operator set
+   being fixed. One policy = one integer weight per typed operator; L1's
+   author-written choice is the uniform `[1, 1, 1]`. Each meta-generation is a
+   complete L1 run with the same seed, budget, workload and admission rule —
+   only the weights differ — so L2 cannot touch the objective, the admissible
+   set, the fitness ordering or the seeds (L3's territory, still gated).
+   Adaptation is declared and integer-valued: an admission credits its
+   operator with the relative fitness improvement over its parent
+   ((parent.steps − child.steps)/parent.steps), weights move
+   credit-proportionally (`α = 2`, spread 3), stay within `[1, 6]` each and
+   `≤ 12` total, and **no operator is ever extinguished** (a policy that could
+   delete an operator can lock itself out of the only mutation that would have
+   helped, and this loop has no mechanism to notice). No credit anywhere means
+   no signal: the policy does not move.
+   *Measured (default budget, seed 0xC0FFEE):* the uniform baseline reaches
+   rk4@1000 in 18 evaluations; the adapted policy `[6, 1, 1]` reaches
+   **rk4@500 in 14** — a strictly better incumbent for fewer evaluations.
+   *Exit test for L2 (stated in the driver):* on ≥ 2 declared workloads an
+   adapted policy reaches the baseline's incumbent for strictly fewer
+   evaluations or a strictly better incumbent for the same budget, and the
+   policy is one no author wrote. This slice declares **one** workload, so the
+   driver reports `exit_test_met: false` whatever the numbers say — and the
+   ROADMAP row keeps L2 marked implemented-and-measured, not claimed.
+   Knowledge-base validity/failure fields still await their trigger.
 
 **Substrate strategy (settled 2026-12-30, assessment final decision):
 B now, A as the long-term direction.** *Immediate (B, heterogeneous):*
