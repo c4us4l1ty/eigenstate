@@ -459,7 +459,10 @@ eigenstate {
   evidence (`cost_model` at search level, and per objective in ESIR).
 
 The flagship example's `work_model` counts one unit per Newton iteration and
-four per RK4 step and is labelled `calibration: "none"`. The Crucible reports
+four per RK4 step and is labelled `calibration: "affine-held-out"`, carrying
+its measurement provenance (`measured_on`/`method`/`samples`/`uncertainty`):
+an affine wall-time calibration on a named machine/backend, checked on
+disjoint held-out candidates; it is not an energy calibration. The Crucible reports
 propagator counts and wall-clock times in separate sections — and, with
 `--out <file>`, as separate T/B/V/P dimensions in a machine-readable JSON
 results record, with M and E explicitly not measured by that driver; no
@@ -1054,10 +1057,11 @@ sample, or dependency manifest is reported as unavailable, never as zero.
 `footprint.manifest_availability` distinguishes an omitted or unavailable
 manifest from an explicitly empty manifest; a definition that needs an
 unavailable manifest has `status: "unavailable"` and `bytes: null`.
-These are local observations, not an energy measurement, a portability claim,
-or a calibrated orbital cost model. The separate `npm run calibrate:orbital`
-benchmark provides per-candidate timing calibration evidence without changing
-that declaration; the canonical calibrated-model gate remains separate.
+These are local observations, not an energy measurement or a portability
+claim. The separate `npm run calibrate:orbital` benchmark provides the
+per-candidate timing evidence behind the flagship declaration's calibration
+(§4.3); other workloads remain uncalibrated until measured, and no energy
+claim is made anywhere.
 
 ### Numerical semantics (the v0.2 baseline)
 

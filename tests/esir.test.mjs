@@ -252,7 +252,10 @@ test('esir: the flagship example exposes its cost model and sampled guarantee', 
   const ir = esirOf(src, { source: 'orbital_design.es' });
   const s = ir.module.searches[0];
   assert.equal(s.objectives[0].costModel, 'work_model');
-  assert.equal(s.objectives[0].calibration, 'none');
+  // The flagship's work_model is calibrated against measured wall time
+  // (provenance pinned in tests/cost_calibration.test.mjs).
+  assert.equal(s.objectives[0].calibration, 'affine-held-out');
+  assert.equal(s.objectives[0].samples, 297);
   assert.equal(s.guarantee, 'optimal_over_sampled_points');
   assert.equal(ir.status['cost:work_model'], STATUS.REGISTERED);
   // the propagator stack is memoized and purity-checked
