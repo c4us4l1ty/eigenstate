@@ -233,7 +233,7 @@ construction**, not clocked-and-dense:
   threshold crossing" and neuromorphic AER.
 - A computation is a **set of transformations** (`transform`) applied to
   `state`; the runtime schedules only the affected subgraph (mechanism 7 +
-  the VISION's dependency-aware computation).
+  ARCHITECTURE-v1 I2's dependency-aware (causal) computation).
 - `event` / `spike` primitives let programs express sparse, asynchronous
   signaling directly, targetable at neuromorphic hardware.
 
@@ -242,7 +242,7 @@ construction**, not clocked-and-dense:
 Data movement is the real energy cost. Eigenstate should make **locality an
 explicit, optimizable property**:
 
-- `region` / `layout` declarations (from the VISION's memory-as-resource)
+- `region` / `layout` declarations (from ARCHITECTURE-v1 §11's memory-and-layout model)
   specify co-location of data and compute — the neuromorphic principle.
 - The design-space engine **searches data layouts** (AoS vs SoA vs local
   buffers vs GPU buffers) against a target, minimizing movement.
@@ -261,7 +261,7 @@ The compiler can target it at GPU (one thread per cell) or neuromorphic
 
 ### 4.5 Fidelity types — allocate energy by significance (mechanism 10)
 
-The VISION's `Fidelity<M, ε, D>` is the language-level expression of "spend
+The `tolerance ε` numeric contract (ARCHITECTURE-v1 §8 I3) is the language-level expression of "spend
 energy only where it matters." Combined with sparsity, it lets the
 design-space engine choose low-energy, low-fidelity representations for
 regions where the error budget allows — the biological principle of sparse,
@@ -295,14 +295,14 @@ computation against Landauer's floor:
 
 ## 5. The concrete consequence for the build
 
-This research adds a **new axis to the VISION's design-space objective**:
+This research adds a **new axis to the design-space objective (ARCHITECTURE-v1 §0)**:
 **thermodynamic efficiency**, alongside correctness, runtime, memory, and
 compilation time. Eigenstate's candidates are now `C_i = (S, T, I, P, O, E)`
 where **E (evidence) includes thermodynamic cost**, and the optimizer searches
 for implementations that minimize erasure, data movement, and recomputation —
 the three things that actually cost energy above the floor.
 
-The language primitives this implies (on top of the VISION's list):
+The language primitives this implies (on top of ARCHITECTURE-v1 §8's introduction list):
 
 - `reversible` block / `reversible fn` — enforced logical reversibility with
   compute–copy–uncompute scheduling and garbage tracking.

@@ -1,6 +1,6 @@
 // Golden snapshots of the generated Rust source.
 //
-// ESIR-v0.1 §13 gate 1 has a precise exit condition: the backend should consume
+// ESIR v0.2 gate 1 has a precise exit condition: the backend should consume
 // ESIR nodes "with byte-identical output to today on the existing suite". That
 // sentence is only meaningful if "to today" is measured, so this suite stores
 // the emitted Rust for every lowering example under tests/snapshots/ and
@@ -16,7 +16,7 @@
 // anything the program means.
 //
 // Note on coverage: the v0.1 line-oriented pilot corpora moved to
-// legacy/orbit-lab/ with the crate that parses them (the `.es` reservation,
+// removed in the 2026-12-30 cleanup (preserved in git history) (the `.es` reservation,
 // ARCHITECTURE-v1 §7 Replace row 1), so everything under examples/ and
 // tests/fixtures/ now speaks the v0.2 grammar. A program that quietly
 // stops checking is a test failure, not a quiet skip: the set of programs
@@ -56,7 +56,7 @@ const DELIBERATELY_NOT_LOWERED = {
 };
 
 // Not v0.2 programs at all. This set is empty under the `.es` reservation:
-// the v0.1 line-oriented corpus moved to legacy/orbit-lab/ with its crate, and
+// the v0.1 line-oriented corpus removed in the 2026-12-30 cleanup (preserved in git history), and
 // tests/support_matrix.test.mjs asserts every canonical file parses. Keep the
 // explicit denylist so any future non-v0.2 corpus is a deliberate, visible
 // exception; v0.2 checker refusals belong in DELIBERATELY_NOT_LOWERED above.

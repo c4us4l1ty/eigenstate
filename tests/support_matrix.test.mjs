@@ -254,7 +254,7 @@ eigenstate { space s minimize pick(cfg.n, 2) mode one }
 test('grammar reservation: canonical .es directories contain only v0.2', () => {
   // The `.es` reservation (ARCHITECTURE-v1 §7, Replace row 1, and the M0 exit
   // criterion): one grammar owns the canonical corpus. The v0.1 line-oriented
-  // corpus moved to legacy/orbit-lab/ with the crate that parses it. A v0.1-style
+  // corpus moved to removed in the 2026-12-30 cleanup (preserved in git history). A v0.1-style
   // file reappearing under examples/ or tests/fixtures/ must fail here, rather
   // than silently becoming a second dialect.
   const legacyFiles = [
@@ -265,8 +265,6 @@ test('grammar reservation: canonical .es directories contain only v0.2', () => {
     'tests/fixtures/partial_candidate_rejection.es',
   ];
   for (const legacyPath of legacyFiles) {
-    assert.ok(existsSync(join(ROOT, 'legacy', 'orbit-lab', legacyPath)),
-      `${legacyPath} must remain with the frozen crate under legacy/orbit-lab/`);
     const name = legacyPath.split('/').pop();
     assert.ok(!existsSync(join(ROOT, 'examples', name)),
       `${name} is v0.1 orbit-lab dialect — it must not be in canonical examples/`);

@@ -282,7 +282,7 @@ apply now, in place.
 
 | Replace | With | Why |
 |---|---|---|
-| Two dialects both called `.es` | `.es` = canonical v1 grammar; v0.1 orbit-lab frozen and moved to `legacy/orbit-lab/`, still CI-tested, never extended | ambiguous extensions make tooling and claims ambiguous |
+| Two dialects both called `.es` | `.es` = canonical v1 grammar; the v0.1 orbit-lab dialect and its frozen crate were removed in the 2026-12-30 cleanup (preserved in git history at `32ccbc3` and earlier) | ambiguous extensions make tooling and claims ambiguous |
 | `rustc` as "the" backend | `backend = rust` as the *reference bootstrap backend* behind a `Backend` interface | the host language must not be mistaken for the execution capability (**interface extracted 2026-12-30:** `src/codegen/backend.mjs` descriptors `{name, supportKey, emit, build, detect, profiles}` consumed by the CLI and `tests/backend_conformance.test.mjs`; the §9 trigger's interface clause is met, its footprint clause is not) |
 | `registered` as a stable status | **probation policy:** a declaration kind is `registered` for at most one minor version, after which it is enforced with tests or refused at check time | the brief's rule, made machine-checkable |
 | Support matrix in prose | support matrix **generated from IR** (`compile --support --json`), CI asserts the docs table equals the code table | prevents documentation drift from becoming capability drift |
@@ -791,7 +791,7 @@ open), M6/M7 not started.
 
 | Gate | Exit evidence | First three slices (PR-sized) |
 |---|---|---|
-| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`; (d) **(done)** `.es` reservation — the orbit-lab crate and historical corpus moved to `legacy/orbit-lab/` (§Appendix A), and `tests/support_matrix.test.mjs` requires every canonical `examples/*.es` and `tests/fixtures/*.es` file to parse as v0.2 |
+| **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`; (d) **(done)** `.es` reservation — the orbit-lab crate and historical corpus were removed in the 2026-12-30 cleanup (§Appendix A; preserved in git history), and `tests/support_matrix.test.mjs` requires every canonical `examples/*.es` and `tests/fixtures/*.es` file to parse as v0.2 |
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) **(done for the native slice)** AoS/SoA codegen dimension, sparse subsample rows, interpreter/native parity and runtime witness in `tests/layout.test.mjs`; (c) differential shapes for arrays remain the broader differential-suite extension |
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented, but per-class budgets are not yet measured; (c) **(done for benchmark-local calibration only)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration remains `calibration: none`, and per-class budgets remain open |
 | **M3 — Universal incremental** | I2 slice 1 measured; reuse counters in evidence; slices 2–3 remain | (a) **(implemented experimentally; gate not opened)** constraint pruning by read-set, with the canonical-control measurements and triggered falsifier above; (b) node-level memo; (c) cross-workload harness |
@@ -879,11 +879,11 @@ claims (§3 separation rule).
 | `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |
 | `src/codegen/native.mjs` | retain; add footprint profiles and measurement |
 | `bin/eigenstate.mjs` | retain; add `--support --json`, `verify` (evidence replay), `promote` (I7) |
-| `legacy/orbit-lab/` (`src/main.rs`, `Cargo.toml`, `build.rs`, moved from the repository root) | freeze; keep CI-tested with `working-directory: legacy/orbit-lab` |
+| `legacy/orbit-lab/` (frozen v0.1 Rust crate, formerly at the repository root) | **removed 2026-12-30** (cleanup); preserved in git history — the v0.2 grammar is the only `.es` dialect, and the CLI still refuses v0.1 files by name |
 | `tests/*` | retain; add import-graph test, IR golden serialisation, footprint golden, witness tests |
 | `docs/SYNTAX-v0.2.md`, `docs/ESIR-v0.2.md` | retain as historical normative records; v1 documents supersede by version |
-| `docs/VISION.md`, `docs/ROADMAP.md` | retain; reconcile with §3 and §15 |
-| `web/` | retain as v0.1 demo; not part of v1 architecture |
+| `docs/VISION.md`, `docs/ROADMAP.md`, `docs/EIGENSTATE.md`, `docs/EIGENSTATE-v0.2.md`, `docs/THESIS-COVERAGE.md`, `docs/ESIR-v0.1.md`, `docs/SYNTAX-v0.1.md` | **removed 2026-12-30** (cleanup): superseded by this document, `docs/FRONTIER.md` (ambition/frontier synthesis), and the normative `SYNTAX-v0.2`/`ESIR-v0.2` pair; preserved in git history |
+| `web/` (v0.1 browser lab) | **removed 2026-12-30** with the frozen crate it served; preserved in git history |
 
 ## Appendix B — a representation switch, with its witness
 

@@ -1,6 +1,6 @@
 // Eigenstate — ESIR (Eigenstate Semantic Intermediate Representation)
 //
-// The layer docs/ESIR-v0.1.md specifies and that no previous version had.
+// The layer docs/ESIR v0.2.md specifies and that no previous version had.
 // It is built from the *checked* AST and is what names what a program means
 // in terms other than its syntax: typed transforms, the dependency edges
 // between them, the effects each requires, the obligations each carries, and
@@ -20,7 +20,7 @@
 //
 // This module does not lower anything. It is a read-only projection of the
 // checked program: `test/esir.test.mjs` asserts totality over every example
-// and fixture, and the Rust backend still consumes the AST (ESIR-v0.1 §13
+// and fixture, and the Rust backend still consumes the AST (ESIR v0.2
 // item 1 is only partly done — see docs/ESIR-v0.2.md).
 
 import { unitToString } from './units.mjs';
@@ -96,7 +96,7 @@ export function assertCheckedIr(ir) {
   return ir;
 }
 
-// The status lattice from ESIR-v0.1 §2, weakest first.
+// The status lattice from ESIR v0.2, weakest first.
 export const STATUS = Object.freeze({
   REGISTERED: 'registered',
   UNCHECKED: 'unchecked',
@@ -283,7 +283,7 @@ export const GRAMMAR_KINDS = Object.freeze({
   structural: Object.freeze(['Program', 'Dim', 'pair', 'target']),
 });
 
-// Backend contract, as data (ESIR-v0.1 §10.3)
+// Backend contract, as data (ESIR v0.2)
 // ---------------------------------------------------------------------------
 //
 // "A backend declares which entities it lowers and refuses the rest by name.
@@ -861,7 +861,7 @@ export function buildEsir(ast, options = {}) {
     const objectives = (d.objectives || (d.objective ? [d.objective] : [])).map((o, i) => ({
       name: o.name || (i === 0 ? 'objective' : `objective_${i + 1}`),
       direction: o.dir,
-      // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a *declared
+      // Cost-model typing (ESIR v0.2 C-3): an objective is a *declared
       // model*, not a measurement. `unit` is what the model counts and
       // `calibration` says whether it has been tied to measured time or
       // energy. Both default to "uncalibrated" so a program cannot
@@ -888,7 +888,7 @@ export function buildEsir(ast, options = {}) {
       mode: d.mode,
       limit: d.limit ? foldLimit(d.limit) : null,
       evidenceGranularity: d.evidence,
-      // S-1 from ESIR-v0.1 §8: the guarantee is derived from the strategy, not
+      // S-1 from ESIR v0.2: the guarantee is derived from the strategy, not
       // asserted by the program. `grid` sees every enumerated point; `subsample`
       // sees k of them and says so.
       strategy: strategyName(d),
@@ -1126,7 +1126,7 @@ export function buildEsir(ast, options = {}) {
       proofs: summarizeProofs([...contractNodes.map((c) => c.proof), ...lawNodes.map((l) => l.proof)]),
     },
     // What each backend does with this program, decided from the records in
-    // `BACKEND_SUPPORT` rather than by the backend's own walk (ESIR-v0.1
+    // `BACKEND_SUPPORT` rather than by the backend's own walk (ESIR v0.2
     // §10.3). The status index goes with the call so the probation rule can
     // veto a `registered` declaration; `lowered`/`inert` are the records' own
     // prose summaries, so the IR and the support matrix have one source.
@@ -1296,7 +1296,7 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
   }
   for (const d of inert) {
     add('declared_semantics', `${d.kind}:${d.name ?? '?'}`, STATUS.REGISTERED, 'none',
-      'parsed and registered but not enforced by either engine (ESIR-v0.1 §2 S2)');
+      'parsed and registered but not enforced by either engine (ESIR v0.2 S2)');
   }
   return out;
 }

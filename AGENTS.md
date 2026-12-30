@@ -12,7 +12,6 @@ Start with the skill: [`skills/eigenstate/SKILL.md`](skills/eigenstate/SKILL.md)
 
 ```sh
 npm ci                 # installs @rustbin Cargo, rustc, and rust-std
-npm run cargo -- --version            # Cargo wrapper (system or @rustbin)
 node bin/eigenstate.mjs doctor        # what this checkout can actually do
 ```
 
@@ -71,8 +70,9 @@ native compile works without a Rust toolchain.
 | What does an error code mean? | `docs/DIAGNOSTICS.md` |
 | What is implemented vs claimed? | `README.md`, `docs/ESIR-v0.2.md` §3 |
 | What is the v1 direction? | `docs/ARCHITECTURE-v1.md` (proposal) |
-| Why is the language shaped this way? | `docs/VISION.md`, `docs/EIGENSTATE-v0.2.md` |
-| What is a v0.1 file? | `docs/SYNTAX-v0.1.md` — line-oriented, Rust binary, do not extend |
+| What happens next, in what order? | `docs/ROADMAP.md` (gates, slices, experiments) |
+| Why is the language shaped this way? | `docs/ARCHITECTURE-v1.md` §0–§3, `docs/FRONTIER.md` |
+| What is a v0.1 file? | Nothing supported: the v0.1 dialect was removed 2026-12-30 (git history); the CLI refuses such files by name pointing at `docs/SYNTAX-v0.2.md` |
 
 ## What is not implemented (do not assume it is)
 

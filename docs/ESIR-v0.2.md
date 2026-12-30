@@ -1,8 +1,9 @@
 # ESIR v0.2 — implementation status
 
-`docs/ESIR-v0.1.md` is the *ambition*: what a semantic layer for Eigenstate
-would have to contain. This document is the *ledger*: what of it exists in the
-tree today, what is partial, and what is still only written down.
+This document is the *ledger*: what of the semantic-layer ambition (the
+removed ESIR-v0.1 draft, preserved in git history) exists in the tree today,
+what is partial, and what is still only written down. It is the sole ESIR
+specification in this repository.
 
 Version `0.2.0` is emitted by `src/esir.mjs` and stamped into every evidence
 record by both engines (`provenance.esir`).

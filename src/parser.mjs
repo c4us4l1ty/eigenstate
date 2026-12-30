@@ -345,7 +345,7 @@ class Parser {
   //
   // A cost model is a *declared* claim about what an objective counts. ESIR
   // records it with the objective so a reader can tell a counted iteration
-  // from a measured second (ESIR-v0.1 §9 C-3). It has no executable effect.
+  // from a measured second (ESIR v0.2 C-3). It has no executable effect.
   // The four measurement fields (ARCHITECTURE-v1 §8 I5) are the price of a
   // calibration claim: `calibration` other than `"none"` must declare where
   // (`measured_on`), how (`method`), on how many samples (`samples`) and
