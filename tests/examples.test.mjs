@@ -100,6 +100,11 @@ const EXPECTED = {
   // the 3x3 partition, which beats both hand-written candidates on counted
   // work with a differential witness (src/structural.mjs, tests/structural_gate).
   'structural_partition.es': { ok: true, lowers: true },
+  // Structural workloads 2 and 3 of the I4 exit test: a hash-bucket index over
+  // a linear scan, and a precision-driven prefix of a decaying series. Both
+  // lower in C as well, memoized record-returning functions included.
+  'structural_index_lookup.es': { ok: true, lowers: true },
+  'structural_truncation.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved
