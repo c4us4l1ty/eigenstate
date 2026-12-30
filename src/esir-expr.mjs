@@ -23,7 +23,7 @@
 //      `.clone()` at call sites. Whoever consumes the IR never asks "what was
 //      this annotated with?".
 //
-// Totality (ESIR-v0.1 S2): every kind the parser can produce is either lowered
+// Totality (ESIR v0.2 totality): every kind the parser can produce is either lowered
 // or refused *by name* here. A throw means "this lowering does not exist", never
 // a silent fallback, and `tests/esir_expr.test.mjs` walks every construct the
 // language has to assert that none of them throws.

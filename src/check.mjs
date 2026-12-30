@@ -1671,7 +1671,7 @@ export function checkProgram(ast) {
         // statement produces no value an expression can read, and neither
         // engine runs one — the interpreter used to return `null` here and
         // silently skip the search, which is the failure mode this project
-        // refuses (docs/ESIR-v0.1.md §2 S2). Declaring it at top level is the
+        // refuses (docs/ESIR-v0.2.md S2). Declaring it at top level is the
         // form both engines execute.
         checkEigenstateDecl(node, env, opaque);
         const where = fnCtx && fnCtx.name ? `function '${fnCtx.name}'` : 'a body';
@@ -1802,7 +1802,7 @@ export function checkProgram(ast) {
       profile = ctx.profiles.get(decl.profile) || null;
       if (!profile) err(`eigenstate search references unknown profile '${decl.profile}'`);
     }
-    // Search strategy (ESIR-v0.1 §8 S-1..S-3). A strategy is named, and the
+    // Search strategy (ESIR v0.2 S-1..S-3). A strategy is named, and the
     // guarantee it provides is *derived from the name*, never asserted by the
     // program: `grid` is optimal over the enumerated grid, `subsample` is the
     // best of k seeded points with no claim about the rest.
@@ -1815,7 +1815,7 @@ export function checkProgram(ast) {
       err(`search over space '${decl.space}' uses 'certify': budget ${b} counts sampled configurations, `
         + 'and a certified search evaluates boxes of the space instead — drop the budget or the strategy');
     }
-    // Cost-model typing (ESIR-v0.1 §9 C-3): an objective is a declared model,
+    // Cost-model typing (ESIR v0.2 C-3): an objective is a declared model,
     // not a measurement. Resolve the referenced model, or leave the objective
     // explicitly uncalibrated so no report can imply a measurement.
     decl.cost = null;

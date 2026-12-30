@@ -8,7 +8,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -72,7 +73,7 @@ const EXPECTED = {
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved
   // for the one canonical v0.2 grammar, and the frozen v0.1 corpus moved to
-  // legacy/orbit-lab/ with the crate that parses it (ARCHITECTURE-v1 §7,
+  // removed in the 2026-12-30 cleanup (preserved in git history) (ARCHITECTURE-v1 §7,
   // Replace row 1). tests/support_matrix.test.mjs enforces the reservation.
 };
 
@@ -104,20 +105,34 @@ for (const [file, expected] of Object.entries(EXPECTED)) {
   });
 }
 
-// The v0.1 corpus is frozen at its new home, not silently dropped from the
-// language boundary tests. The v0.2 CLI must still identify it by name and
-// point at the crate that can evaluate it.
-for (const file of ['kepler_period.es', 'low_eccentricity_return.es']) {
-  test(`legacy orbit-lab: ${file} is refused by the v0.2 CLI`, () => {
-    const { status, doc } = checkPath(join('legacy', 'orbit-lab', 'examples', file));
+// The v0.1 dialect was removed in the 2026-12-30 cleanup (git history), not
+// silently dropped from the language-boundary tests: an inline v0.1 sample
+// must still be refused by name, pointing at the v0.2 grammar.
+test('v0.1 orbit-lab dialect: an inline sample is refused by the v0.2 CLI', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'es-v01-sample-'));
+  try {
+    const sample = join(dir, 'kepler_period.es');
+    writeFileSync(sample, [
+      'design KeplerPeriod',
+      'law: two_body',
+      'a: 9800 km',
+      'e: 0.30',
+      'candidate: universal_variables',
+      'require: energy_drift_relative <= 1e-9',
+      'end',
+      '',
+    ].join('\n'));
+    const { status, doc } = checkPath(sample);
     assert.equal(status, 1);
     assert.equal(doc.ok, false);
     const d = doc.diagnostics[0];
     assert.equal(d.code, 'ES0100');
     assert.match(d.message, /v0\.1 orbit-lab/);
-    assert.match(d.fix, /Cargo\.toml/);
-  });
-}
+    assert.match(d.fix, /SYNTAX-v0\.2\.md/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('examples: the orbital example is the one the docs name as the reference workload', () => {
   const { doc } = check('orbital_design.es');

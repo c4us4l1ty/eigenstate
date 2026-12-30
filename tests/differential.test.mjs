@@ -1,4 +1,4 @@
-// Differential testing, in-repo (ESIR-v0.1 §13 gate 6; audit F-1/F-2: the
+// Differential testing, in-repo (ESIR v0.2 gate 6; audit F-1/F-2: the
 // earlier fuzzers lived in /tmp, so the evidence for "the two engines agree"
 // evaporated with them).
 //

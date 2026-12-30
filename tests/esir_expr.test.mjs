@@ -1,6 +1,6 @@
 // ESIR expression layer tests (docs/ESIR-v0.2.md §1.12).
 //
-// ESIR-v0.1 §13 gate 1's exit condition is "the Rust backend consumes ESIR
+// ESIR v0.2 gate 1's exit condition is "the Rust backend consumes ESIR
 // nodes, not AST nodes, with byte-identical output to today on the existing
 // suite". Until the expression layer existed that was half-true: structure and
 // metadata came from the IR, expression bodies from the annotated AST. These
@@ -49,7 +49,7 @@ test('IR: the backend compiles from the IR alone', () => {
   }
 });
 
-test('IR: every construct the language has lowers (totality, ESIR-v0.1 S2)', () => {
+test('IR: every construct the language has lowers (totality, ESIR v0.2 totality)', () => {
   // A program that exercises the whole expression and statement surface,
   // including constructs the native backend refuses: ESIR describes the
   // language, not one backend's subset, so those must lower too.

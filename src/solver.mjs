@@ -825,7 +825,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
       objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
     evidence: await buildEvidence(e, decl, objectives, rt, env, i,
       { total: grid ? grid.total : null, considered: consideredCount, admissible: admissible.length, strategy, reuse: reuseStats }),
-    // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
+    // Epistemic classification (ESIR v0.2): a constraint predicate that
     // returned true here is a runtime result for this run. Never "proven".
     classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
   })));
@@ -879,7 +879,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
 // on the sampled configuration is a *result for this run*: not a proof, not
 // an independent measurement, and not a statement about unsampled points.
 // The field was renamed in H0 because the old name asserted an epistemic
-// status the engine does not establish (see docs/ESIR-v0.1.md §7).
+// status the engine does not establish (see docs/ESIR-v0.2.md).
 async function buildEvidence(e, decl, objectives, rt, env, index, counts) {
   // Cached entries are the exact filtering evidence. A null entry belongs to
   // an effectful/unknown constraint, which deliberately follows the original

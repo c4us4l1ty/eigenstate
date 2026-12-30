@@ -14,11 +14,10 @@
 // (src/check.mjs): unbound identifiers, type errors, and dimensional
 // mismatches fail before evaluation or code generation.
 //
-// Note on dialects: the v0.1 orbit-lab files (legacy/orbit-lab/examples/)
-// use a line-oriented grammar evaluated by the frozen Rust crate in
-// legacy/orbit-lab/ (`npm run cargo`, CI-tested there). This CLI speaks the
-// general v0.2 language — `.es` is reserved for it. Feeding a v0.1 file here
-// produces a targeted diagnostic instead of a parse error.
+// Note on dialects: there is exactly one `.es` grammar (v0.2, this CLI).
+// The line-oriented v0.1 orbit-lab dialect was removed in the 2026-12-30
+// cleanup (preserved in git history); feeding a v0.1 file here produces a
+// targeted diagnostic naming the dialect instead of a bare parse error.
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -136,12 +135,9 @@ whether the native backend lowers the program.
   --promotion <dir> selects the offline I7 candidate journal. It is separate
      from a program's durable 'store': candidates and promotions.log live there.
 
-The line-oriented v0.1 orbit-lab dialect is frozen under legacy/orbit-lab/
-(its examples moved with the crate). From the repository root, use
-npm run cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml
-or npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml
--- legacy/orbit-lab/examples/kepler_period.es. This CLI refuses the dialect
-by name and says so.`);
+The line-oriented v0.1 orbit-lab dialect was removed in the 2026-12-30
+cleanup (preserved in git history). This CLI speaks only the general v0.2
+grammar and refuses v0.1 files by name, pointing at docs/SYNTAX-v0.2.md.`);
 }
 
 function parseFlags(args) {
@@ -218,7 +214,7 @@ function readProgram(file) {
         severity: 'error', code: 'ES0100', category: 'parse',
         message: `${file} is in the v0.1 orbit-lab dialect (line-oriented .es); `
           + 'this CLI (run/check/solve/compile) speaks the general v0.2 language',
-        fix: `npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- ${file}`, line: null, file,
+        fix: 'rewrite the file in the general v0.2 grammar (docs/SYNTAX-v0.2.md); the v0.1 dialect was removed in the 2026-12-30 cleanup (git history)', line: null, file,
       },
     };
   }
@@ -233,10 +229,6 @@ function loadProgram(file) {
   const read = readProgram(file);
   if (read.error) {
     console.error(formatDiagnostic(read.error, file));
-    if (read.error.fix && (read.error.fix.startsWith('cargo run') || read.error.fix.startsWith('npm run cargo'))) {
-      console.error('Evaluate it with the Rust orbit-lab binary instead:');
-      console.error(`  ${read.error.fix}`);
-    }
     process.exit(1);
   }
   return read.ast;
@@ -764,7 +756,7 @@ async function compileCmd(args) {
   const backend = descriptor.name;
   const ast = loadProgram(files[0]);
   if (flags.support) {
-    // ESIR-v0.1 §10.3: a backend's supported subset is data, printed by
+    // ESIR v0.2: a backend's supported subset is data, printed by
     // `eigenstate compile`, not a prose promise. This prints exactly the
     // decision the compiler will act on.
     const checked = enforceCheck(ast, files[0]);

@@ -1235,7 +1235,7 @@ export function compileRust(ast, options = {}) {
     } else {
       lines.push(`        js.push_str(",\\"reuse\\":{\\"enabled\\":false,\\"hits\\":0,\\"misses\\":0,\\"evaluations\\":0,\\"constraints\\":{}}");`);
     }
-    // Evidence metadata mirroring the interpreter report (ESIR-v0.1 §7-§9):
+    // Evidence metadata mirroring the interpreter report (ESIR v0.2-§9):
     // the strategy and what it guarantees, the declared cost model and its
     // calibration, and the provenance of this run. Built as JSON here and
     // injected as one escaped literal so no hand-written escaping can drift.
@@ -1362,7 +1362,7 @@ export function compileRust(ast, options = {}) {
       lines.push(`            js.push_str(&${reused}.to_string());`);
       lines.push(`            js.push_str(",\\"evidenceKind\\":\\"runtime_check\\"}");`);
     });
-    // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
+    // Epistemic classification (ESIR v0.2): a constraint predicate that
     // returned true here is a runtime result for this run, never a proof.
     const classFragment = ',"classification":' + JSON.stringify(
       Object.fromEntries(decl.constraints.map((n) => [n, 'runtime_check'])));

@@ -1,6 +1,6 @@
 // Eigenstate — lineage
 //
-// The ambition's `Dependency` entity (docs/ESIR-v0.1.md §3.1) is an edge
+// The ambition's `Dependency` entity (docs/ESIR-v0.2.md) is an edge
 // `u → v` meaning "v's value is a function of u". This module turns that from a
 // drawing into a number: every declaration gets a content digest, every
 // declaration's digest is folded into the digests of what it references, and a

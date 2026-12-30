@@ -2,13 +2,12 @@
 
 **Status:** normative for the Node.js implementation in `src/*.mjs`, the
 checker in `src/check.mjs`, and the Rust native backend in
-`src/codegen/`. The line-oriented v0.1 orbit-lab dialect is specified
-separately in [`SYNTAX-v0.1.md`](SYNTAX-v0.1.md) and is frozen with its Rust
-crate under `legacy/orbit-lab/`. The canonical `examples/` and
-`tests/fixtures/` directories contain only v0.2 programs; `.es` is reserved
-for this grammar in this project-scoped checkout. The v0.2 CLI refuses a v0.1
-file with a diagnostic pointing at the frozen orbit-lab crate, and the v0.1
-parser rejects v0.2 programs. See the roadmap for the planned
+`src/codegen/`. The line-oriented v0.1 orbit-lab dialect was removed in the
+2026-12-30 cleanup (preserved in git history); it is not part of this
+language. The canonical `examples/` and `tests/fixtures/` directories
+contain only v0.2 programs; `.es` is reserved for this grammar in this
+project-scoped checkout. The v0.2 CLI refuses a v0.1 file by name with a
+diagnostic pointing at this grammar. See ARCHITECTURE-v1 §15 for the planned
 `.eigenstate` suffix for files distributed outside a controlled workspace.
 
 This document records what v0.2 actually accepts, what the checker
@@ -1032,8 +1031,7 @@ body is emitted, so there is nothing left for a backend to lower.
 
 Toolchain: a system `rustc` on `PATH` is preferred; otherwise the
 `@rustbin` npm packages under `node_modules` (which is why `npm install`
-fetches a Rust compiler). The same packages include Cargo for the frozen
-legacy runner, available through `npm run cargo -- …`. The default build uses
+fetches a Rust compiler). The default build uses
 `-C opt-level=2`; `compile --profile` and `measure --profile` select a named
 footprint profile explicitly.
 `--emit-rust <path>` writes the generated Rust for inspection.

@@ -3,7 +3,6 @@ name: Eigenstate
 on:
   push:
     paths:
-      - "legacy/orbit-lab/**"
       - "src/**"
       - "bin/**"
       - "bench/**"
@@ -11,14 +10,11 @@ on:
       - "package-lock.json"
       - "examples/**"
       - "tests/**"
-      - "web/**"
-      - "docs/SYNTAX-v0.1.md"
       - "docs/SYNTAX-v0.2.md"
       - "docs/SUPPORT-MATRIX.md"
       - ".github/workflows/eigenstate.yml"
   pull_request:
     paths:
-      - "legacy/orbit-lab/**"
       - "src/**"
       - "bin/**"
       - "bench/**"
@@ -26,76 +22,12 @@ on:
       - "package-lock.json"
       - "examples/**"
       - "tests/**"
-      - "web/**"
-      - "docs/SYNTAX-v0.1.md"
       - "docs/SYNTAX-v0.2.md"
       - "docs/SUPPORT-MATRIX.md"
       - ".github/workflows/eigenstate.yml"
   workflow_dispatch:
 
 jobs:
-  # The v0.1 orbit-lab crate is frozen under legacy/orbit-lab/ (the .es
-  # reservation, ARCHITECTURE-v1 Appendix A) and is still CI-tested: every
-  # step below runs inside that directory, so its relative paths
-  # (examples/, tests/conformance/, the report files) are unchanged.
-  rust-1-83:
-    name: Rust 1.83 minimum (legacy orbit-lab)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: legacy/orbit-lab
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.83.0
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: legacy/orbit-lab
-      - name: Format
-        run: cargo fmt -- --check
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --locked
-      - name: Multi-case report smoke test
-        run: cargo run --locked -- examples/kepler_period.es examples/low_eccentricity_return.es
-      - name: Verify report provenance and candidate configuration
-        run: |
-          python3 - <<'PY'
-          import json
-          with open("eigenstate-report.json", encoding="utf-8") as source:
-              report = json.load(source)
-          assert report["producer"]["rustc"].startswith("rustc 1.83.")
-          assert report["producer"]["target"]
-          assert len(report["cases"]) == 2
-          for case in report["cases"]:
-              by_name = {candidate["name"]: candidate for candidate in case["candidates"]}
-              assert by_name["universal_variables"]["parameters"] == {}
-              config = by_name["dormand_prince54"]["parameters"]
-              assert config == {"j2": 0.0, "relative_tolerance": 1e-12}
-      - name: Typed input-outcome report smoke test
-        run: |
-          if cargo run --locked -- tests/conformance/rejected/unsupported_law.es tests/conformance/rejected/refused_domain.es tests/conformance/rejected/wrong_length_unit.es; then
-            echo "expected input issues to produce a nonzero exit" >&2
-            exit 1
-          fi
-          python3 - <<'PY'
-          import json
-          with open("eigenstate-report.json", encoding="utf-8") as source:
-              report = json.load(source)
-          assert report["outcome"] == "unsupported"
-          assert [case["outcome"] for case in report["cases"]] == [
-              "unsupported", "refused", "malformed_input"
-          ]
-          assert all(case["candidates"] == [] for case in report["cases"])
-          PY
-      - name: Compare against direct Rust-only baseline
-        run: |
-          cargo run --locked -- examples/kepler_period.es
-          cargo run --quiet --locked --bin rust-only-baseline > rust-only-baseline-report.json
-          python3 tests/compare_rust_baseline.py
-
   node-native:
     name: Node interpreter, checker, and native backend
     runs-on: ubuntu-latest

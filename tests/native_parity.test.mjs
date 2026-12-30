@@ -45,12 +45,13 @@ test('native toolchain is discoverable (system rustc or @rustbin)', () => {
   assert.match(toolchain.version, /rustc/);
 });
 
-test('Cargo wrapper falls back to @rustbin without a PATH toolchain', () => {
+test('Cargo is discoverable via @rustbin without a PATH toolchain', () => {
   assert.ok(toolchain, 'no rustc found: install Rust or run `npm install` for @rustbin');
-  assert.ok(detectCargo(), 'no Cargo found: install Rust or run `npm install` for @rustbin');
-  const result = spawnSync(process.execPath, [join(ROOT, 'bin', 'cargo.mjs'), '--version'], {
+  const cargo = detectCargo();
+  assert.ok(cargo, 'no Cargo found: install Rust or run `npm install` for @rustbin');
+  const result = spawnSync(cargo.cargo, ['--version'], {
     cwd: ROOT,
-    env: { ...process.env, PATH: '/nonexistent', CARGO: '' },
+    env: { ...cargoEnvironment(toolchain), PATH: '/nonexistent', CARGO: '' },
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);

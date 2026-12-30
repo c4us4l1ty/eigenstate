@@ -3,15 +3,23 @@
 Eigenstate makes consequential change explicit, searchable, and accountable:
 meaning, correctness, resources, implementation, and optimization are
 represented jointly, and every candidate carries evidence. The general-language
-track owns the canonical `.es` grammar in this checkout. The original v0.1
-orbit-lab pilot is retained as a frozen crate under `legacy/orbit-lab/` with
-its historical corpus; it is not a second active grammar.
+track owns the canonical `.es` grammar in this checkout. (The original v0.1
+orbit-lab pilot was removed in the 2026-12-30 cleanup and survives only in
+git history; there is exactly one `.es` grammar.)
 
 The v1 direction — what is retained, replaced, introduced, and deferred, with
 its gates and its pre-registered falsifiers — is specified in
 [`docs/ARCHITECTURE-v1.md`](docs/ARCHITECTURE-v1.md). That document is a
 proposal and changes no v0.2 semantics; this README continues to describe what
-is implemented and tested today.
+is implemented and tested today. A companion proposal,
+[`docs/FRONTIER.md`](docs/FRONTIER.md), maps Blood, Rattle and Rust and the
+seven open frontiers (open-ended evolution, autonomous paradigm invention, a
+perfect simulator, 2501-style cognition, a universal practical solver,
+autonomous world-creation, self-transcendence) onto Eigenstate mechanisms —
+what is buildable, what is bounded by theorem or physics, and the first five
+gated slices; it likewise changes no semantics. The single current plan —
+gates M0–M7, execution sequence, and the three proving experiments — is
+[`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Using Eigenstate from an AI coding agent
 
@@ -272,8 +280,8 @@ error — SYNTAX §4.2). The evidence record names constraint outcomes `constrai
 `proofs`: a predicate that returned true on a sampled configuration is a
 result for that run, not a proof. Objectives must be finite — a search whose
 objective is NaN or ±Infinity is refused with a diagnostic rather than
-reporting a winner whose score the JSON cannot represent. `docs/ESIR-v0.1.md`
-specifies the semantic IR this implementation does not yet have.
+reporting a winner whose score the JSON cannot represent. The semantic IR this implementation does not yet have is specified in
+`docs/ESIR-v0.2.md` §3.
 
 What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
@@ -295,64 +303,3 @@ evolution is claimed. There is no
 per-module graph because the language has no imports. See
 `docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
 
-## Frozen orbit-lab v0.1 (Rust) — `legacy/orbit-lab/`
-
-This is the first executable test of the Eigenstate thesis. It is a narrow
-declarative runner, **not a general compiler**, and it is retained for
-regression history and CI rather than as an active second language track. Its
-line-oriented `.es` files live with the crate; the repository's canonical
-`examples/` and `tests/fixtures/` directories contain only v0.2 programs.
-
-### Run
-
-From the repository root, use the npm Cargo wrapper. It prefers `CARGO`/PATH
-and falls back to the `@rustbin` Cargo, rustc, and rust-std packages installed
-by `npm install`:
-
-```sh
-npm run cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml
-npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es
-# Optional: evaluate multiple independent cases in one report
-npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es legacy/orbit-lab/examples/low_eccentricity_return.es
-```
-
-With a system Rust toolchain, the equivalent commands from inside the crate are
-`cargo test --locked` and `cargo run --locked -- examples/kepler_period.es`.
-
-The first Cargo run fetches Helicity at the exact revision pinned in `legacy/orbit-lab/Cargo.toml` and `legacy/orbit-lab/Cargo.lock`. It then runs two existing implementations of the same Earth two-body propagation problem:
-
-1. Helicity's universal-variable propagator.
-2. Its adaptive Dormand–Prince integrator with `J2 = 0`.
-
-The runner checks finite/converged output, relative energy and angular-momentum drift, and return-to-period position error. It records each adapter path and candidate parameters, plus the evaluator package version, Rust compiler version, compile target, source fingerprint, and pinned kernel revision. Work counters remain method-specific; a Newton iteration is not treated as equivalent to an integration step, and no wall-clock performance claim is made. The JSON report is generated as `legacy/orbit-lab/eigenstate-report.json` and is git-ignored.
-
-### Rust-only control
-
-`cargo run --locked --bin rust-only-baseline` runs the same reference case, solvers, limits, and correctness checks using direct Rust constants and Helicity calls, without reading `.es` or invoking the Eigenstate parser/evaluator. It writes a machine-readable report to stdout. To reproduce the checked parity comparison:
-
-```sh
-npm run cargo -- run --locked --manifest-path legacy/orbit-lab/Cargo.toml -- legacy/orbit-lab/examples/kepler_period.es
-npm run --silent cargo -- run --quiet --locked --manifest-path legacy/orbit-lab/Cargo.toml --bin rust-only-baseline > legacy/orbit-lab/rust-only-baseline-report.json
-python3 legacy/orbit-lab/tests/compare_rust_baseline.py
-```
-
-The comparison checks case inputs, constraints, candidate outcomes, correctness metrics, and matching method-specific counters. This establishes parity for one narrow case only; it does not establish lower effort, better selection, or a performance advantage.
-
-### Browser lab
-
-With the npm-installed `@rustbin` toolchain (or Rust/Cargo on `PATH`), start
-the interactive evaluator on port 8080 from the repository root:
-
-```sh
-node web/serve.mjs
-```
-
-The page loads `legacy/orbit-lab/examples/kepler_period.es`, calls the frozen Rust evaluator in `legacy/orbit-lab/` through a same-origin endpoint, and displays the candidate results and evidence record. The endpoint accepts only the narrow historical v0.1 declaration language; it does not execute submitted code.
-
-### Deliberate limits (orbit-lab v0.1)
-
-- Two Earth elliptic period-return fixtures; no star catalogue, 4,000-light-year coordinates, or galaxy model.
-- Exactly two hard-coded Rust adapters; no arbitrary source generation, optimizer, or runtime mutation.
-- A historical line-oriented `.es` subset for this one design; it is frozen and is not the v0.2 grammar.
-- Checks are executable acceptance tests, not formal proofs.
-- The Helicity source is pinned so future upstream changes cannot silently change the experiment. Update the pin only with a reviewed comparison.
