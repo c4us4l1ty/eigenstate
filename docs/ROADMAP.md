@@ -136,6 +136,17 @@ flowchart LR
 3. **F3 — Fidelity morphism with ε (M5; regime B).** Appendix-B pair grows
    a `tolerance ε` witness: interval-enclosed max deviation over the
    declared domain, promotion requires measured ≤ ε.
+   *Status:* slice landed 2026-12-30 — the witness bound is now the worst
+   per-cell total over declared domain boxes (cells between consecutive
+   spec values): analytic Newton term enclosed per cell (`a_hi·tol`), RK4
+   term the labelled step-halving estimate at cell vertices, and
+   outward-rounded interval enclosures of the conversion/advance maps
+   recorded per cell in `bound.enclosure.boxEnclosures`, recomputed and
+   containment-checked (against the point maps at vertices) by the shipped
+   verifier. Measured bound 2.3e-8 km at ε = 1e-4 km on the canonical
+   spec; ε below the measured bound is refused by name (verifier and CLI).
+   Open: a rigorous interval enclosure of the RK4 truncation term over D —
+   the halving term is the bound's only non-enclosed input.
 4. **F2 — Degraded-mode spacecraft example (any time; regime B).** Existing
    syntax only: one semantics, full/reduced/safe-mode `profile` rungs,
    `budget` counting, evidence showing which rungs admit candidates.
