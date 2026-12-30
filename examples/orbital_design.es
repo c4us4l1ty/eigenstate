@@ -19,14 +19,21 @@
 // rejected but remain counted in the evidence totals.
 //
 // Two honest limits of that objective, stated because they matter more than
-// the number it produces (docs/ESIR-v0.1.md §9 C-3):
+// the number it produces (docs/ESIR-v0.2.md, C-3):
 //   * The work model charges 1 unit per Newton iteration and 4 per RK4 step.
 //     It therefore asserts "one Newton iteration ≈ one acceleration
-//     evaluation". That equivalence is NOT established: a Newton iteration
-//     includes transcendental evaluations and a division, and no calibration
-//     against measured time or energy is performed here. The winner is the
-//     least-work configuration *under this declared, uncalibrated model* —
-//     not a demonstration that the analytic solver is cheaper in wall time.
+//     evaluation". That equivalence is only *ordinally* established: an
+//     affine logical-work -> wall-time fit (`bench/orbital_calibration.mjs`,
+//     9 rounds, 2026-12-30) was checked on disjoint held-out candidates and
+//     later rounds, where its ranking agreed with measured time on 32
+//     pairs and contradicted it on none (3 uncertainty ties) — so the
+//     declared `work_model` below carries that calibration with its
+//     provenance. The claim is scoped to the named machine/backend and to
+//     wall time: a Newton iteration still includes transcendental
+//     evaluations and a division, no energy is calibrated, and nothing
+//     here shows the analytic solver is cheaper on other hardware. The
+//     winner is the least-work configuration under this declared model,
+//     whose ranking matched measured time on held-out candidates.
 //   * `steps` is enumerated for the analytic solver, which does not use it.
 //     The 17 analytic configurations are the same computation; the reported
 //     `steps = 100` is an artefact of enumeration order, not a decision.
@@ -265,12 +272,22 @@ law energy_conservation {
 }
 
 // The declared cost model for the objective below. It names what the number
-// counts and states that it has NOT been calibrated against measured time or
-// energy, so every report of this search carries `calibration: "none"` rather
-// than implying a measurement it never made (ESIR-v0.1 §9 C-3).
+// counts and carries its calibration provenance: an affine logical-work ->
+// wall-time fit measured by `bench/orbital_calibration.mjs` (9 rounds,
+// 2026-12-30, native Rust opt-level 2) whose predicted ranking matched
+// held-out measurement (32 agreements, 0 contradictions, 3 uncertainty
+// ties); `uncertainty` is the fit's residual standard deviation in ms.
+// The calibration is scoped to the named machine/backend and to wall
+// time — it is not an energy model and not a portability claim
+// (ESIR-v0.2.md, C-3). Reproduce with:
+//   npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 cost work_model {
     unit: "newton_iteration_equivalent"
-    calibration: "none"
+    calibration: "affine-held-out"
+    measured_on: "linux x64, Intel Xeon(R) Processor @ 2.60GHz, node v22.22.3, rustc 1.88.0 via @rustbin opt-level=2 (bench/orbital_calibration.mjs, 9 rounds)"
+    method: "affine logical_work -> median_ms (slope 0.000012562108286281833, intercept 0.0015302610689053725, r_squared 0.950516217930236) fitted on calibration candidates; ranking checked on disjoint held-out candidates and later rounds (32 agreements, 0 contradictions)"
+    samples: 297
+    uncertainty: 0.015907380566953677
 }
 
 eigenstate {

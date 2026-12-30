@@ -1,18 +1,19 @@
 // I5 (ARCHITECTURE-v1 §8): a calibrated cost model carries its measurement
 // provenance, or the checker refuses the claim.
 //
-// The numbers below are a real calibration run, not invented filler:
-// `npm run calibrate:orbital -- --runs 9` on 2026-12-30 (linux x64, Intel
-// Xeon @ 2.60GHz, node v22.22.3, rustc 1.88.0 via @rustbin, opt-level=2)
-// fitted `median_ms ≈ 0.0015302610689053725 + 0.000012562108286281833 ·
+// The canonical flagship `examples/orbital_design.es` carries the real
+// calibration below in its `work_model` declaration: `npm run
+// calibrate:orbital -- --runs 9` on 2026-12-30 (linux x64, Intel Xeon @
+// 2.60GHz, node v22.22.3, rustc 1.88.0 via @rustbin, opt-level=2) fitted
+// `median_ms ≈ 0.0015302610689053725 + 0.000012562108286281833 ·
 // logical_work` (r² ≈ 0.9505) on 23 calibration candidates and checked the
 // ranking on 10 disjoint held-out candidates over later rounds: 32 pairwise
 // agreements, 0 contradictions, 3 uncertainty ties
-// (`calibrated_ranking_consistent_on_held_out`). The canonical flagship keeps
-// `calibration: "none"` — those numbers are true of that machine and method,
-// which is exactly what `measured_on`/`method` record. This suite applies
-// them to the flagship source in-memory and holds every engine to the same
-// evidence record.
+// (`calibrated_ranking_consistent_on_held_out`). Those numbers are true of
+// that machine and method, which is exactly what `measured_on`/`method`
+// record. This suite pins the flagship declaration to those numbers,
+// derives an uncalibrated variant in-memory for the refusal cases, and
+// holds every engine to the same evidence record.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -38,16 +39,18 @@ const METHOD = 'affine logical_work -> median_ms (slope 0.000012562108286281833,
 const SAMPLES = 297; // 9 rounds x 33 candidates of per-configuration timing samples
 const UNCERTAINTY = 0.015907380566953677; // residual standard deviation, ms
 
-/** Replace the cost block's calibration line (not the same words in the comment above it). */
-function replaceCalibration(src, replacement) {
-  const needle = 'calibration: "none"\n}';
-  assert.ok(src.includes(needle), 'flagship cost block shape changed; update this test');
-  return src.replace(needle, `${replacement}\n}`);
+const CALIBRATED_BLOCK = `calibration: "affine-held-out"\n    measured_on: "${MEASURED_ON}"\n    method: "${METHOD}"\n    samples: ${SAMPLES}\n    uncertainty: ${UNCERTAINTY}`;
+
+/** The flagship source as shipped — its cost block carries the calibration. */
+function calibratedVariant() {
+  assert.ok(ORBITAL.includes(CALIBRATED_BLOCK), 'flagship calibrated cost block changed; update this test');
+  return ORBITAL;
 }
 
-function calibratedVariant() {
-  const cal = `calibration: "affine-held-out"\n    measured_on: "${MEASURED_ON}"\n    method: "${METHOD}"\n    samples: ${SAMPLES}\n    uncertainty: ${UNCERTAINTY}`;
-  return replaceCalibration(ORBITAL, cal);
+/** The flagship source with the calibration claim removed (refusal cases). */
+function uncalibratedVariant() {
+  calibratedVariant();
+  return ORBITAL.replace(CALIBRATED_BLOCK, 'calibration: "none"');
 }
 
 const META = { measuredOn: MEASURED_ON, method: METHOD, samples: SAMPLES, uncertainty: UNCERTAINTY };
@@ -85,7 +88,7 @@ test('cost I5: the interpreter evidence record carries the full provenance', asy
 });
 
 test('cost I5: an uncalibrated model\'s evidence is unchanged (no metadata keys)', async () => {
-  const ast = parse(ORBITAL);
+  const ast = parse(uncalibratedVariant());
   checkProgram(ast);
   const report = await evaluateProgram(ast, { resolution: 4 });
   assert.deepEqual(report.eigenstates[0].cost_model, {
@@ -105,7 +108,7 @@ test('cost I5: a measured claim without provenance is refused (ES0408), field by
     [/calibration: "none"/, `calibration: "affine-held-out" measured_on: "x" method: "y" samples: 3 uncertainty: 0.1 extra: "z"`, null], // parse error, handled below
   ];
   for (const [find, replacement, pattern] of cases) {
-    const src = replaceCalibration(ORBITAL, replacement);
+    const src = uncalibratedVariant().replace(find, replacement);
     if (!pattern) {
       // An unknown field is a parse error (ES0100), before the checker runs.
       assert.throws(() => parse(src), /unknown cost-model field 'extra'/);
@@ -119,7 +122,7 @@ test('cost I5: a measured claim without provenance is refused (ES0408), field by
 });
 
 test('cost I5: measurement metadata beside calibration "none" is refused (ES0408)', () => {
-  const src = replaceCalibration(ORBITAL,
+  const src = uncalibratedVariant().replace('calibration: "none"',
     'calibration: "none" measured_on: "x" method: "y" samples: 3 uncertainty: 0.1');
   const { errors } = checkProgram(parse(src));
   assert.ok(errors.some((e) => /declares measurement metadata/.test(e) && codeFor(e) === 'ES0408'),

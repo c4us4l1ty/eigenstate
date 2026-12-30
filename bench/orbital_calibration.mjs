@@ -2,7 +2,10 @@
 //
 // A benchmark-local affine model calibrates the existing logical work values
 // against measured milliseconds on calibration rounds. It does not change the
-// canonical objective or claim a canonical time/energy model. An opt-in native
+// canonical objective (logical work); it is the named evidence source for the
+// canonical `work_model` calibration claim in `examples/orbital_design.es`,
+// whose provenance fields pin a 2026-12-30 run of this driver. It claims no
+// energy model and no portability beyond the named machine/backend. An opt-in native
 // instrumentation mode times the real full-grid search loop, buffers one sample
 // per admissible configuration, and prints the samples only after the loop.
 // Repeated process runs provide calibration and held-out measurement rounds.
@@ -371,7 +374,8 @@ try {
       mean_logical_work: model.mean_x,
       sxx: model.sxx,
       prediction_uncertainty: 'residual standard deviation * sqrt(1/n + (x-mean_x)^2/sxx)',
-      canonical_cost_model_unchanged: true,
+      canonical_objective_unchanged: true,
+      feeds_canonical_declaration: 'examples/orbital_design.es work_model (calibration "affine-held-out"); the declaration pins the 2026-12-30 run of this driver (tests/cost_calibration.test.mjs)',
     },
     method: {
       kind: 'benchmark_local_affine_ordinal_calibration',
@@ -416,7 +420,7 @@ try {
       wall_time_ms: processSamples,
       peak_rss_bytes: rssSamples.length ? Math.max(...rssSamples) : null,
     },
-    non_claim: 'benchmark-local timing calibration only; the canonical cost declaration remains uncalibrated, operation counts are not wall-clock times, and no energy or portability claim is made',
+    non_claim: 'benchmark-local timing calibration only; the fit does not alter the canonical objective (logical work), operation counts are not wall-clock times, and no energy or portability claim is made. The canonical work_model declaration in examples/orbital_design.es cites a 2026-12-30 run of this driver as its calibration provenance (tests/cost_calibration.test.mjs).',
   };
   const serialized = `${JSON.stringify(report, null, 2)}\n`;
   if (options.out) {
