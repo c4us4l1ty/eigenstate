@@ -3,9 +3,9 @@
 // has always lowered and the C backend used to refuse wholesale ("fn
 // declarations (the C backend has no statement emitter)"). Each program's
 // C binary record must reproduce the interpreter's (the conformance kit's
-// `shared` projection), and what C still cannot lower — memoized
-// functions — must be refused by name. Records lower since the record
-// slice; their parity cases live in tests/c_backend_records.test.mjs.
+// `shared` projection). Records lower since the record slice (parity cases
+// in tests/c_backend_records.test.mjs); memoized functions since the memo
+// slice (parity + hit/miss-line cases at the end of this file).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -142,7 +142,7 @@ test('c fns: a user main prints (string/int/real/bool) before the searches', { s
   assert.ok(lines[4].startsWith('{'), 'the search record follows main, as in the Rust backend');
 });
 
-test('c fns: memoized functions refuse by name (records lower)', () => {
+test('c fns: records and memoized functions lower (no refusal)', () => {
   const rec = `
     record point { x: real y: real }
     space s { x: real in [0.0, 1.0] }
@@ -155,10 +155,53 @@ test('c fns: memoized functions refuse by name (records lower)', () => {
     fn sq(a: real) -> real { return a * a }
     space s { x: real in [0.0, 1.0] }
     eigenstate { space s minimize sq(cfg.x) as e strategy grid mode one }`;
-  assert.ok(backendRefusals(parse(memo), 'c').some((r) => /@derive Memo/.test(r)),
-    'memoized functions must be refused by name for the C backend');
+  assert.deepEqual(backendRefusals(parse(memo), 'c'), [],
+    'memoized functions lower in the C backend (wrapper caches)');
   assert.deepEqual(backendRefusals(parse(memo), 'native'), [],
     'the native backend lowers the same program');
+});
+
+async function assertMemoLine(name, src, stdout) {
+  const report = await evaluateProgram(parse(src), { resolution: 8 });
+  assert.deepEqual(report.errors, [], `${name}: interpreter must accept it`);
+  const line = stdout.split('\n').find((l) => l.startsWith('{"memo":'));
+  assert.ok(line, `${name}: C binary emitted no memo stats line`);
+  assert.deepEqual(JSON.parse(line).memo, report.memo.functions,
+    `${name}: memo hit/miss counts must match the interpreter's`);
+}
+
+test('c fns: @derive Memo recursion caches through the wrapper', { skip: SKIP }, async () => {
+  const src = `
+    @derive Memo
+    fn fib(n: int) -> int {
+        if n < 2 { return n }
+        return fib(n - 1) + fib(n - 2)
+    }
+    space s { k: int in [0, 6] }
+    eigenstate { space s minimize fib(cfg.k) + fib(cfg.k) as v strategy grid mode one }`;
+  const stdout = await assertParity('fib', src);
+  await assertMemoLine('fib', src, stdout);
+});
+
+test('c fns: @derive Memo keys record parameters by value', { skip: SKIP }, async () => {
+  const src = `
+    record Point { x: real, y: real }
+    @derive Memo
+    fn pnorm(p: Point) -> real { return p.x * p.x + p.y * p.y }
+    space s { k: int in [0, 3] }
+    eigenstate { space s minimize pnorm(Point { x: 1.0, y: 2.0 }) + pnorm(Point { x: 1.0, y: 2.0 }) + cfg.k as v strategy grid mode one }`;
+  const stdout = await assertParity('recmemo', src);
+  await assertMemoLine('recmemo', src, stdout);
+});
+
+test('c fns: @derive Memo zero-argument functions cache', { skip: SKIP }, async () => {
+  const src = `
+    @derive Memo
+    fn base_case() -> int { return 40 }
+    space s { k: int in [0, 3] }
+    eigenstate { space s minimize base_case() + base_case() + cfg.k as v strategy grid mode one }`;
+  const stdout = await assertParity('zeromemo', src);
+  await assertMemoLine('zeromemo', src, stdout);
 });
 
 test.after(() => {
