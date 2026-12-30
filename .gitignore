@@ -10,3 +10,4 @@
 /regression_test_bin
 /verify_bin
 *.rs.bk
+/bench/crucible-corpus-results.json

@@ -59,6 +59,10 @@ const EXPECTED = {
   // M1 realization core: AoS/SoA is a searched grid representation with a
   // native differential witness; the interpreter is the reference semantics.
   'layout_grid.es': { ok: true, lowers: true },
+  // Crucible corpus (ROADMAP F1): integer matmul over fixed arrays searched
+  // over blocking tile sizes; exact integer arithmetic makes every blocking
+  // order bit-identical, and the constraint checks tiled == naive in-program.
+  'matmul.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.
