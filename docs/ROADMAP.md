@@ -140,8 +140,21 @@ flowchart LR
    432, 7/16 admissible; hand-Rust counterpart mirrors the cipher with
    native u32 ops). Parity pass at default/small (sandbox, `--runs 3`:
    small build 365,304 bytes, median 7.25 ms vs counterpart 2.23 ms).
-   Corpus is now 8 workloads. Full ARCH §13 expansion (memory/cache,
-   concurrency, cognition, simulation) and the budget work remain.
+   Corpus is now 8 workloads. *Expanded again 2026-12-30:*
+   + `memory-cache` (tiled 5-point stencil over a 16x16 grid, searched
+   over (tile shape, loop order) under an in-program simulated
+   direct-mapped cache — 16 sets x 4-word lines, write-allocate;
+   objective is simulated misses (a declared model, not a hardware
+   measurement), constraints are an exact weighted-checksum match
+   against the naive stencil and a 650-miss budget. Row-major order
+   wins everywhere (its three live rows fit the 64-word cache) and
+   tiling only re-reads halos: winner {none, ij} at 575 misses,
+   ij-only admissible set 3/6; hand-Rust counterpart mirrors the
+   touch sequence exactly). Parity pass at default/small (sandbox,
+   `--runs 3`: small build 344,736 bytes, median 4.61 ms vs
+   counterpart 3.64 ms). Corpus is now 9 workloads. Full ARCH §13
+   expansion (concurrency, cognition, simulation) and the budget
+   work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
