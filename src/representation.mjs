@@ -37,9 +37,11 @@
 // What it does not claim: a machine-checked proof (the bound's RK4 term is a
 // step-halving estimate), anything outside D, or any other representation
 // pair. `witnessVerifierByName` fails closed on unknown names, exactly as
-// the CLI fails closed without a verifier. Registering a second verifier
-// here (a named, shipped, reviewed implementation — never a plugin loaded
-// from a candidate) is the only way the set grows.
+// the CLI fails closed without a verifier. Registering a verifier here (a
+// named, shipped, reviewed implementation — never a plugin loaded from a
+// candidate) is the only way the set grows; there are two: `orbital-elements`
+// for the Appendix B representation pair, and `structural-workload` for the
+// M5 structural workloads (`src/structural-witness.mjs`).
 import {
   iv, add as ivAdd, sub as ivSub, mul as ivMul, sinI, cosI, sqrtI,
   width as ivWidth, mid as ivMid, nextDown, nextUp,
@@ -48,6 +50,7 @@ import { parse } from './parser.mjs';
 import { checkProgram } from './check.mjs';
 import { evaluateProgram } from './program.mjs';
 import { recordDigest, WITNESS_FORMAT } from './promotion.mjs';
+import { verifyStructuralWitness } from './structural-witness.mjs';
 
 export const MU_EARTH_KM3_S2 = 398600.4418;
 
@@ -561,6 +564,11 @@ export async function verifyOrbitalElementsWitness(witness, candidate = null) {
 /** The shipped, named witness verifiers. A candidate cannot supply its own. */
 export const REPRESENTATION_VERIFIERS = Object.freeze({
   'orbital-elements': verifyOrbitalElementsWitness,
+  // M5's structural half: a witness that a *structural* realization (cell
+  // partition, hash-bucket index, prefix truncation) carries the same observable
+  // as the realization it replaces. Recomputed from the declared domain by
+  // `src/structural-witness.mjs`, never read off the candidate.
+  'structural-workload': verifyStructuralWitness,
 });
 
 export function witnessVerifierByName(name) {
