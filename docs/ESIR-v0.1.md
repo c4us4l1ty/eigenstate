@@ -247,11 +247,13 @@ interchangeable, and only for the declared `D`, `Observables`, and `ε`.
 
 ### 5.4 What composition buys, concretely
 
-Today's memoization result — 120 propagator executions reduced to 18
-(`docs/ROADMAP.md`, 2026-12-29) — is argument-keyed caching at call-graph
-granularity. It is measured and real. It is **not** §5.2 composition
-elimination: no intermediate state was removed and no rewrite was applied. ESIR
-distinguishes the two so the claim stays honest:
+An earlier memoization run reported 120 propagator executions reduced to 18;
+the current recorded Crucible run reports 117 (33 RK4 integrations + 84 Kepler
+solves) reduced to 18 (`docs/ROADMAP.md`, 2026-12-29). Both describe
+argument-keyed caching at call-graph granularity. The measurement is real, but
+it is **not** §5.2 composition elimination: no intermediate state was removed
+and no rewrite was applied. ESIR distinguishes the two so the claim stays
+honest:
 
 | Mechanism | Status | Claim |
 | --- | --- | --- |

@@ -94,6 +94,21 @@ and every search record carries:
 grid**, a claim that is true and checkable, rather than an optimality claim over
 the mathematical space, which the engine does not establish.
 
+Search records also carry `reuse`, with `enabled`, aggregate `hits`/`misses`/
+`evaluations`, and per-constraint counters. Each `constraint_results[]` entry
+has a boolean `reused`; this describes constraint-level reuse, not declaration
+cache hits or `@derive Memo`. When reuse is enabled, `reuse.constraints` has one
+counter record per unique constraint declaration, while `constraint_results`
+retains one entry per `subject to` occurrence. Repeating a declaration therefore
+shares its cache but keeps separate evidence entries, including which occurrence
+was a hit. The optional interpreter `evaluation` block (`evaluatedNodes`,
+`constraintNodes`, `objectiveNodes`, `evidenceNodes`, and `otherNodes`) is emitted
+only when the benchmark requests `countEvaluatedNodes`; evaluation categories are
+async-local, and the block is not a wall-clock or native-backend counter. ESIR
+constraint records carry
+the transitive `reuse.cfgReads`, `reuse.profileReads`, and fail-closed `pure`
+analysis used by both native backends.
+
 ### 1.5 Cost-model typing (spec §9 C-3)
 
 New surface syntax:
@@ -1040,7 +1055,10 @@ holds them there: a lowered budget must miss the cache and fail honestly.
 stores each search's result under the digest of *(its closure, the resolution, the
 tool identity)* and reuses it only on equality — there is no time-based staleness
 and no "probably unchanged" path, because each of those is a way to return a
-number that was true of a different program. When the key does not match, the
+number that was true of a different program. Constraint-reuse execution mode is a
+separate physical-cache namespace: `--no-constraint-reuse` appends
+`-constraint-reuse-disabled` to the storage key, while `lineage.key` remains the
+source-lineage digest. When the key does not match, the
 stored entry still carries the per-declaration digests it was computed from, so
 the report names the cause in the author's vocabulary:
 
@@ -1060,7 +1078,7 @@ command — and the compiled binary carries the identical block:
 
 ```json
 "lineage": {
-  "key": "9a600899…",                     // the digest `solve --cache` stores it under
+  "key": "9a600899…",                     // source-lineage digest; cache.key may add the opt-out namespace
   "self": "Eigenstate:#5",                // the declaration this describes
   "decl": "8745cc2a…",                    // that declaration's closure digest
   "resolution": 16,
@@ -1157,9 +1175,10 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 452 tests, native parity included
+npm test                                  # 470 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
+npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 14 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -1173,7 +1192,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **452/452 tests**, 200 fuzz
+Measured on this machine at the time of writing: **470/470 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. Those numbers are what this document claims; nothing here claims
 a speedup.

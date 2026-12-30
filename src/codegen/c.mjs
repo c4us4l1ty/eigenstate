@@ -110,6 +110,36 @@ export function compileC(ast, options = {}) {
   const searches = m.searches;
   const lines = [];
 
+  // C consumes the same purity-checked transitive read-set as Rust. If the
+  // IR does not prove a constraint cacheable, retain its original path.
+  const cReusePlan = (decl, space) => {
+    if (options.constraintReuse === false) return null;
+    const plans = [];
+    for (const name of [...new Set(decl.constraints)]) {
+      const constraint = constraints.get(name);
+      const reuse = constraint?.reuse;
+      const readDims = reuse
+        ? reuse.cfgReads.map((field) => space.dimensions.findIndex((dim) => dim.name === field))
+        : [];
+      const cacheable = Boolean(
+        reuse?.pure
+        && readDims.every((d) => d >= 0)
+        && (reuse.profileReads.length === 0 || decl.profile),
+      );
+      plans.push({
+        name,
+        constraint,
+        cacheable,
+        readDims: cacheable ? [...new Set(readDims)].sort((a, b) => a - b) : [],
+      });
+    }
+    return plans;
+  };
+  const activeCReusePlan = (decl, space) => {
+    const plans = cReusePlan(decl, space);
+    return plans?.some((plan) => plan.cacheable) ? plans : null;
+  };
+
   // ---- expression printers (IR nodes only) ----
   const profileOf = (decl) => decl.profile;
 
@@ -327,6 +357,9 @@ export function compileC(ast, options = {}) {
     const structName = `EigSpace_${escIdent(space.name)}`;
     const profArg = decl.profile ? `, EigProfile_${escIdent(decl.profile)} profile` : '';
     decl.constraints.forEach((cname, ci) => {
+      // Keep the first occurrence's function names stable, but emit only one
+      // definition when a search repeats a constraint declaration.
+      if (ci !== decl.constraints.indexOf(cname)) return;
       const c = constraints.get(cname);
       if (!c) throw new Error(`codegen: unknown constraint '${cname}'`);
       c.predicates.forEach((pred, k) => {
@@ -376,6 +409,30 @@ export function compileC(ast, options = {}) {
     const profArg = decl.profile ? `, EigProfile_${escIdent(decl.profile)} profile` : '';
     const profCall = decl.profile ? ', profile' : '';
     const meta = jsonHead(decl, idx);
+    const cachePlan = activeCReusePlan(decl, space);
+
+    if (cachePlan) {
+      for (let ci = 0; ci < cachePlan.length; ci++) {
+        const plan = cachePlan[ci];
+        if (!plan.cacheable) continue;
+        lines.push(`static size_t eig_project_${idx}_${ci}(size_t cfgi) {`);
+        if (plan.readDims.length === 0) {
+          lines.push('    return 0;');
+        } else {
+          lines.push('    size_t key = 0;');
+          lines.push('    size_t projected_stride = 1;');
+          for (const d of [...plan.readDims].reverse()) {
+            const dim = dims[d];
+            const following = dims.slice(d + 1).map((other) => `${other.arr}_len`).join(' * ') || '1';
+            lines.push(`    size_t picked_${d} = (cfgi / (${following})) % ${dim.arr}_len;`);
+            lines.push(`    key += picked_${d} * projected_stride;`);
+            lines.push(`    projected_stride *= ${dim.arr}_len;`);
+          }
+          lines.push('    return key;');
+        }
+        lines.push('}');
+      }
+    }
 
     lines.push(`static void eig_search_${idx}(void) {`);
     if (decl.profile) lines.push(`    EigProfile_${escIdent(decl.profile)} profile = eig_profile_${escIdent(decl.profile)}();`);
@@ -391,6 +448,28 @@ export function compileC(ast, options = {}) {
     lines.push(`    ${structName} *rows = malloc(sizeof(${structName}) * (total ? total : 1));`);
     lines.push(`    double *vals = malloc(sizeof(double) * ${Math.max(1, N)} * (total ? total : 1));`);
     lines.push('    if (!rows || !vals) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
+    // Evidence belongs to each subjectTo occurrence, including repeated
+    // declarations; cache storage below belongs to unique declarations.
+    const checkCount = cachePlan
+      ? decl.constraints.reduce((sum, name) => sum + constraints.get(name).predicates.length, 0)
+      : 0;
+    const constraintCount = cachePlan ? decl.constraints.length : 0;
+    if (cachePlan) {
+      for (let ci = 0; ci < cachePlan.length; ci++) {
+        if (!cachePlan[ci].cacheable) continue;
+        const stride = Math.max(1, cachePlan[ci].constraint.predicates.length);
+        lines.push(`    unsigned char *eig_cache_valid_${idx}_${ci} = calloc(total ? total : 1, 1);`);
+        lines.push(`    unsigned char *eig_cache_all_${idx}_${ci} = calloc(total ? total : 1, 1);`);
+        lines.push(`    unsigned char *eig_cache_checks_${idx}_${ci} = calloc(total ? total : 1, ${stride});`);
+        lines.push(`    size_t eig_reuse_hits_${idx}_${ci} = 0;`);
+        lines.push(`    size_t eig_reuse_misses_${idx}_${ci} = 0;`);
+        lines.push(`    if (!eig_cache_valid_${idx}_${ci} || !eig_cache_all_${idx}_${ci} || !eig_cache_checks_${idx}_${ci}) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }`);
+      }
+      lines.push(`    unsigned char *eig_evidence_checks_${idx} = calloc(total ? total : 1, ${Math.max(1, checkCount)});`);
+      lines.push(`    unsigned char *eig_evidence_reused_${idx} = calloc(total ? total : 1, ${Math.max(1, constraintCount)});`);
+      lines.push(`    unsigned char *eig_evidence_all_${idx} = calloc(total ? total : 1, ${Math.max(1, constraintCount)});`);
+      lines.push(`    if (!eig_evidence_checks_${idx} || !eig_evidence_reused_${idx} || !eig_evidence_all_${idx}) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }`);
+    }
     lines.push('    size_t admissible = 0;');
     // Nested enumeration, first dimension outermost, last innermost: the last
     // dimension varies fastest, exactly the order the Rust grid decodes.
@@ -401,9 +480,58 @@ export function compileC(ast, options = {}) {
         const idxExpr = dims.map((dim, k) => `i_${dim.ident} * ${dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1'}`).join(' + ');
         lines.push(`${indent}    size_t cfgi = ${idxExpr};`);
         lines.push(`${indent}    ${structName} cfg = { ${dims.map((dim) => `.${dim.ident} = ${dim.arr}[i_${dim.ident}]`).join(', ')} };`);
-        decl.constraints.forEach((cname, ci) => {
-          lines.push(`${indent}    if (!eig_constraint_${idx}_${ci}(&cfg${profCall})) goto eig_next_${idx};`);
-        });
+        if (cachePlan) {
+          let checkOffset = 0;
+          decl.constraints.forEach((cname, occurrence) => {
+            const ci = cachePlan.findIndex((plan) => plan.name === cname);
+            const plan = cachePlan[ci];
+            const functionCi = decl.constraints.indexOf(cname);
+            const predicates = plan.constraint.predicates;
+            const stride = Math.max(1, predicates.length);
+            const key = `__es_key_${idx}_${occurrence}`;
+            const evidenceConstraint = `admissible * ${Math.max(1, constraintCount)} + ${occurrence}`;
+            const evidenceCheck = `admissible * ${Math.max(1, checkCount)} + ${checkOffset}`;
+            if (!plan.cacheable) {
+              lines.push(`${indent}    if (!eig_constraint_${idx}_${functionCi}(&cfg${profCall})) goto eig_next_${idx};`);
+              lines.push(`${indent}    eig_evidence_reused_${idx}[${evidenceConstraint}] = 0;`);
+              lines.push(`${indent}    eig_evidence_all_${idx}[${evidenceConstraint}] = 1;`);
+              checkOffset += predicates.length;
+              return;
+            }
+            lines.push(`${indent}    size_t ${key} = eig_project_${idx}_${ci}(cfgi);`);
+            lines.push(`${indent}    if (eig_cache_valid_${idx}_${ci}[${key}]) {`);
+            lines.push(`${indent}        eig_reuse_hits_${idx}_${ci}++;`);
+            lines.push(`${indent}        eig_evidence_reused_${idx}[${evidenceConstraint}] = 1;`);
+            lines.push(`${indent}        eig_evidence_all_${idx}[${evidenceConstraint}] = eig_cache_all_${idx}_${ci}[${key}];`);
+            lines.push(`${indent}        if (!eig_cache_all_${idx}_${ci}[${key}]) goto eig_next_${idx};`);
+            predicates.forEach((_, k) => {
+              lines.push(`${indent}        eig_evidence_checks_${idx}[${evidenceCheck} + ${k}] = eig_cache_checks_${idx}_${ci}[${key} * ${stride} + ${k}];`);
+            });
+            lines.push(`${indent}    } else {`);
+            lines.push(`${indent}        eig_reuse_misses_${idx}_${ci}++;`);
+            lines.push(`${indent}        int __es_all_${idx}_${occurrence} = 1;`);
+            predicates.forEach((_, k) => {
+              lines.push(`${indent}        if (__es_all_${idx}_${occurrence}) {`);
+              lines.push(`${indent}          bool sat = ${constraintFn(idx, plan.name, functionCi, k)}(&cfg${profCall});`);
+              lines.push(`${indent}          eig_cache_checks_${idx}_${ci}[${key} * ${stride} + ${k}] = sat;`);
+              lines.push(`${indent}          eig_evidence_checks_${idx}[${evidenceCheck} + ${k}] = sat;`);
+              lines.push(`${indent}          if (!sat) __es_all_${idx}_${occurrence} = 0;`);
+              lines.push(`${indent}        }`);
+            });
+            lines.push(`${indent}        eig_cache_all_${idx}_${ci}[${key}] = __es_all_${idx}_${occurrence};`);
+            lines.push(`${indent}        eig_cache_valid_${idx}_${ci}[${key}] = 1;`);
+            lines.push(`${indent}        eig_evidence_reused_${idx}[${evidenceConstraint}] = 0;`);
+            lines.push(`${indent}        eig_evidence_all_${idx}[${evidenceConstraint}] = __es_all_${idx}_${occurrence};`);
+            lines.push(`${indent}        if (!__es_all_${idx}_${occurrence}) goto eig_next_${idx};`);
+            lines.push(`${indent}    }`);
+            checkOffset += predicates.length;
+          });
+        } else {
+          decl.constraints.forEach((cname) => {
+            const functionCi = decl.constraints.indexOf(cname);
+            lines.push(`${indent}    if (!eig_constraint_${idx}_${functionCi}(&cfg${profCall})) goto eig_next_${idx};`);
+          });
+        }
         if (N > 0) {
           lines.push(`${indent}    double v[${N}] = { ${objectives.map((o, j) => `eig_objective_${idx}_${j}(&cfg${profCall})`).join(', ')} };`);
           const objNames = objectives.map((o, j) => o.name);
@@ -489,6 +617,25 @@ export function compileC(ast, options = {}) {
 
     // The record, field for field what the Rust backend prints.
     lines.push(`    printf("{\\"space\\":\\"${cString(decl.space)}\\",\\"profile\\":${decl.profile ? `\\"${cString(decl.profile)}\\"` : 'null'},\\"mode\\":\\"${cString(decl.mode)}\\",\\"resolution\\":${resolution},\\"total\\":%zu,\\"considered\\":%zu,\\"admissible\\":%zu,\\"returned\\":%zu,", total, considered, admissible, returned);`);
+    if (cachePlan) {
+      const hits = cachePlan.filter((plan) => plan.cacheable).map((plan) => `eig_reuse_hits_${idx}_${cachePlan.indexOf(plan)}`).join(' + ') || '0';
+      const misses = cachePlan.filter((plan) => plan.cacheable).map((plan) => `eig_reuse_misses_${idx}_${cachePlan.indexOf(plan)}`).join(' + ') || '0';
+      lines.push(`    size_t eig_total_hits_${idx} = ${hits};`);
+      lines.push(`    size_t eig_total_misses_${idx} = ${misses};`);
+      lines.push('    fputs("\\"reuse\\":", stdout);');
+      lines.push(`    printf("{\\"enabled\\":true,\\"hits\\":%zu,\\"misses\\":%zu,\\"evaluations\\":%zu,\\"constraints\\":{", eig_total_hits_${idx}, eig_total_misses_${idx}, eig_total_misses_${idx});`);
+      cachePlan.forEach((plan, ci) => {
+        if (ci > 0) lines.push('    fputc(\',\', stdout);');
+        if (plan.cacheable) {
+          lines.push(`    printf("\\"${cString(plan.name)}\\":{\\"hits\\":%zu,\\"misses\\":%zu,\\"evaluations\\":%zu}", eig_reuse_hits_${idx}_${ci}, eig_reuse_misses_${idx}_${ci}, eig_reuse_misses_${idx}_${ci});`);
+        } else {
+          lines.push(`    printf("\\"${cString(plan.name)}\\":{\\"hits\\":0,\\"misses\\":0,\\"evaluations\\":0}");`);
+        }
+      });
+      lines.push('    fputs("}},", stdout);');
+    } else {
+      lines.push('    fputs("\\"reuse\\":{\\"enabled\\":false,\\"hits\\":0,\\"misses\\":0,\\"evaluations\\":0,\\"constraints\\":{}},", stdout);');
+    }
     lines.push(`    fputs("${cString(meta)}", stdout);`);
     lines.push('    fputs(",\\"eigenstates\\":[", stdout);');
     lines.push('    for (size_t r = 0; r < returned; r++) {');
@@ -515,30 +662,58 @@ export function compileC(ast, options = {}) {
       lines.push(`        eig_pf64(vals[rowi * ${N} + ${j}]);`);
     });
     lines.push('        fputs("},\\"constraint_results\\":[", stdout);');
+    let evidenceOffset = 0;
     decl.constraints.forEach((cname, ci) => {
       const c = constraints.get(cname);
+      const cachedPlan = cachePlan?.find((plan) => plan.name === cname);
+      const cached = Boolean(cachedPlan?.cacheable);
+      const functionCi = decl.constraints.indexOf(cname);
+      const evidenceConstraint = `rowi * ${Math.max(1, constraintCount)} + ${ci}`;
+      const evidenceCheck = `rowi * ${Math.max(1, checkCount)} + ${evidenceOffset}`;
       if (ci > 0) lines.push('        fputc(\',\', stdout);');
       lines.push(`        fputs("{\\"constraint\\":\\"${cString(cname)}\\",\\"origin\\":\\"${cString(c.origin || 'constraint')}\\",\\"checks\\":[", stdout);`);
+      if (!cached) {
+        lines.push(`        bool eig_evidence_values_${idx}_${ci}[${Math.max(1, c.predicates.length)}] = { true };`);
+      }
       c.predicates.forEach((pred, k) => {
         if (k > 0) lines.push('        fputc(\',\', stdout);');
-        lines.push(`        { bool sat = ${constraintFn(idx, cname, ci, k)}(&rows[rowi]${profCall});`);
+        if (cached) {
+          lines.push(`        { bool sat = eig_evidence_checks_${idx}[${evidenceCheck} + ${k}];`);
+        } else {
+          lines.push(`        { bool sat = ${constraintFn(idx, cname, functionCi, k)}(&rows[rowi]${profCall});`);
+          lines.push(`          eig_evidence_values_${idx}_${ci}[${k}] = sat;`);
+        }
         lines.push(`          fputs("{\\"check\\":\\"${cString(pred.text)}\\",\\"satisfied\\":", stdout);`);
         lines.push('          fputs(sat ? "true" : "false", stdout);');
         lines.push('          fputc(\'}\', stdout); }');
       });
-      const all = c.predicates.map((_, k) => `${constraintFn(idx, cname, ci, k)}(&rows[rowi]${profCall})`).join(' && ') || 'true';
+      const all = cached
+        ? `eig_evidence_all_${idx}[${evidenceConstraint}]`
+        : (c.predicates.map((_, k) => `eig_evidence_values_${idx}_${ci}[${k}]`).join(' && ') || 'true');
       lines.push(`        fputs("],\\"allSatisfied\\":", stdout);`);
       lines.push(`        fputs((${all}) ? "true" : "false", stdout);`);
+      lines.push(`        fputs(",\\"reused\\":", stdout);`);
+      lines.push(cached
+        ? `        fputs(eig_evidence_reused_${idx}[${evidenceConstraint}] ? "true" : "false", stdout);`
+        : '        fputs("false", stdout);');
       lines.push(`        fputs(",\\"evidenceKind\\":\\"runtime_check\\"}", stdout);`);
+      evidenceOffset += c.predicates.length;
     });
     lines.push('        fputs("],\\"classification\\":{", stdout);');
-    decl.constraints.forEach((cname, ci) => {
+    [...new Set(decl.constraints)].forEach((cname, ci) => {
       if (ci > 0) lines.push('        fputc(\',\', stdout);');
       lines.push(`        fputs("\\"${cString(cname)}\\":\\"runtime_check\\"", stdout);`);
     });
     lines.push('        fputs("}}", stdout);');
     lines.push('    }');
     lines.push('    fputs("]}\\n", stdout);');
+    if (cachePlan) {
+      cachePlan.forEach((plan, ci) => {
+        if (!plan.cacheable) return;
+        lines.push(`    free(eig_cache_valid_${idx}_${ci}); free(eig_cache_all_${idx}_${ci}); free(eig_cache_checks_${idx}_${ci});`);
+      });
+      lines.push(`    free(eig_evidence_checks_${idx}); free(eig_evidence_reused_${idx}); free(eig_evidence_all_${idx});`);
+    }
     lines.push('    free(rows); free(vals);');
     lines.push('}');
     lines.push('');

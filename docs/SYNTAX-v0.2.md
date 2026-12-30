@@ -367,14 +367,15 @@ Rules and evidence:
   result); only hit/miss *counts* could differ for programs that pass
   signed zeros as memo arguments.
 
-Worked evidence (orbital example, resolution 16, 2026-12-29): annotating
-the propagator stack (`final_state`, `rk4_state`, `analytic_state`,
-`kepler_solve`, and the two drift functions) reduces propagator executions
-from 120 (33 RK4 integrations + 87 Kepler solves) to 18 (17 + 1), with
-identical search results, and cuts interpreter time on this machine from
-≈4.2 s to ≈1.9 s. Calibrated against a no-memo variant of the same source
-in `bench/crucible_orbital.mjs`; native wall time is process-startup-bound
-at this scale, so the claim is execution counts, not native speedup.
+Worked evidence (orbital example, resolution 16, representative 2026-12-29
+Crucible run): annotating the propagator stack (`final_state`, `rk4_state`,
+`analytic_state`, `kepler_solve`, and the two drift functions) reduces
+propagator executions from 117 (33 RK4 integrations + 84 Kepler solves) to 18
+(17 + 1), with identical search results, and cuts interpreter time on this
+machine from ≈4.83 s to ≈2.41 s. Calibrated against a no-memo variant of the
+same source in `bench/crucible_orbital.mjs`; native wall time is
+process-startup-bound at this scale, so the claim is execution counts, not
+native speedup. Timings are run-dependent observations.
 
 ### 4.2 Profiles and multi-objective (Pareto) search
 
@@ -1144,9 +1145,11 @@ absent for the sampling strategies;
 `considered` is how many points the strategy evaluated; `cost_model` is the declared model or `null`; `provenance`
 records which backend, which ESIR version, which resolution, profile and source
 produced the record; `lineage` records what the result is a *function of* — the
-digest `solve --cache` stores it under (`key`), the search's own closure digest,
-and every declaration that digest folds in with its own digest
-(`docs/ESIR-v0.2.md` §1.15). A record is reproducible from those fields or it is
+source-lineage digest (`key`), the search's own closure digest, and every
+declaration that digest folds in with its own digest
+(`docs/ESIR-v0.2.md` §1.15). The physical declaration-cache key is namespaced
+for `--no-constraint-reuse`; it does not change this source-lineage digest. A
+record is reproducible from those fields or it is
 not evidence. A refused search (non-finite objective, §4.2) emits
 `{"space":…,"error":…}` and exits 1 instead. `config` field types follow the
 space declaration (enum fields are strings). These records are the

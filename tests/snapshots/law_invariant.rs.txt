@@ -2,6 +2,27 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
+    let hits: usize = stats.iter().map(|s| s.0).sum();
+    let misses: usize = stats.iter().map(|s| s.1).sum();
+    let mut out = String::new();
+    out.push_str("{\"enabled\":");
+    out.push_str(if enabled { "true" } else { "false" });
+    out.push_str(",\"hits\":");
+    out.push_str(&hits.to_string());
+    out.push_str(",\"misses\":");
+    out.push_str(&misses.to_string());
+    out.push_str(",\"evaluations\":");
+    out.push_str(&misses.to_string());
+    out.push_str(",\"constraints\":{");
+    for (i, (h, m)) in stats.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&format!("\"{}\":{{\"hits\":{},\"misses\":{},\"evaluations\":{}}}", names[i], h, m, m));
+    }
+    out.push_str("}}");
+    out
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_envelope { altitude: f64, payload: f64 }
 
@@ -73,15 +94,52 @@ struct EigCert {
 fn eig_check_0_payload_envelope_0(cfg: &EigSpace_envelope) -> bool { (cfg.payload <= (60.0f64 - (0.1f64 * (cfg.altitude - 200.0f64)))) }
 fn eig_constraint_0_payload_envelope(cfg: &EigSpace_envelope) -> bool { eig_check_0_payload_envelope_0(cfg) }
 fn eig_objective_0_0(cfg: &EigSpace_envelope) -> f64 { (cfg.altitude) as f64 }
-fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_envelope, [f64; 1])>, Option<String>, Option<EigCert>) {
+fn eig_project_0_0(g: &EigGrid_envelope, i: usize) -> usize {
+    let mut key = 0usize;
+    let mut projected_stride = 1usize;
+    let picked = (i / (1)) % g.payload.len();
+    key += picked * projected_stride;
+    projected_stride *= g.payload.len();
+    let picked = (i / (g.payload.len())) % g.altitude.len();
+    key += picked * projected_stride;
+    projected_stride *= g.altitude.len();
+    key
+}
+thread_local! { static EIG_REUSE_0: std::cell::RefCell<Vec<(usize, usize)>> = std::cell::RefCell::new(Vec::new()); }
+fn eig_reuse_stats_0() -> Vec<(usize, usize)> { EIG_REUSE_0.with(|s| s.borrow().clone()) }
+fn eig_reuse_record_0(ci: usize, hit: bool) {
+    EIG_REUSE_0.with(|s| { let mut stats = s.borrow_mut(); if hit { stats[ci].0 += 1; } else { stats[ci].1 += 1; } });
+}
+fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_envelope, [f64; 1], Vec<(Vec<bool>, bool)>)>, Option<String>, Option<EigCert>) {
     let grid = eig_grid_envelope();
     let total = eig_grid_len_envelope(&grid);
     let idx: Vec<usize> = (0..total).collect();
     let considered = idx.len();
-    let mut scored: Vec<(EigSpace_envelope, [f64; 1])> = Vec::new();
+    EIG_REUSE_0.with(|s| *s.borrow_mut() = vec![(0usize, 0usize); 1]);
+    let mut __es_cache_0_0: std::collections::HashMap<usize, Vec<bool>> = std::collections::HashMap::new();
+    let mut scored: Vec<(EigSpace_envelope, [f64; 1], Vec<(Vec<bool>, bool)>)> = Vec::new();
     for &cfgi in idx.iter() {
         let cfg0 = &eig_grid_at_envelope(&grid, cfgi);
-        if !eig_constraint_0_payload_envelope(cfg0) { continue; }
+        let mut __es_candidate_evidence: Vec<(Vec<bool>, bool)> = Vec::new();
+        let __es_key_0 = eig_project_0_0(&grid, cfgi);
+        let (__es_checks_0, __es_reused_0) = match __es_cache_0_0.get(&__es_key_0) {
+            Some(checks) => { eig_reuse_record_0(0, true); ((*checks).clone(), true) }
+            None => {
+                eig_reuse_record_0(0, false);
+                let mut checks = Vec::new();
+                let __es_predicates_0: [fn(&EigSpace_envelope) -> bool; 1] = [eig_check_0_payload_envelope_0];
+                for __es_predicate_0 in __es_predicates_0 {
+                    let value = __es_predicate_0(cfg0);
+                    checks.push(value);
+                    if !value { break; }
+                }
+                __es_cache_0_0.insert(__es_key_0, checks.clone());
+                (checks, false)
+            }
+        };
+        let __es_all_0 = __es_checks_0.iter().all(|b| *b);
+        __es_candidate_evidence.push((__es_checks_0, __es_reused_0));
+        if !__es_all_0 { continue; }
         let values = [eig_objective_0_0(cfg0)];
         for (j, v) in values.iter().enumerate() {
             if !v.is_finite() {
@@ -89,7 +147,7 @@ fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_envelope, [f64;
                 return (Some(total), considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)), None);
             }
         }
-        scored.push((cfg0.clone(), values));
+        scored.push((cfg0.clone(), values, __es_candidate_evidence));
     }
     let admissible = scored.len();
     scored.sort_by(|a, b| eig_cmp(a.1[0], b.1[0], true));
@@ -114,10 +172,13 @@ fn main() {
         js.push_str(&admissible.to_string());
         js.push_str(",\"returned\":");
         js.push_str(&result.len().to_string());
+        let __es_reuse_stats = eig_reuse_stats_0();
+        js.push_str(",\"reuse\":");
+        js.push_str(&eig_reuse_json(true, &["payload_envelope"], &__es_reuse_stats));
         js.push(',');
         js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":null,\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"law_invariant.es\"},\"lineage\":{\"key\":\"4b91091a05f4a1f91aa483354d52837015ee0da189cc63cc8316780a36c4516f\",\"self\":\"Eigenstate:#2\",\"decl\":\"138b8af3152f018e2281e1800b99c27c6f7c824ee6ee200a218de3af59b08642\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Eigenstate:#2\",\"digest\":\"138b8af3152f018e2281e1800b99c27c6f7c824ee6ee200a218de3af59b08642\"},{\"decl\":\"Law:payload_envelope\",\"digest\":\"958310da12c597d5d03cf29a54ae8f6faf8e0c3af18fb09674c9939451497eb0\"},{\"decl\":\"Space:envelope\",\"digest\":\"68eec688e986fa4b931dca3424082ebc3c2886ab1858f9b38c3a51f0da5f85ff\"}]}");
         js.push_str(",\"eigenstates\":[");
-        for (i, (cfg, values)) in result.iter().enumerate() {
+        for (i, (cfg, values, candidate_evidence)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }
             js.push_str("{\"config\":{");
             js.push_str("\"altitude\":"); js.push_str(&eig_json_f64(cfg.altitude));
@@ -129,11 +190,14 @@ fn main() {
             js.push_str("\"objective\":");
             js.push_str(&eig_json_f64(values[0]));
             js.push_str("},\"constraint_results\":[");
-            let eig_ck_0_0: [bool; 1] = [eig_check_0_payload_envelope_0(cfg)];
+            let __es_checks_ref_0 = &candidate_evidence[0].0;
+            let __es_reused_0 = candidate_evidence[0].1;
             js.push_str("{\"constraint\":\"payload_envelope\",\"origin\":\"law\",\"checks\":[");
-            js.push_str("{\"check\":\"cfg.payload <= 60 - 0.1 * (cfg.altitude - 200)\",\"satisfied\":"); js.push_str(&eig_ck_0_0[0].to_string()); js.push('}');
+            js.push_str("{\"check\":\"cfg.payload <= 60 - 0.1 * (cfg.altitude - 200)\",\"satisfied\":"); js.push_str(&__es_checks_ref_0[0].to_string()); js.push('}');
             js.push_str("],\"allSatisfied\":");
-            js.push_str(&eig_ck_0_0.iter().all(|b| *b).to_string());
+            js.push_str(&__es_checks_ref_0.iter().all(|b| *b).to_string());
+            js.push_str(",\"reused\":");
+            js.push_str(&__es_reused_0.to_string());
             js.push_str(",\"evidenceKind\":\"runtime_check\"}");
             js.push_str("],\"classification\":{\"payload_envelope\":\"runtime_check\"}}");
         }
