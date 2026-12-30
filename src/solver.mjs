@@ -19,6 +19,7 @@ import { foldConstant } from './fold.mjs';
 import { effectiveBudget, budgetMessage } from './budget.mjs';
 import { analyzeProgramReuse, constraintReusePlan } from './constraint-reuse.mjs';
 import { encodeAstPredicate, hc4Box, HC4_ROUNDS } from './hc4.mjs';
+import { inAnyRefutedBox } from './cegis.mjs';
 
 // ---------------------------------------------------------------------------
 // Dimension sampling / enumeration
@@ -634,8 +635,18 @@ export async function solveEigenstate(decl, rt, options = {}) {
   let guarantee = null;
   let sample = null;
   let certified = null;
+  let narrowing = null;
   let reuseStats = emptyReuseStats();
 
+  if (strategy.name === 'certify' && options.excludeBoxes && options.excludeBoxes.length > 0) {
+    // CEGIS narrowing (src/cegis.mjs) is exclusion of sampled configurations;
+    // a certified search evaluates no configurations to exclude — it prunes
+    // boxes by enclosure instead. Accepting the option silently would claim
+    // a narrowing that never happened.
+    throw new RuntimeError(
+      'cegis narrowing (options.excludeBoxes) is not applied to certify searches: certify prunes boxes internally (src/certify.mjs)',
+    );
+  }
   if (strategy.name === 'certify') {
     // ---------------------------------------------------------------- certify
     // Branch and bound over interval enclosures (src/certify.mjs). The
@@ -677,6 +688,23 @@ export async function solveEigenstate(decl, rt, options = {}) {
     // itself. src/codegen/rust.mjs emits the identical check and sentence.
     const budget = effectiveBudget(rt && rt.budgets);
 
+    // CEGIS narrowing (F5 spike, src/cegis.mjs): refuted boxes from
+    // discharge are excluded before evaluation. A skipped configuration is
+    // not evaluated, spends no budget, and is counted in the evidence
+    // record's `narrowing` — exclusion preserves the admissible set by the
+    // soundness of the refutation, and `considered` then reports the
+    // configurations actually evaluated.
+    const excludeBoxes = options.excludeBoxes && options.excludeBoxes.length > 0
+      ? options.excludeBoxes : null;
+    let evaluatedCount = 0;
+    if (excludeBoxes) {
+      narrowing = {
+        refutedBoxes: excludeBoxes.length,
+        skippedConfigurations: 0,
+        boxes: excludeBoxes,
+      };
+    }
+
     // I2 slice 1: each search owns a separate cache for each pure constraint.
     // Keys contain only the sampled indices of that constraint's transitive
     // cfg read-set; profile constants are part of the search-local namespace.
@@ -699,6 +727,15 @@ export async function solveEigenstate(decl, rt, options = {}) {
     // 2. filter by constraints -> admissible set (with enumeration indices, so
     //    diagnostics can name the exact configuration that failed)
     for (let pos = 0; pos < consideredCount; pos++) {
+      // `index` is always the position in the *enumerated space*, not in the
+      // sample, so diagnostics name the configuration rather than the draw.
+      const i = sampleIndices ? sampleIndices[pos] : pos;
+      const cfg = grid.configAt(i);
+      if (excludeBoxes && inAnyRefutedBox(cfg, excludeBoxes)) {
+        narrowing.skippedConfigurations += 1;
+        continue;
+      }
+      evaluatedCount += 1;
       if (budget) {
         rt.budgetUsed = (rt.budgetUsed || 0) + 1;
         if (rt.budgetUsed > budget.limit) {
@@ -710,10 +747,6 @@ export async function solveEigenstate(decl, rt, options = {}) {
           throw e;
         }
       }
-      // `index` is always the position in the *enumerated space*, not in the
-      // sample, so diagnostics name the configuration rather than the draw.
-      const i = sampleIndices ? sampleIndices[pos] : pos;
-      const cfg = grid.configAt(i);
       let constraintResults = null;
       let admissibleCfg = false;
       if (hasConstraintCache) {
@@ -753,6 +786,8 @@ export async function solveEigenstate(decl, rt, options = {}) {
       }
       if (admissibleCfg) admissible.push({ cfg, index: i, constraintResults });
     }
+
+    if (excludeBoxes) consideredCount = evaluatedCount;
 
     // 3. compute objective values (vector per configuration)
     for (const a of admissible) {
@@ -851,6 +886,11 @@ export async function solveEigenstate(decl, rt, options = {}) {
     sample,
     certified,
     reuse: reuseStats,
+    // CEGIS narrowing (F5): null unless refuted boxes were applied to this
+    // search; the boxes themselves are recorded so the exclusion is auditable
+    // against the law that refuted them. Absent from the native record —
+    // narrowing is an interpreter-side search option, not program semantics.
+    narrowing,
     // C-3 (§9): the objective is a declared cost model, and its calibration
     // is stated rather than implied. The checker resolves `decl.cost`; fall
     // back to the runtime registry so an unchecked AST reports the same record

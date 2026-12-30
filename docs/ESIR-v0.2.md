@@ -234,6 +234,18 @@ Evidence now separates `total` (size of the enumerated space), `considered`
 `considered: 64`, which is the only honest way to present both numbers in one
 record.
 
+**CEGIS narrowing (F5 spike, opt-in).** `evaluateProgram(ast, { excludeBoxes })`
+(src/cegis.mjs) feeds discharge-refuted sub-boxes of a law's invariant back
+as exclusion constraints: configurations inside a refuted box are not
+evaluated (they are inadmissible by the refutation's soundness), spend no
+budget, and the record carries `narrowing: { refutedBoxes, skippedConfigurations,
+boxes }` — `null` on the default path. `considered` then counts evaluated
+points only. This is an interpreter-side search option, not program
+semantics: no `.es` syntax, the compiled backend never sees it, and the
+default record is unchanged. `strategy certify` refuses the option by name
+(certify prunes boxes internally). Measured exit numbers:
+`bench/cegis_spike.mjs`.
+
 `eigenstate esir` prints the strategy and budget with the guarantee:
 
 ```

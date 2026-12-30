@@ -308,6 +308,10 @@ export async function evaluateProgram(ast, options = {}) {
   // computed once and every search keys off it.
   const resolution = options.resolution ?? 16;
   const cache = options.cache ? openCache(options.cache) : null;
+  // CEGIS narrowing (F5 spike): excluded configurations change the result
+  // record (considered/narrowing), so a narrowed search must never read or
+  // write the un-narrowed cache entry. The cache is bypassed for the run.
+  const narrowed = Boolean(options.excludeBoxes && options.excludeBoxes.length > 0);
   // The lineage graph is built whenever there is a search to describe, not only
   // when a cache is in use: every search's evidence record carries its own
   // closure (ESIR-v0.2 §1.15), and the compiled binary carries the identical
@@ -327,7 +331,7 @@ export async function evaluateProgram(ast, options = {}) {
       const search = cache
         ? lineage.searches.find((s) => s.declId === `Eigenstate:#${declIndex}`)
         : null;
-      if (cache && search) {
+      if (cache && search && !narrowed) {
         const parts = searchParts(search, { resolution });
         const key = searchKey(search, { resolution });
         // Reuse changes both evidence and observable evaluation counts. An
@@ -366,6 +370,7 @@ export async function evaluateProgram(ast, options = {}) {
           source: options.source ?? null,
           lineage: evidence,
           constraintReuse: options.constraintReuse,
+          excludeBoxes: narrowed ? options.excludeBoxes : undefined,
         });
         cache.store({ key: cacheKey, search: search.id, parts, result: res });
         const reported = { ...res, cache: { status: 'computed', key: cacheKey, reason: found.reason } };
@@ -380,6 +385,7 @@ export async function evaluateProgram(ast, options = {}) {
         source: options.source ?? null,
         lineage: evidence,
         constraintReuse: options.constraintReuse,
+        excludeBoxes: narrowed ? options.excludeBoxes : undefined,
       });
       if (countEvaluatedNodes) res.evaluation = evaluationSnapshot(rt.evaluationStats);
       report.eigenstates.push(res);
