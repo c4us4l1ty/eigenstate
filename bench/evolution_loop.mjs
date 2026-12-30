@@ -121,6 +121,15 @@ export const SEED_GENOMES = Object.freeze([
 export const OPERATORS = Object.freeze(['steps-halve', 'steps-double', 'integrator-swap']);
 
 /**
+ * The three operator *roles*, in the same order as OPERATORS. L2's policy is
+ * declared over roles so that one policy can be compared across landscapes
+ * (`bench/evolution_structural.mjs` binds the same roles to its own operators):
+ * a role name says what a mutation *does*, an operator name says how this
+ * landscape does it.
+ */
+export const ROLES = Object.freeze(['shrink', 'grow', 'swap']);
+
+/**
  * Operator policy: integer weights aligned with OPERATORS, drawn by the same
  * seeded PRNG as everything else in the loop. L1 runs the uniform policy
  * `[1, 1, 1]` (the author's fixed operator set, each picked with probability
