@@ -245,11 +245,12 @@ up to four times.
 - Results identical with and without memo (same chosen configuration,
   counts, and objective); per-function memo stats identical between
   interpreter and native binary.
-- Propagator executions: **120 → 18** (RK4 integrations 33 → 17 — one per
-  sampled step count; Kepler solves 87 → 1 — one per distinct case).
-- Interpreter time at resolution 16: ≈4.16 s → ≈1.88 s. Native wall time
-  remains process-startup-bound (≈5 ms), so the claim is execution counts
-  and interpreter time — no native speedup is claimed at this scale.
+- Propagator executions: **117 → 18** in the recorded Crucible run (RK4
+  integrations 33 → 17 — one per sampled step count; Kepler solves 84 → 1 —
+  one per distinct case).
+- Interpreter time at resolution 16 in that run: ≈4.83 s → ≈2.41 s. Native
+  wall time remains process-startup-bound (≈5 ms), so the claim is execution
+  counts and interpreter time — no native speedup is claimed at this scale.
 
 **Honest boundary:** this is call-graph memoization, not general
 self-adjusting computation: there is no dependency graph, no change

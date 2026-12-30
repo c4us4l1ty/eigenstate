@@ -149,6 +149,41 @@ export function compileRust(ast, options = {}) {
 
   const transforms = module.transforms;
 
+  // I2 slice 1 plans are derived exclusively from ESIR. A missing or impure
+  // record disables reuse for the whole search, preserving the old semantics
+  // instead of risking a cache hit that suppresses an effect.
+  const nativeReusePlan = (decl, space) => {
+    if (options.constraintReuse === false || decl.strategy === 'certify') return null;
+    const plans = [];
+    for (const name of [...new Set(decl.constraints)]) {
+      const constraint = constraints.get(name);
+      const reuse = constraint?.reuse;
+      const readDims = reuse
+        ? reuse.cfgReads.map((field) => space.dimensions.findIndex((dim) => dim.name === field))
+        : [];
+      const cacheable = Boolean(
+        reuse?.pure
+        && readDims.every((d) => d >= 0)
+        && (reuse.profileReads.length === 0 || decl.profile),
+      );
+      plans.push({
+        name,
+        constraint,
+        cacheable,
+        readDims: cacheable ? [...new Set(readDims)].sort((a, b) => a - b) : [],
+      });
+    }
+    return plans;
+  };
+  const activeNativeReusePlan = (decl, space) => {
+    const plans = nativeReusePlan(decl, space);
+    return plans?.some((plan) => plan.cacheable) ? plans : null;
+  };
+  const anyNativeReuse = searches.some((decl) => {
+    const space = spaces.get(decl.space);
+    return space && activeNativeReusePlan(decl, space) !== null;
+  });
+
   // Decide whether rotating a particular search could reorder an observable
   // operation. This is intentionally conservative: a pure transitive call
   // graph may rotate, but print/replay/effectful calls may not. In particular,
@@ -210,6 +245,29 @@ export function compileRust(ast, options = {}) {
   // right answer — the name is generated, not written by the author.
   lines.push('#![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]');
   lines.push('');
+  if (anyNativeReuse) {
+    lines.push('fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {');
+    lines.push('    let hits: usize = stats.iter().map(|s| s.0).sum();');
+    lines.push('    let misses: usize = stats.iter().map(|s| s.1).sum();');
+    lines.push('    let mut out = String::new();');
+    lines.push('    out.push_str("{\\"enabled\\":");');
+    lines.push('    out.push_str(if enabled { "true" } else { "false" });');
+    lines.push('    out.push_str(",\\"hits\\":");');
+    lines.push('    out.push_str(&hits.to_string());');
+    lines.push('    out.push_str(",\\"misses\\":");');
+    lines.push('    out.push_str(&misses.to_string());');
+    lines.push('    out.push_str(",\\"evaluations\\":");');
+    lines.push('    out.push_str(&misses.to_string());');
+    lines.push('    out.push_str(",\\"constraints\\":{");');
+    lines.push('    for (i, (h, m)) in stats.iter().enumerate() {');
+    lines.push("        if i > 0 { out.push(','); }");
+    lines.push('        out.push_str(&format!("\\"{}\\":{{\\"hits\\":{},\\"misses\\":{},\\"evaluations\\":{}}}", names[i], h, m, m));');
+    lines.push('    }');
+    lines.push('    out.push_str("}}");');
+    lines.push('    out');
+    lines.push('}');
+    lines.push('');
+  }
 
   // ---- records ----
   for (const rec of records) {
@@ -865,6 +923,10 @@ export function compileRust(ast, options = {}) {
     if (!space) throw new Error(`codegen: unknown space '${decl.space}'`);
     const structName = `EigSpace_${escIdent(space.name)}`;
     const objectives = decl.objectives;
+    const cachePlan = activeNativeReusePlan(decl, space);
+    const candidateType = cachePlan
+      ? `(${structName}, [f64; ${objectives.length}], Vec<(Vec<bool>, bool)>)`
+      : `(${structName}, [f64; ${objectives.length}])`;
     const objName = (o, j) => objectives[j].name;
     const dimNames = new Set(space.dimensions.map((d) => d.name));
     decl.constraints.forEach((cname) => {
@@ -878,8 +940,9 @@ export function compileRust(ast, options = {}) {
     });
 
     const profParam = decl.profile ? `, profile: &${profileStruct(decl.profile)}` : '';
+    const profType = decl.profile ? `, &${profileStruct(decl.profile)}` : '';
     const profArg = decl.profile ? ', &profile' : '';
-    decl.constraints.forEach((cname) => {
+    [...new Set(decl.constraints)].forEach((cname) => {
       const c = constraints.get(cname);
       // One function per *check*, not per constraint: the interpreter's evidence
       // record lists each check with its own result, and the native record must
@@ -913,9 +976,38 @@ export function compileRust(ast, options = {}) {
       });
       return;
     }
+    if (cachePlan) {
+      for (let ci = 0; ci < cachePlan.length; ci++) {
+        const plan = cachePlan[ci];
+        if (!plan.cacheable) continue;
+        lines.push(`fn eig_project_${idx}_${ci}(g: &EigGrid_${escIdent(space.name)}, i: usize) -> usize {`);
+        if (plan.readDims.length === 0) {
+          lines.push('    0usize');
+        } else {
+          lines.push('    let mut key = 0usize;');
+          lines.push('    let mut projected_stride = 1usize;');
+          for (const d of [...plan.readDims].reverse()) {
+            const dim = space.dimensions[d];
+            const field = escIdent(dim.name);
+            const following = space.dimensions.slice(d + 1)
+              .map((other) => `g.${escIdent(other.name)}.len()`).join(' * ') || '1';
+            lines.push(`    let picked = (i / (${following})) % g.${field}.len();`);
+            lines.push('    key += picked * projected_stride;');
+            lines.push(`    projected_stride *= g.${field}.len();`);
+          }
+          lines.push('    key');
+        }
+        lines.push('}');
+      }
+      lines.push(`thread_local! { static EIG_REUSE_${idx}: std::cell::RefCell<Vec<(usize, usize)>> = std::cell::RefCell::new(Vec::new()); }`);
+      lines.push(`fn eig_reuse_stats_${idx}() -> Vec<(usize, usize)> { EIG_REUSE_${idx}.with(|s| s.borrow().clone()) }`);
+      lines.push(`fn eig_reuse_record_${idx}(ci: usize, hit: bool) {`);
+      lines.push(`    EIG_REUSE_${idx}.with(|s| { let mut stats = s.borrow_mut(); if hit { stats[ci].0 += 1; } else { stats[ci].1 += 1; } });`);
+      lines.push('}');
+    }
     // `total` is an Option because a certified search has no grid to count;
     // `certified` carries the branch-and-bound report when there is one.
-    lines.push(`fn eig_search_${idx}() -> (Option<usize>, usize, usize, Vec<(${structName}, [f64; ${objectives.length}])>, Option<String>, Option<EigCert>) {`);
+    lines.push(`fn eig_search_${idx}() -> (Option<usize>, usize, usize, Vec<${candidateType}>, Option<String>, Option<EigCert>) {`);
     const hasLayout = space.dimensions.some((d) => d.type && d.type.layout);
     lines.push(`    let grid = eig_grid_${escIdent(space.name)}();`);
     lines.push(`    let total = eig_grid_len_${escIdent(space.name)}(&grid);`);
@@ -945,17 +1037,24 @@ export function compileRust(ast, options = {}) {
     lines.push(`    let considered = idx.len();`);
     if (hasLayout) lines.push(`    eig_layout_witness_${escIdent(space.name)}(&grid, &aos_grid, &idx);`);
     if (decl.profile) lines.push(`    let profile = eig_profile_${escIdent(decl.profile)}();`);
+    if (cachePlan) {
+      lines.push(`    EIG_REUSE_${idx}.with(|s| *s.borrow_mut() = vec![(0usize, 0usize); ${cachePlan.length}]);`);
+      for (let ci = 0; ci < cachePlan.length; ci++) {
+        if (!cachePlan[ci].cacheable) continue;
+        lines.push(`    let mut __es_cache_${idx}_${ci}: std::collections::HashMap<usize, Vec<bool>> = std::collections::HashMap::new();`);
+      }
+    }
     if (measurePerConfig) {
       // Key by the original sampled position, not by the rotated evaluation
       // position. into_values() below restores ordinary result order, including
       // subsample's non-enumeration draw order and stable tie breaking.
-      lines.push(`    let mut scored: std::collections::BTreeMap<usize, (${structName}, [f64; ${objectives.length}])> = std::collections::BTreeMap::new();`);
+      lines.push(`    let mut scored: std::collections::BTreeMap<usize, ${candidateType}> = std::collections::BTreeMap::new();`);
       // Calibration-only instrumentation: one buffered record per admissible
       // configuration. The clock surrounds decoding, constraint checks and
       // objective evaluation, but excludes this vector push and all output.
       lines.push('    let mut timing_samples: Vec<(usize, u128)> = Vec::new();');
     } else {
-      lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
+      lines.push(`    let mut scored: Vec<${candidateType}> = Vec::new();`);
     }
     lines.push(hasLayout || measurePerConfig
       ? '    for (position, &cfgi) in idx.iter().enumerate() {'
@@ -971,10 +1070,44 @@ export function compileRust(ast, options = {}) {
     if (measurePerConfig) lines.push('        let __es_sample_start = std::time::Instant::now();');
     const gridArgs = hasLayout ? '&grid, &aos_grid, cfgi, position' : '&grid, cfgi';
     lines.push(`        let cfg0 = &eig_grid_at_${escIdent(space.name)}(${gridArgs});`);
-    for (const cname of decl.constraints) {
-      // Rejected configurations do not produce a candidate sample. Keep the
-      // same short-circuit and continue path as the ordinary generator.
-      lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
+    if (cachePlan) {
+      lines.push('        let mut __es_candidate_evidence: Vec<(Vec<bool>, bool)> = Vec::new();');
+      const nativePlanByName = new Map(cachePlan.map((plan, planCi) => [plan.name, { plan, planCi }]));
+      decl.constraints.forEach((constraintName) => {
+        const { plan, planCi: ci } = nativePlanByName.get(constraintName);
+        const cname = escIdent(plan.name);
+        const predicates = plan.constraint.predicates;
+        if (!plan.cacheable) {
+          lines.push(`        if !eig_constraint_${idx}_${escIdent(constraintName)}(cfg0${profArg}) { continue; }`);
+          lines.push('        __es_candidate_evidence.push((Vec::new(), false));');
+          return;
+        }
+        lines.push(`        let __es_key_${ci} = eig_project_${idx}_${ci}(&grid, cfgi);`);
+        lines.push(`        let (__es_checks_${ci}, __es_reused_${ci}) = match __es_cache_${idx}_${ci}.get(&__es_key_${ci}) {`);
+        lines.push(`            Some(checks) => { eig_reuse_record_${idx}(${ci}, true); ((*checks).clone(), true) }`);
+        lines.push('            None => {');
+        lines.push(`                eig_reuse_record_${idx}(${ci}, false);`);
+        lines.push('                let mut checks = Vec::new();');
+        lines.push(`                let __es_predicates_${ci}: [fn(&${structName}${profType}) -> bool; ${predicates.length}] = [${predicates.map((_, k) => `eig_check_${idx}_${cname}_${k}`).join(', ')}];`);
+        lines.push(`                for __es_predicate_${ci} in __es_predicates_${ci} {`);
+        lines.push(`                    let value = __es_predicate_${ci}(cfg0${profArg});`);
+        lines.push('                    checks.push(value);');
+        lines.push('                    if !value { break; }');
+        lines.push('                }');
+        lines.push(`                __es_cache_${idx}_${ci}.insert(__es_key_${ci}, checks.clone());`);
+        lines.push('                (checks, false)');
+        lines.push('            }');
+        lines.push('        };');
+        lines.push(`        let __es_all_${ci} = __es_checks_${ci}.iter().all(|b| *b);`);
+        lines.push(`        __es_candidate_evidence.push((__es_checks_${ci}, __es_reused_${ci}));`);
+        lines.push(`        if !__es_all_${ci} { continue; }`);
+      });
+    } else {
+      for (const cname of decl.constraints) {
+        // Rejected configurations do not produce a candidate sample. Keep the
+        // same short-circuit and continue path as the ordinary generator.
+        lines.push(`        if !eig_constraint_${idx}_${escIdent(cname)}(cfg0${profArg}) { continue; }`);
+      }
     }
     lines.push(`        let values = [${objectives.map((o, j) => `eig_objective_${idx}_${j}(cfg0${profArg})`).join(', ')}];`);
     // Non-finite objectives are refused, not ranked. The message matches the
@@ -990,9 +1123,9 @@ export function compileRust(ast, options = {}) {
     }
     if (measurePerConfig) lines.push('        timing_samples.push((cfgi, __es_sample_start.elapsed().as_nanos()));');
     if (measurePerConfig) {
-      lines.push('        scored.insert(order[position], (cfg0.clone(), values));');
+      lines.push(`        scored.insert(order[position], (cfg0.clone(), values${cachePlan ? ', __es_candidate_evidence' : ''}));`);
     } else {
-      lines.push(`        scored.push((cfg0.clone(), values));`);
+      lines.push(`        scored.push((cfg0.clone(), values${cachePlan ? ', __es_candidate_evidence' : ''}));`);
     }
     lines.push(`    }`);
     if (measurePerConfig) {
@@ -1002,7 +1135,7 @@ export function compileRust(ast, options = {}) {
       lines.push('    for (cfgi, elapsed_ns) in timing_samples {');
       lines.push(`        println!("EIG_TIMING {} {} {}", ${idx}, cfgi, elapsed_ns);`);
       lines.push('    }');
-      lines.push(`    let mut scored: Vec<(${structName}, [f64; ${objectives.length}])> = scored.into_values().collect();`);
+      lines.push(`    let mut scored: Vec<${candidateType}> = scored.into_values().collect();`);
     }
     lines.push(`    let admissible = scored.len();`);
     if (decl.mode === 'one') {
@@ -1014,7 +1147,7 @@ export function compileRust(ast, options = {}) {
     } else if (decl.mode === 'pareto' && objectives.length > 0) {
       const ve = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.direction === 'maximize'}) != std::cmp::Ordering::Greater`).join(' && ');
       const strict = objectives.map((o, j) => `eig_cmp(o.1[${j}], c.1[${j}], ${o.direction === 'maximize'}) == std::cmp::Ordering::Less`).join(' || ');
-      lines.push(`    let mut front: Vec<(${structName}, [f64; ${objectives.length}])> = Vec::new();`);
+      lines.push(`    let mut front: Vec<${candidateType}> = Vec::new();`);
       lines.push(`    for c in &scored {`);
       lines.push(`        let dominated = scored.iter().any(|o| (${ve}) && (${strict}));`);
       lines.push(`        if !dominated { front.push(c.clone()); }`);
@@ -1051,6 +1184,7 @@ export function compileRust(ast, options = {}) {
     const space = spaces.get(decl.space);
     const structName = `EigSpace_${escIdent(space.name)}`;
     const irSearch = ir.module.searches[idx];
+    const cachePlan = activeNativeReusePlan(decl, space);
     lines.push(`    {`);
     // `certified` is bound only where it is used: a sampler has none, and an
     // unused binding in generated code is a warning the project does not ship.
@@ -1076,6 +1210,13 @@ export function compileRust(ast, options = {}) {
     lines.push(`        js.push_str(&admissible.to_string());`);
     lines.push(`        js.push_str(",\\"returned\\":");`);
     lines.push(`        js.push_str(&result.len().to_string());`);
+    if (cachePlan) {
+      lines.push(`        let __es_reuse_stats = eig_reuse_stats_${idx}();`);
+      lines.push(`        js.push_str(",\\"reuse\\":");`);
+      lines.push(`        js.push_str(&eig_reuse_json(true, &[${cachePlan.map((plan) => `"${escString(plan.name)}"`).join(', ')}], &__es_reuse_stats));`);
+    } else {
+      lines.push(`        js.push_str(",\\"reuse\\":{\\"enabled\\":false,\\"hits\\":0,\\"misses\\":0,\\"evaluations\\":0,\\"constraints\\":{}}");`);
+    }
     // Evidence metadata mirroring the interpreter report (ESIR-v0.1 §7-§9):
     // the strategy and what it guarantees, the declared cost model and its
     // calibration, and the provenance of this run. Built as JSON here and
@@ -1136,7 +1277,9 @@ export function compileRust(ast, options = {}) {
       lines.push(`        js.push_str("${escString(metaJson)}");`);
     }
     lines.push(`        js.push_str(",\\"eigenstates\\":[");`);
-    lines.push(`        for (i, (cfg, values)) in result.iter().enumerate() {`);
+    lines.push(cachePlan
+      ? '        for (i, (cfg, values, candidate_evidence)) in result.iter().enumerate() {'
+      : '        for (i, (cfg, values)) in result.iter().enumerate() {');
     lines.push(`            if i > 0 { js.push(','); }`);
     lines.push(`            js.push_str("{\\"config\\":{");`);
     space.dimensions.forEach((dim, di) => {
@@ -1161,16 +1304,28 @@ export function compileRust(ast, options = {}) {
       lines.push(`            js.push_str(&eig_json_f64(values[${j}]));`);
     });
     lines.push(`            js.push_str("},\\"constraint_results\\":[");`);
+    const nativeEvidencePlanByName = new Map((cachePlan || []).map((plan, planCi) => [plan.name, { plan, planCi }]));
     decl.constraints.forEach((cname, ci) => {
       const c = constraints.get(cname);
       const callArg = decl.profile ? ', &profile' : '';
-      // Evaluate every check exactly once and derive `allSatisfied` from those
-      // results. Calling the conjunction *and* each check would evaluate the
-      // predicate twice, which changes memo hit counts and broke engine parity
-      // (caught by tests/native_parity.test.mjs).
-      const arr = `eig_ck_${idx}_${ci}`;
-      const calls = c.predicates.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
-      lines.push(`            let ${arr}: [bool; ${Math.max(1, calls.length)}] = [${calls.length ? calls.join(', ') : 'true'}];`);
+      const planEntry = nativeEvidencePlanByName.get(cname);
+      const cached = Boolean(planEntry?.plan.cacheable);
+      let arr;
+      let reused;
+      if (cached) {
+        lines.push(`            let __es_checks_ref_${ci} = &candidate_evidence[${ci}].0;`);
+        lines.push(`            let __es_reused_${ci} = candidate_evidence[${ci}].1;`);
+        arr = `__es_checks_ref_${ci}`;
+        reused = `__es_reused_${ci}`;
+      } else {
+        // Uncached evidence retains the original behavior: evaluate every
+        // check once for the returned candidate, never calling the conjunction
+        // as well (which would duplicate memo/effect behavior).
+        arr = `eig_ck_${idx}_${ci}`;
+        reused = 'false';
+        const calls = c.predicates.map((_, k) => `eig_check_${idx}_${escIdent(cname)}_${k}(cfg${callArg})`);
+        lines.push(`            let ${arr}: [bool; ${Math.max(1, calls.length)}] = [${calls.length ? calls.join(', ') : 'true'}];`);
+      }
       if (ci > 0) lines.push(`            js.push(',');`);
       const head = `{"constraint":${JSON.stringify(cname)},"origin":${JSON.stringify(c.origin || 'constraint')},"checks":[`;
       lines.push(`            js.push_str("${escString(head)}");`);
@@ -1181,6 +1336,8 @@ export function compileRust(ast, options = {}) {
       });
       lines.push(`            js.push_str("],\\"allSatisfied\\":");`);
       lines.push(`            js.push_str(&${arr}.iter().all(|b| *b).to_string());`);
+      lines.push(`            js.push_str(",\\"reused\\":");`);
+      lines.push(`            js.push_str(&${reused}.to_string());`);
       lines.push(`            js.push_str(",\\"evidenceKind\\":\\"runtime_check\\"}");`);
     });
     // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that

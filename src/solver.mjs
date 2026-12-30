@@ -6,6 +6,8 @@
 // space of programs and returns a ranked, auditable set of admissible
 // extremal points.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { evalExpr, RuntimeError, truthy } from './runtime.mjs';
 import { describeExpr } from './exprtext.mjs';
 import {
@@ -14,6 +16,7 @@ import {
 import { ESIR_VERSION } from './esir.mjs';
 import { foldConstant } from './fold.mjs';
 import { effectiveBudget, budgetMessage } from './budget.mjs';
+import { analyzeProgramReuse, constraintReusePlan } from './constraint-reuse.mjs';
 
 // ---------------------------------------------------------------------------
 // Dimension sampling / enumeration
@@ -50,10 +53,14 @@ export function indexSpace(space, resolution = 16) {
       'positions would not be exactly representable; reduce the resolution or the dimension count',
     );
   }
-  const configAt = (index) => {
+  const strides = sizes.map((_, d) => sizes.slice(d + 1).reduce((a, b) => a * b, 1));
+  const assertIndex = (index) => {
     if (!Number.isInteger(index) || index < 0 || index >= total) {
       throw new RuntimeError(`indexSpace: index ${index} is outside [0, ${total})`);
     }
+  };
+  const configAt = (index) => {
+    assertIndex(index);
     // Decode from the last dimension backwards (it varies fastest), then
     // assign forward so the object's key order matches the enumerated one.
     const picked = new Array(names.length);
@@ -67,7 +74,22 @@ export function indexSpace(space, resolution = 16) {
     for (let d = 0; d < names.length; d++) cfg[names[d]] = picked[d];
     return cfg;
   };
-  return { total, sizes, names, configAt };
+  // A projected mixed-radix key is unique for the selected sampled indices.
+  // It avoids stringifying floating-point values (including signed zero).
+  const keyAt = (index, dimensions) => {
+    assertIndex(index);
+    const selected = [...dimensions].sort((a, b) => a - b);
+    let key = 0;
+    let stride = 1;
+    for (let j = selected.length - 1; j >= 0; j--) {
+      const d = selected[j];
+      const picked = Math.floor(index / strides[d]) % sizes[d];
+      key += picked * stride;
+      stride *= sizes[d];
+    }
+    return key;
+  };
+  return { total, sizes, names, strides, configAt, keyAt };
 }
 
 /** Every configuration, materialised. A wrapper over `indexSpace`, so the two
@@ -238,17 +260,89 @@ export { foldConstant };
 // Constraint checking
 // ---------------------------------------------------------------------------
 
+async function withEvaluationCategory(rt, category, evaluate) {
+  if (!rt || !rt.evaluationStats) return evaluate();
+  // A runtime counter is shared by all searches, but an async category is not:
+  // candidate evidence is built with Promise.all. Async-local context keeps
+  // each overlapping evaluation in its own category; a single mutable
+  // `stats.category` can be restored by one candidate while another is still
+  // evaluating and misattribute the remaining nodes.
+  if (!rt.evaluationContext) rt.evaluationContext = new AsyncLocalStorage();
+  return rt.evaluationContext.run(category, evaluate);
+}
+
 export async function isAdmissible(cfg, constraintNames, env, rt) {
-  const e = { cfg, ...env };
-  for (const name of constraintNames) {
-    const c = rt.constraints.get(name);
-    if (!c) throw new RuntimeError(`Unknown constraint '${name}'`);
-    for (const expr of c.body) {
-      const v = await evalExpr(expr, e, rt.services, rt);
-      if (!truthy(v)) return false;
+  return withEvaluationCategory(rt, 'constraint', async () => {
+    const e = { cfg, ...env };
+    for (const name of constraintNames) {
+      const c = rt.constraints.get(name);
+      if (!c) throw new RuntimeError(`Unknown constraint '${name}'`);
+      for (const expr of c.body) {
+        const v = await evalExpr(expr, e, rt.services, rt);
+        if (!truthy(v)) return false;
+      }
     }
-  }
-  return true;
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Constraint-level incremental reuse (I2 slice 1)
+// ---------------------------------------------------------------------------
+
+function runtimeReuseAnalysis(rt) {
+  if (rt.constraintReuse) return rt.constraintReuse;
+  // solveEigenstate is also exported for embedders. Normally program.mjs has
+  // already attached the analysis to the runtime; this fallback keeps that
+  // entry point correct without reconstructing a second, different algorithm.
+  const declarations = [
+    ...rt.spaces.values(),
+    ...rt.constraints.values(),
+    ...rt.laws.values(),
+    ...[...rt.fns.values()].map((fn) => fn.__decl || {
+      kind: fn.kind === 'Task' ? 'Task' : 'Fn',
+      name: fn.__esName,
+      body: fn.body,
+      contract: fn.__contract,
+    }),
+  ];
+  return analyzeProgramReuse(declarations);
+}
+
+function emptyReuseStats() {
+  return { enabled: false, hits: 0, misses: 0, evaluations: 0, constraints: {} };
+}
+
+async function evaluateCachedConstraint(plan, constraint, cfg, index, env, rt, grid, cache, stats) {
+  return withEvaluationCategory(rt, 'constraint', async () => {
+    const key = grid.keyAt(index, plan.readDims);
+    let entries = cache.get(plan.name);
+    if (!entries) {
+      entries = new Map();
+      cache.set(plan.name, entries);
+    }
+    const previous = entries.get(key);
+    if (previous) {
+      stats.hits += 1;
+      stats.constraints[plan.name].hits += 1;
+      return { ...previous, reused: true };
+    }
+    stats.misses += 1;
+    stats.evaluations += 1;
+    stats.constraints[plan.name].misses += 1;
+    stats.constraints[plan.name].evaluations += 1;
+    const checks = [];
+    const e = { cfg, ...env };
+    for (const expr of constraint.body) {
+      const value = await evalExpr(expr, e, rt.services, rt);
+      const satisfied = truthy(value);
+      checks.push({ check: describeExpr(expr), satisfied });
+      if (!satisfied) break;
+    }
+    const entry = { checks, allSatisfied: checks.every((check) => check.satisfied) };
+    entries.set(key, entry);
+    return { ...entry, reused: false };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -256,8 +350,10 @@ export async function isAdmissible(cfg, constraintNames, env, rt) {
 // ---------------------------------------------------------------------------
 
 export async function evaluateObjective(cfg, objective, env, rt) {
-  const e = { cfg, ...env };
-  return Number(await evalExpr(objective.expr, e, rt.services, rt));
+  return withEvaluationCategory(rt, 'objective', async () => {
+    const e = { cfg, ...env };
+    return Number(await evalExpr(objective.expr, e, rt.services, rt));
+  });
 }
 
 export async function evaluateObjectives(cfg, objectives, env, rt) {
@@ -514,6 +610,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
   let guarantee = null;
   let sample = null;
   let certified = null;
+  let reuseStats = emptyReuseStats();
 
   if (strategy.name === 'certify') {
     // ---------------------------------------------------------------- certify
@@ -556,6 +653,25 @@ export async function solveEigenstate(decl, rt, options = {}) {
     // itself. src/codegen/rust.mjs emits the identical check and sentence.
     const budget = effectiveBudget(rt && rt.budgets);
 
+    // I2 slice 1: each search owns a separate cache for each pure constraint.
+    // Keys contain only the sampled indices of that constraint's transitive
+    // cfg read-set; profile constants are part of the search-local namespace.
+    // If any dependency is effectful or unknown, retain the original path.
+    const cachePlan = options.constraintReuse !== false
+      ? constraintReusePlan(decl, space, runtimeReuseAnalysis(rt))
+      : null;
+    const hasConstraintCache = Boolean(cachePlan?.some((plan) => plan.cacheable));
+    const constraintCache = hasConstraintCache ? new Map() : null;
+    const constraintPlanByName = hasConstraintCache
+      ? new Map(cachePlan.map((plan) => [plan.name, plan]))
+      : null;
+    if (hasConstraintCache) {
+      reuseStats = { enabled: true, hits: 0, misses: 0, evaluations: 0, constraints: {} };
+      for (const plan of cachePlan) {
+        reuseStats.constraints[plan.name] = { hits: 0, misses: 0, evaluations: 0 };
+      }
+    }
+
     // 2. filter by constraints -> admissible set (with enumeration indices, so
     //    diagnostics can name the exact configuration that failed)
     for (let pos = 0; pos < consideredCount; pos++) {
@@ -574,9 +690,44 @@ export async function solveEigenstate(decl, rt, options = {}) {
       // sample, so diagnostics name the configuration rather than the draw.
       const i = sampleIndices ? sampleIndices[pos] : pos;
       const cfg = grid.configAt(i);
-      if (await isAdmissible(cfg, decl.subjectTo, env, rt)) {
-        admissible.push({ cfg, index: i });
+      let constraintResults = null;
+      let admissibleCfg = false;
+      if (hasConstraintCache) {
+        constraintResults = [];
+        admissibleCfg = true;
+        for (const name of decl.subjectTo || []) {
+          const plan = constraintPlanByName.get(name);
+          if (!plan.cacheable) {
+            // Keep the original path for effectful/unknown dependencies. Its
+            // evidence pass will evaluate this constraint again as before.
+            constraintResults.push(null);
+            if (!await isAdmissible(cfg, [plan.name], env, rt)) {
+              admissibleCfg = false;
+              break;
+            }
+            continue;
+          }
+          const constraint = rt.constraints.get(plan.name);
+          const result = await evaluateCachedConstraint(
+            plan, constraint, cfg, i, env, rt, grid, constraintCache, reuseStats,
+          );
+          constraintResults.push({
+            constraint: plan.name,
+            origin: constraint.kind === 'Law' ? 'law' : 'constraint',
+            checks: result.checks,
+            allSatisfied: result.allSatisfied,
+            reused: result.reused,
+            evidenceKind: 'runtime_check',
+          });
+          if (!result.allSatisfied) {
+            admissibleCfg = false;
+            break;
+          }
+        }
+      } else {
+        admissibleCfg = await isAdmissible(cfg, decl.subjectTo, env, rt);
       }
+      if (admissibleCfg) admissible.push({ cfg, index: i, constraintResults });
     }
 
     // 3. compute objective values (vector per configuration)
@@ -584,7 +735,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
       const values = objectives.length > 0
         ? await evaluateObjectives(a.cfg, objectives, env, rt)
         : [];
-      scored.push({ cfg: a.cfg, values, index: a.index });
+      scored.push({ cfg: a.cfg, values, index: a.index, constraintResults: a.constraintResults });
     }
 
     // S-1 (§8): name the strategy and the guarantee it actually provides.
@@ -649,7 +800,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
     objectives: Object.fromEntries(
       objectives.map((o, j) => [objectiveName(o, j), e.values[j]])),
     evidence: await buildEvidence(e, decl, objectives, rt, env, i,
-      { total: grid ? grid.total : null, considered: consideredCount, admissible: admissible.length, strategy }),
+      { total: grid ? grid.total : null, considered: consideredCount, admissible: admissible.length, strategy, reuse: reuseStats }),
     // Epistemic classification (ESIR-v0.1 §7): a constraint predicate that
     // returned true here is a runtime result for this run. Never "proven".
     classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
@@ -675,6 +826,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
     guarantee,
     sample,
     certified,
+    reuse: reuseStats,
     // C-3 (§9): the objective is a declared cost model, and its calibration
     // is stated rather than implied. The checker resolves `decl.cost`; fall
     // back to the runtime registry so an unchecked AST reports the same record
@@ -705,15 +857,25 @@ export async function solveEigenstate(decl, rt, options = {}) {
 // The field was renamed in H0 because the old name asserted an epistemic
 // status the engine does not establish (see docs/ESIR-v0.1.md §7).
 async function buildEvidence(e, decl, objectives, rt, env, index, counts) {
+  // Cached entries are the exact filtering evidence. A null entry belongs to
+  // an effectful/unknown constraint, which deliberately follows the original
+  // evidence re-evaluation path so its observable behavior is unchanged.
   const constraintResults = [];
-  for (const name of decl.subjectTo) {
+  const names = decl.subjectTo || [];
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    const cached = e.constraintResults?.[i];
+    if (cached) {
+      constraintResults.push(cached);
+      continue;
+    }
     const c = rt.constraints.get(name);
     if (!c) continue;
     const ce = { cfg: e.cfg, ...env };
-    const checks = await Promise.all(c.body.map(async (expr) => {
+    const checks = await withEvaluationCategory(rt, 'evidence', () => Promise.all(c.body.map(async (expr) => {
       const v = await evalExpr(expr, ce, rt.services, rt);
       return { check: describeExpr(expr), satisfied: truthy(v) };
-    }));
+    })));
     constraintResults.push({
       constraint: name,
       // A law is a named predicate too, and the evidence must not read as if a
@@ -723,6 +885,7 @@ async function buildEvidence(e, decl, objectives, rt, env, index, counts) {
       origin: c.kind === 'Law' ? 'law' : 'constraint',
       checks,
       allSatisfied: checks.every((r) => r.satisfied),
+      reused: false,
       evidenceKind: 'runtime_check',
     });
   }
@@ -735,6 +898,7 @@ async function buildEvidence(e, decl, objectives, rt, env, index, counts) {
     objective: objectives.length > 0 ? { dir: objectives[0].dir, value: e.values[0] } : null,
     objectives: objectives.map((o, j) => ({ name: objectiveName(o, j), dir: o.dir, value: e.values[j] })),
     constraint_results: constraintResults,
+    reuse: counts.reuse || emptyReuseStats(),
     granularity: decl.evidence,
   };
 }

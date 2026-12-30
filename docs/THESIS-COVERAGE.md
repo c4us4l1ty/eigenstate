@@ -21,10 +21,10 @@ identifying precisely what to retain, replace, introduce and defer."*
 | Command | Result |
 |---|---|
 | `npm ci --ignore-scripts` | 3 packages (`@rustbin` Cargo 1.88.0 + rustc 1.88.0 + rust-std), 0 vulnerabilities |
-| `npm test` (full suite, native parity included) | **452/452 pass** in ~86 s |
-| `npm run test:fast` (no toolchain path) | **323/323 pass** in ~17 s |
+| `npm test` (full suite, native parity included) | **470/470 pass** in ~117 s |
+| `npm run test:fast` (no toolchain path) | **323/323 pass** in ~21 s |
 | `npm run --silent cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml` | **22/22 pass** using npm `@rustbin` Cargo 1.88.0 |
-| `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines); native 4.28 ms incl. process startup vs interpreter 2238.8 ms; propagator executions 120 → 18 with `@derive Memo` (6.7× less work, interpreter A/B) |
+| `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines). Representative machine-specific run (2026-12-29): interpreter 2406.0 ms; Eigenstate native 4.52 ms and hand-written Rust 4.11 ms, both including process startup; propagator executions 117 → 18 with `@derive Memo` (interpreter A/B: 4825 → 2406 ms). Timings vary and are observations, not a speedup claim |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |
 | CI (`.github/workflows/eigenstate.yml`) | Rust 1.83 fmt/clippy/`cargo test` + report-provenance assertions; Node 22 `npm ci && npm test`; dimension-refusal and orbital compile-and-run checks; Rust-only-baseline comparison |
 
@@ -79,7 +79,7 @@ ARCHITECTURE-v1 §9.
 
 | Thesis element | Status | Evidence | What remains |
 |---|---|---|---|
-| 4.1 Universal incremental execution (Adapton-class) | spec'd, foundations shipped | I2's three slices are specified with exit tests (ARCHITECTURE-v1 §8). Shipped foundations: declaration-level content-addressed reuse (`--cache`, `tests/lineage.test.mjs`: "the second run reuses, and the reused result is the computed one"), function-level memo (`@derive Memo`, hit/miss parity across engines, Crucible A/B: 120→18 propagator executions) | slice 1: constraint pruning by read-set with `constraint_results[].reused` evidence; slice 2: node-level memo; slice 3: cross-workload harness. Falsifier pre-registered (<2× recomputed-node reduction on two workloads → demote I2) |
+| 4.1 Universal incremental execution (Adapton-class) | slice 1 implemented experimentally; architectural gate open | Constraint reuse is implemented in the interpreter, Rust, and C with projected read-set keys and `constraint_results[].reused` evidence (`tests/constraint_reuse.test.mjs`). `npm run measure:constraint-reuse` records 32× on the explicitly derived objective-free damping feasibility workload, but only 1.00–1.49× on the selected unmodified canonical controls; the pre-registered <2×/two-workload falsifier is therefore triggered for those controls. Declaration-level `--cache` and `@derive Memo` foundations retain their own parity evidence | slice 2: node-level memo; slice 3: cross-workload harness. Do not claim a general ≥10× or wall-clock speedup; M3 is not complete |
 | 4.2 Equality saturation (egg) | spec'd, gated | I3 restricts rewrites to the declared numeric contract (`exact` vs `tolerance ε`) so bit-identical parity is never silently broken; exit test written | the e-graph itself is not built; the contract prover (`src/discharge.mjs`) covers straight-line arithmetic only |
 | 4.3 Thermodynamic computation (TEM) | partial | `src/thermo.mjs` (Landauer floor, efficiency, gap factor) + `docs/RESEARCH-LANDAUER.md`; reversible lowering **deferred with trigger** (§9: erasure accounting exists and a workload shows erasure dominating cost) | I5 calibrated cost/thermo accounting; declared resource-profile syntax (defer row added by this audit) |
 | 4.4 Proof-guided discovery (CEGIS) | missing → now dispositioned | adjacent pieces exist and are tested: refutation as first-class evidence (`ES0406`, "this can never hold"), certified gaps when a budget expires, candidate rejection records | **defer row added to §9** (below): the refine loop needs I4 candidates-with-witnesses so a refutation can narrow the next candidate space |
@@ -116,7 +116,7 @@ ARCHITECTURE-v1 §9.
 
 | Thesis element | Status | Evidence | What remains |
 |---|---|---|---|
-| Three timescales; pay for intelligence at construction, not execution; the graph is never a hot-path interpreter | done | backends emit standalone binaries from the IR; Crucible: native 4.28 ms incl. startup vs interpreter 2238.8 ms; ARCHITECTURE-v1 §10 | evolution-time loop (I7) |
+| Three timescales; pay for intelligence at construction, not execution; the graph is never a hot-path interpreter | done | backends emit standalone binaries from the IR; Crucible verifies result and memo parity, with the latest machine-specific timings recorded in §0 rather than treated as a universal speedup; ARCHITECTURE-v1 §10 | evolution-time loop (I7) |
 | Tier A static / Tier B adaptive / Tier C exploratory | partial | Tier A shipped (two native backends); Tier C exists offline as the search itself; Tier B ("adaptive only among pre-admitted") is I7 | I7 promotion gate |
 | Multiple mechanisms, one semantic identity | partial | interpreter + Rust + C99 all consume one IR; `tests/backend_conformance.test.mjs` runs one obligation table against every backend (record equality, refusal-by-name, two-run byte equality, non-finite refusal) — "a third backend joins by adding a line" | GPU / distributed / quantum / reversible deferred with triggers; discrete-event and graph-oriented execution (defer row added by this audit) |
 
@@ -125,7 +125,7 @@ ARCHITECTURE-v1 §9.
 | Thesis element | Status | Evidence | What remains |
 |---|---|---|---|
 | Four binary-size definitions distinguished; per-workload-class budgets; never sacrifice time for size | done as spec | ARCHITECTURE-v1 §12 defines all four and assigns budgets per class | whole-program measurement driver (T, observed RSS, B per definition) and Rust/C profiles implemented; benchmark-local orbital calibration exists, but per-class budgets and a canonical calibrated orbital model remain open |
-| B measured | partial | Crucible prints native bytes every run (§1 records 3,797,464 B for the orbital binary at `-C opt-level=2`) | profile matrix |
+| B measured | partial | Crucible prints native bytes every run (the recorded run records 3,816,872 B for the orbital binary in the default `opt-level=2`, no-strip profile) | profile matrix |
 
 ### 1.11 §10 — the seven ambitions
 
@@ -170,7 +170,7 @@ carried by ARCHITECTURE-v1 §0/§3/§16:
 | M0 semantics frozen | done | serializer + golden files; refusals-from-status with explicit per-backend expression/structural classifications and fail-closed synthetic-kind regressions; support-matrix generator + CI equality on `docs/SUPPORT-MATRIX.md`; `.es` reserved for the canonical v0.2 corpus with the v0.1 crate/corpus frozen under `legacy/orbit-lab/` |
 | M1 realization core | layout slice implemented | arrays/indexing in IR and both engines with parity (`tests/arrays.test.mjs`); native AoS/SoA layout, sparse subsample rows, interpreter/native parity and runtime witness (`tests/layout.test.mjs`) |
 | M2 resource-aware execution | measurement and benchmark-local calibration slices implemented; canonical model and per-class budgets open | `eigenstate measure` records whole-program T, observed RSS and four B definitions; Rust/C footprint profiles exist; `bench/orbital_calibration.mjs` records per-candidate samples and uncertainty and checks an affine model on disjoint candidates and later rounds; the canonical orbital cost model still has `calibration: none` |
-| M3 universal incremental | not started | I2 slices 1–3 |
+| M3 universal incremental | slice 1 implemented experimentally; architectural gate open | I2 slice 1 has projected per-search caches, evidence, and counters; slices 2–3 remain node-level memo and the broader cross-workload harness. The canonical-control falsifier remains triggered |
 | M4 laws and obligations | **all three slices done** | quantity/budget/law enforced with proof obligation recorded and undischarged; contract runtime-checked; static discharge for the arithmetic fragment shipped (`src/discharge.mjs`, `tests/proofs.test.mjs` witness-checks every proved clause) |
 | M5 representation evolution | not started | witness schema, promotion gate, first structural candidate |
 | M6 adaptive systems | not started | behind I7 + I5 + Crucible driver |
@@ -242,9 +242,11 @@ gate is skipped by adding syntax.
    exit evidence is a calibrated cost model replacing `calibration: none` on the
    orbital example; per-class footprint budgets remain separate work.
 3. **M3 = I2 slice 1**: constraint pruning by read-set with
-   `constraint_results[].reused` evidence, then node-level memo and the
-   cross-workload harness. Highest expected value in the whole queue; its
-   falsifier is already registered.
+   `constraint_results[].reused` evidence is implemented and tested in all
+   three execution paths. The measured canonical controls trigger the
+   registered falsifier, so the architectural gate remains open; node-level
+   memo and the broader cross-workload harness are still separate work. The
+   reproducible report is `npm run measure:constraint-reuse`.
 4. **M4 residual** (*project*): path-sensitive discharge (branched bodies) and
    a call graph (proved callees discharge callers). The machine-checked kernel
    (`formally_proven`) stays unused until a prover is chosen — by design.

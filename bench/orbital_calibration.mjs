@@ -202,11 +202,15 @@ try {
     resolution: options.resolution,
     source: 'examples/orbital_design.es',
     measurePerConfig: true,
+    // Rotation changes which evaluation is first; constraint reuse evidence is
+    // intentionally outside this timing probe's parity contract.
+    constraintReuse: false,
   });
   native = compileNative(rust, { out: join(workDir, 'orbital-calibration') });
   const ordinaryNative = compileNative(compileRust(fullGridAst, {
     resolution: options.resolution,
     source: 'examples/orbital_design.es',
+    constraintReuse: false,
   }), { out: join(workDir, 'orbital-ordinary') });
 
   // One warm-up process excludes cold-start and first-call effects. Every later

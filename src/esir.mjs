@@ -31,6 +31,7 @@ import { STORE_ENCODING } from './store.mjs';
 import { allSearches } from './search-index.mjs';
 import { buildLineage, closureBlock } from './lineage.mjs';
 import { foldConstant } from './fold.mjs';
+import { analyzeProgramReuse } from './constraint-reuse.mjs';
 
 export const ESIR_VERSION = '0.2.0';
 
@@ -709,9 +710,11 @@ export function buildEsir(ast, options = {}) {
     }
   }
 
+  const reuseAnalysis = analyzeProgramReuse(ast.decls);
   const constraintNodes = constraints.map((d) => {
     // A constraint body is a list of *expressions*, not statements.
     const facts = collectFacts(d.body, userFns, services, 'exprs');
+    const reuse = reuseAnalysis.get(d.name) || { cfgReads: [], profileReads: [], pure: false };
     return {
       name: d.name,
       origin: originOf.get(d.name) || 'constraint',
@@ -727,6 +730,14 @@ export function buildEsir(ast, options = {}) {
       })),
       cfgReads: facts.cfgReads,
       profileReads: facts.profileReads,
+      // I2 slice 1 carries the transitive, purity-checked read-set separately
+      // from the direct syntactic facts above. Native backends consume only
+      // this IR record, never the original AST.
+      reuse: {
+        cfgReads: reuse.cfgReads,
+        profileReads: reuse.profileReads,
+        pure: reuse.pure,
+      },
       effects: facts.effects,
       // A constraint is a predicate over a sampled configuration. Its
       // results exist only for configurations the search actually visited.

@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
 // Subcommands: run · check · solve · compile · esir · lineage
-//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>]
+//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
 //   eigenstate check <file.es>
-//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>]
+//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
 //   eigenstate lineage <file.es> [--json]
-//   eigenstate compile <file.es> [--backend rust] [--out <binary>]
-//                             [--resolution N] [--emit-rust <path.rs>]
+//   eigenstate compile <file.es> [--backend rust|c] [--out <binary>]
+//                             [--resolution N] [--emit-rust <path.rs>] [--constraint-reuse|--no-constraint-reuse]
+//   eigenstate measure <file.es> [--backend rust|c] [--runs N] [--out <dir>]
+//                             [--constraint-reuse|--no-constraint-reuse]
 //
 // `check`, `run`, `solve`, and `compile` all enforce the static checker
 // (src/check.mjs): unbound identifiers, type errors, and dimensional
@@ -70,21 +72,24 @@ function usage() {
   console.log(`Eigenstate v0.2.0
 
 Usage:
-  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>]
+  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
      Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
      Parse and statically check (types, dimensions, names) without running.
-  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>]
-     Check, then run the eigenstate design-space searches. With --cache, a
+  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+     Check, then run the eigenstate design-space searches. Constraint reuse is
+     enabled by default; --constraint-reuse selects it explicitly and
+     --no-constraint-reuse disables it in every backend. With --cache, a
      search is reused only when the digest of its whole dependency closure is
      unchanged (src/cache.mjs); otherwise the report names what changed.
-  eigenstate compile <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>]
-     Compile to a standalone native binary via the Rust backend.
+  eigenstate compile <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--out <binary>] [--resolution N] [--emit-rust <path.rs>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+     Compile to a standalone native binary via the selected backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
-  eigenstate measure <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--runs N] [--out <dir>] [--json]
+  eigenstate measure <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--runs N] [--out <dir>] [--json] [--constraint-reuse|--no-constraint-reuse]
      Compile, run repeatedly, and record median wall time, observed peak RSS,
-     and the four footprint definitions. No energy or portability claim is made.
+     and the four footprint definitions. Reuse flags are forwarded to the
+     selected backend. No energy or portability claim is made.
   eigenstate lineage <file.es> [--json]
      Print the dependency graph and content digest of every declaration, and
      the key each search's result is stored under (docs/ESIR-v0.2.md §1.15).
@@ -135,6 +140,8 @@ function parseFlags(args) {
     else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
     else if (a === '--cache') { flags.cache = args[++i]; }
     else if (a === '--store') { flags.store = args[++i]; }
+    else if (a === '--no-constraint-reuse') { flags.constraintReuse = false; }
+    else if (a === '--constraint-reuse') { flags.constraintReuse = true; }
     else files.push(a);
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
@@ -240,6 +247,7 @@ async function runCmd(args) {
       source: files[0],
       storeDir: flags.store || null,
       cache: flags.cache || null,
+      constraintReuse: flags.constraintReuse,
     });
   } catch (e) {
     if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
@@ -483,6 +491,7 @@ async function solveCmd(args) {
       source: files[0],
       storeDir: flags.store || null,
       cache: flags.cache || null,
+      constraintReuse: flags.constraintReuse,
     });
   } catch (e) {
     if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
@@ -557,10 +566,10 @@ async function measureCmd(args) {
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
   try {
     const rustSrc = backend === 'rust'
-      ? compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null })
+      ? compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse })
       : null;
     const cSrc = backend === 'c'
-      ? (await import('../src/codegen/c.mjs')).compileC(ast, { resolution, source: files[0] })
+      ? (await import('../src/codegen/c.mjs')).compileC(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse })
       : null;
     const result = await measureCompiled({
       rustSrc, cSrc, backend, profile, workDir, runs, resolution,
@@ -630,7 +639,7 @@ async function compileCmd(args) {
     let cSrc;
     try {
       const { compileC: emitC } = await import('../src/codegen/c.mjs');
-      cSrc = emitC(ast, { resolution, source: files[0] });
+      cSrc = emitC(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse });
     } catch (e) {
       console.error(`COMPILE FAILED: ${e.message}`);
       process.exit(1);
@@ -654,7 +663,7 @@ async function compileCmd(args) {
   }
   let rustSrc;
   try {
-    rustSrc = compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null });
+    rustSrc = compileRust(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse });
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
     process.exit(1);

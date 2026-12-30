@@ -503,6 +503,7 @@ fn main() {
         js.push_str(&admissible.to_string());
         js.push_str(",\"returned\":");
         js.push_str(&result.len().to_string());
+        js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push_str(&eig_cert_json_0(certified.as_ref().unwrap()));
         js.push(',');
         js.push_str("\"cost_model\":null,\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"certified_beam.es\"},\"lineage\":{\"key\":\"88e87801f0b806dbc72e7acb5882b9ace1ec3c49bb0098215b28953947c44eed\",\"self\":\"Eigenstate:#2\",\"decl\":\"ec0a84482d50f890f550064cc6f05a848d2928d7a217933c6daade0c63f47807\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:stiff_enough\",\"digest\":\"5c2a68c707111a8af5f9f4ab344159eecb23cc0364a3a8981f36903a41802193\"},{\"decl\":\"Eigenstate:#2\",\"digest\":\"ec0a84482d50f890f550064cc6f05a848d2928d7a217933c6daade0c63f47807\"},{\"decl\":\"Space:beam\",\"digest\":\"4a76b1b160ef1ebd0aac79705a106bc0b42aa93ccdfc3903780177df348222d2\"}]}");
@@ -524,6 +525,8 @@ fn main() {
             js.push_str("{\"check\":\"cfg.h * cfg.h * cfg.h * cfg.w >= 0.0002\",\"satisfied\":"); js.push_str(&eig_ck_0_0[0].to_string()); js.push('}');
             js.push_str("],\"allSatisfied\":");
             js.push_str(&eig_ck_0_0.iter().all(|b| *b).to_string());
+            js.push_str(",\"reused\":");
+            js.push_str(&false.to_string());
             js.push_str(",\"evidenceKind\":\"runtime_check\"}");
             js.push_str("],\"classification\":{\"stiff_enough\":\"runtime_check\"}}");
         }

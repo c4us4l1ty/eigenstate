@@ -2,6 +2,27 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
+    let hits: usize = stats.iter().map(|s| s.0).sum();
+    let misses: usize = stats.iter().map(|s| s.1).sum();
+    let mut out = String::new();
+    out.push_str("{\"enabled\":");
+    out.push_str(if enabled { "true" } else { "false" });
+    out.push_str(",\"hits\":");
+    out.push_str(&hits.to_string());
+    out.push_str(",\"misses\":");
+    out.push_str(&misses.to_string());
+    out.push_str(",\"evaluations\":");
+    out.push_str(&misses.to_string());
+    out.push_str(",\"constraints\":{");
+    for (i, (h, m)) in stats.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        out.push_str(&format!("\"{}\":{{\"hits\":{},\"misses\":{},\"evaluations\":{}}}", names[i], h, m, m));
+    }
+    out.push_str("}}");
+    out
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_plate { thickness: f64, width: f64 }
 
@@ -76,17 +97,81 @@ fn eig_check_0_wide_enough_0(cfg: &EigSpace_plate, profile: &EigProfile_bench) -
 fn eig_constraint_0_wide_enough(cfg: &EigSpace_plate, profile: &EigProfile_bench) -> bool { eig_check_0_wide_enough_0(cfg, &profile) }
 fn eig_objective_0_0(cfg: &EigSpace_plate, profile: &EigProfile_bench) -> f64 { (((cfg.thickness * cfg.thickness) * cfg.width)) as f64 }
 fn eig_objective_0_1(cfg: &EigSpace_plate, profile: &EigProfile_bench) -> f64 { ((((cfg.thickness * cfg.thickness) * cfg.thickness) * cfg.width)) as f64 }
-fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_plate, [f64; 2])>, Option<String>, Option<EigCert>) {
+fn eig_project_0_0(g: &EigGrid_plate, i: usize) -> usize {
+    let mut key = 0usize;
+    let mut projected_stride = 1usize;
+    let picked = (i / (1)) % g.width.len();
+    key += picked * projected_stride;
+    projected_stride *= g.width.len();
+    let picked = (i / (g.width.len())) % g.thickness.len();
+    key += picked * projected_stride;
+    projected_stride *= g.thickness.len();
+    key
+}
+fn eig_project_0_1(g: &EigGrid_plate, i: usize) -> usize {
+    let mut key = 0usize;
+    let mut projected_stride = 1usize;
+    let picked = (i / (1)) % g.width.len();
+    key += picked * projected_stride;
+    projected_stride *= g.width.len();
+    key
+}
+thread_local! { static EIG_REUSE_0: std::cell::RefCell<Vec<(usize, usize)>> = std::cell::RefCell::new(Vec::new()); }
+fn eig_reuse_stats_0() -> Vec<(usize, usize)> { EIG_REUSE_0.with(|s| s.borrow().clone()) }
+fn eig_reuse_record_0(ci: usize, hit: bool) {
+    EIG_REUSE_0.with(|s| { let mut stats = s.borrow_mut(); if hit { stats[ci].0 += 1; } else { stats[ci].1 += 1; } });
+}
+fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_plate, [f64; 2], Vec<(Vec<bool>, bool)>)>, Option<String>, Option<EigCert>) {
     let grid = eig_grid_plate();
     let total = eig_grid_len_plate(&grid);
     let idx: Vec<usize> = (0..total).collect();
     let considered = idx.len();
     let profile = eig_profile_bench();
-    let mut scored: Vec<(EigSpace_plate, [f64; 2])> = Vec::new();
+    EIG_REUSE_0.with(|s| *s.borrow_mut() = vec![(0usize, 0usize); 2]);
+    let mut __es_cache_0_0: std::collections::HashMap<usize, Vec<bool>> = std::collections::HashMap::new();
+    let mut __es_cache_0_1: std::collections::HashMap<usize, Vec<bool>> = std::collections::HashMap::new();
+    let mut scored: Vec<(EigSpace_plate, [f64; 2], Vec<(Vec<bool>, bool)>)> = Vec::new();
     for &cfgi in idx.iter() {
         let cfg0 = &eig_grid_at_plate(&grid, cfgi);
-        if !eig_constraint_0_stiff(cfg0, &profile) { continue; }
-        if !eig_constraint_0_wide_enough(cfg0, &profile) { continue; }
+        let mut __es_candidate_evidence: Vec<(Vec<bool>, bool)> = Vec::new();
+        let __es_key_0 = eig_project_0_0(&grid, cfgi);
+        let (__es_checks_0, __es_reused_0) = match __es_cache_0_0.get(&__es_key_0) {
+            Some(checks) => { eig_reuse_record_0(0, true); ((*checks).clone(), true) }
+            None => {
+                eig_reuse_record_0(0, false);
+                let mut checks = Vec::new();
+                let __es_predicates_0: [fn(&EigSpace_plate, &EigProfile_bench) -> bool; 1] = [eig_check_0_stiff_0];
+                for __es_predicate_0 in __es_predicates_0 {
+                    let value = __es_predicate_0(cfg0, &profile);
+                    checks.push(value);
+                    if !value { break; }
+                }
+                __es_cache_0_0.insert(__es_key_0, checks.clone());
+                (checks, false)
+            }
+        };
+        let __es_all_0 = __es_checks_0.iter().all(|b| *b);
+        __es_candidate_evidence.push((__es_checks_0, __es_reused_0));
+        if !__es_all_0 { continue; }
+        let __es_key_1 = eig_project_0_1(&grid, cfgi);
+        let (__es_checks_1, __es_reused_1) = match __es_cache_0_1.get(&__es_key_1) {
+            Some(checks) => { eig_reuse_record_0(1, true); ((*checks).clone(), true) }
+            None => {
+                eig_reuse_record_0(1, false);
+                let mut checks = Vec::new();
+                let __es_predicates_1: [fn(&EigSpace_plate, &EigProfile_bench) -> bool; 1] = [eig_check_0_wide_enough_0];
+                for __es_predicate_1 in __es_predicates_1 {
+                    let value = __es_predicate_1(cfg0, &profile);
+                    checks.push(value);
+                    if !value { break; }
+                }
+                __es_cache_0_1.insert(__es_key_1, checks.clone());
+                (checks, false)
+            }
+        };
+        let __es_all_1 = __es_checks_1.iter().all(|b| *b);
+        __es_candidate_evidence.push((__es_checks_1, __es_reused_1));
+        if !__es_all_1 { continue; }
         let values = [eig_objective_0_0(cfg0, &profile), eig_objective_0_1(cfg0, &profile)];
         for (j, v) in values.iter().enumerate() {
             if !v.is_finite() {
@@ -94,10 +179,10 @@ fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_plate, [f64; 2]
                 return (Some(total), considered, scored.len(), Vec::new(), Some(format!("non-finite objective value for objective '{}' at configuration index {}; search refused", names[j], cfgi)), None);
             }
         }
-        scored.push((cfg0.clone(), values));
+        scored.push((cfg0.clone(), values, __es_candidate_evidence));
     }
     let admissible = scored.len();
-    let mut front: Vec<(EigSpace_plate, [f64; 2])> = Vec::new();
+    let mut front: Vec<(EigSpace_plate, [f64; 2], Vec<(Vec<bool>, bool)>)> = Vec::new();
     for c in &scored {
         let dominated = scored.iter().any(|o| (eig_cmp(o.1[0], c.1[0], false) != std::cmp::Ordering::Greater && eig_cmp(o.1[1], c.1[1], true) != std::cmp::Ordering::Greater) && (eig_cmp(o.1[0], c.1[0], false) == std::cmp::Ordering::Less || eig_cmp(o.1[1], c.1[1], true) == std::cmp::Ordering::Less));
         if !dominated { front.push(c.clone()); }
@@ -130,10 +215,13 @@ fn main() {
         js.push_str(&admissible.to_string());
         js.push_str(",\"returned\":");
         js.push_str(&result.len().to_string());
+        let __es_reuse_stats = eig_reuse_stats_0();
+        js.push_str(",\"reuse\":");
+        js.push_str(&eig_reuse_json(true, &["stiff", "wide_enough"], &__es_reuse_stats));
         js.push(',');
         js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":null,\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":\"bench\",\"source\":\"portable_search.es\"},\"lineage\":{\"key\":\"085b31e816a23c28d5ca702426385036c3df2320ca80d72996a6827fb03da221\",\"self\":\"Eigenstate:#4\",\"decl\":\"e800202bb5267ddf4726cbab3ae26f8a2cf6f95af6bd79eee6cdba15f3e08522\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:stiff\",\"digest\":\"22ab89f3812c0c47919b4380723dbab3a2f386341ea94888d9fc5e9c777db4b9\"},{\"decl\":\"Constraint:wide_enough\",\"digest\":\"b5a1cfd5a0febc9c654d0a5f1ad9fda7832895ac4ac14e3c2ad7669a63a9075b\"},{\"decl\":\"Eigenstate:#4\",\"digest\":\"e800202bb5267ddf4726cbab3ae26f8a2cf6f95af6bd79eee6cdba15f3e08522\"},{\"decl\":\"Profile:bench\",\"digest\":\"c7fb0ea5fd32c8e0e2fcf5e07619e75429d12689d2d4b623c65cdf1b9cbc1b4e\"},{\"decl\":\"Space:plate\",\"digest\":\"d36dddc66a99aebd0d4a7d2f21cf70e06fc7a31c900304c2904cc5a27d22588d\"}]}");
         js.push_str(",\"eigenstates\":[");
-        for (i, (cfg, values)) in result.iter().enumerate() {
+        for (i, (cfg, values, candidate_evidence)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }
             js.push_str("{\"config\":{");
             js.push_str("\"thickness\":"); js.push_str(&eig_json_f64(cfg.thickness));
@@ -148,18 +236,24 @@ fn main() {
             js.push_str("\"stiffness\":");
             js.push_str(&eig_json_f64(values[1]));
             js.push_str("},\"constraint_results\":[");
-            let eig_ck_0_0: [bool; 1] = [eig_check_0_stiff_0(cfg, &profile)];
+            let __es_checks_ref_0 = &candidate_evidence[0].0;
+            let __es_reused_0 = candidate_evidence[0].1;
             js.push_str("{\"constraint\":\"stiff\",\"origin\":\"constraint\",\"checks\":[");
-            js.push_str("{\"check\":\"cfg.thickness * cfg.thickness * cfg.thickness * cfg.width >= 0.001\",\"satisfied\":"); js.push_str(&eig_ck_0_0[0].to_string()); js.push('}');
+            js.push_str("{\"check\":\"cfg.thickness * cfg.thickness * cfg.thickness * cfg.width >= 0.001\",\"satisfied\":"); js.push_str(&__es_checks_ref_0[0].to_string()); js.push('}');
             js.push_str("],\"allSatisfied\":");
-            js.push_str(&eig_ck_0_0.iter().all(|b| *b).to_string());
+            js.push_str(&__es_checks_ref_0.iter().all(|b| *b).to_string());
+            js.push_str(",\"reused\":");
+            js.push_str(&__es_reused_0.to_string());
             js.push_str(",\"evidenceKind\":\"runtime_check\"}");
-            let eig_ck_0_1: [bool; 1] = [eig_check_0_wide_enough_0(cfg, &profile)];
+            let __es_checks_ref_1 = &candidate_evidence[1].0;
+            let __es_reused_1 = candidate_evidence[1].1;
             js.push(',');
             js.push_str("{\"constraint\":\"wide_enough\",\"origin\":\"constraint\",\"checks\":[");
-            js.push_str("{\"check\":\"cfg.width - profile.margin >= 0.02\",\"satisfied\":"); js.push_str(&eig_ck_0_1[0].to_string()); js.push('}');
+            js.push_str("{\"check\":\"cfg.width - profile.margin >= 0.02\",\"satisfied\":"); js.push_str(&__es_checks_ref_1[0].to_string()); js.push('}');
             js.push_str("],\"allSatisfied\":");
-            js.push_str(&eig_ck_0_1.iter().all(|b| *b).to_string());
+            js.push_str(&__es_checks_ref_1.iter().all(|b| *b).to_string());
+            js.push_str(",\"reused\":");
+            js.push_str(&__es_reused_1.to_string());
             js.push_str(",\"evidenceKind\":\"runtime_check\"}");
             js.push_str("],\"classification\":{\"stiff\":\"runtime_check\",\"wide_enough\":\"runtime_check\"}}");
         }

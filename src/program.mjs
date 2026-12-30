@@ -8,14 +8,108 @@ import { foldConstant } from './fold.mjs';
 import { thermoReport } from './thermo.mjs';
 import { buildLineage, closureBlock, evidenceLineage, searchKey, searchParts } from './lineage.mjs';
 import { openCache } from './cache.mjs';
+import { analyzeProgramReuse } from './constraint-reuse.mjs';
 import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   GENESIS, STORE_ENCODING, StoreError, encodeRecord, verifyLines, headAsInt, seedOf, typeTag,
 } from './store.mjs';
 
+function evaluationSnapshot(stats) {
+  return {
+    evaluatedNodes: stats?.nodes || 0,
+    constraintNodes: stats?.constraint || 0,
+    objectiveNodes: stats?.objective || 0,
+    evidenceNodes: stats?.evidence || 0,
+    otherNodes: stats?.other || 0,
+  };
+}
+
+// Declaration caches predate I2 slice 1. A result without the new reuse
+// record is not a valid current result, even when its lineage digest matches;
+// recompute and replace it rather than returning incomplete evidence. The
+// checks below also reject partially written or tampered entries: an empty
+// constraint_results array is not evidence for a search with constraints.
+function validReuseCounters(record) {
+  return Boolean(record
+    && Number.isSafeInteger(record.hits) && record.hits >= 0
+    && Number.isSafeInteger(record.misses) && record.misses >= 0
+    && Number.isSafeInteger(record.evaluations) && record.evaluations >= 0
+    // A miss is the evaluation that populated the entry; a hit does not
+    // evaluate the predicate again. Thus evaluations is misses, not lookups.
+    && record.evaluations === record.misses);
+}
+
+function validReuseRecord(reuse, expectedNames = null) {
+  if (!Boolean(reuse && typeof reuse.enabled === 'boolean'
+    && validReuseCounters(reuse)
+    && reuse.constraints && typeof reuse.constraints === 'object'
+    && !Array.isArray(reuse.constraints)
+    && Object.values(reuse.constraints).every(validReuseCounters))) return false;
+
+  const counters = Object.values(reuse.constraints);
+  for (const key of ['hits', 'misses', 'evaluations']) {
+    if (reuse[key] !== counters.reduce((sum, counter) => sum + counter[key], 0)) return false;
+  }
+  const names = Object.keys(reuse.constraints).sort();
+  if (!reuse.enabled) {
+    return names.length === 0 && reuse.hits === 0 && reuse.misses === 0 && reuse.evaluations === 0;
+  }
+  if (expectedNames) {
+    const expected = [...new Set(expectedNames)].sort();
+    // The solver enables a cache only when at least one constraint plan is
+    // cacheable; an empty subjectTo list therefore always has reuse disabled.
+    if (expected.length === 0 || JSON.stringify(names) !== JSON.stringify(expected)) return false;
+  }
+  return true;
+}
+
+function validConstraintResult(result, name, origin, checkCount) {
+  return Boolean(result && result.constraint === name && result.origin === origin
+    && Array.isArray(result.checks) && result.checks.length === checkCount
+    && typeof result.allSatisfied === 'boolean' && typeof result.reused === 'boolean'
+    && result.evidenceKind === 'runtime_check'
+    && result.checks.every((check) => check && typeof check.check === 'string'
+      && typeof check.satisfied === 'boolean')
+    && result.allSatisfied === result.checks.every((check) => check.satisfied));
+}
+
+function hasConstraintReuseEvidence(result, decl, rt) {
+  // This validator is for interpreter declaration-cache entries. Native
+  // records use the same search-level counters but print constraint_results
+  // directly and are not read from this cache.
+  if (!result || !Array.isArray(result.eigenstates)) return false;
+  // An empty eigenstate array is valid only when the counts agree with it.
+  // Without this check, deleting every entry from an otherwise well-formed
+  // cache result makes the vacuous `.every` below accept incomplete evidence.
+  if (result.returned !== result.eigenstates.length
+    || !Number.isSafeInteger(result.admissible) || result.admissible < 0
+    || result.returned > result.admissible) return false;
+  const names = Array.from(decl?.subjectTo || []);
+  if (!validReuseRecord(result.reuse, names)) return false;
+  return result.eigenstates.every((entry) => {
+    const evidence = entry?.evidence;
+    if (!evidence || !validReuseRecord(evidence.reuse, names)
+      || !isDeepStrictEqual(evidence.reuse, result.reuse)
+      || !Array.isArray(evidence.constraint_results)
+      || evidence.constraint_results.length !== names.length) return false;
+    return evidence.constraint_results.every((constraintResult, index) => {
+      const name = names[index];
+      const constraint = rt?.constraints?.get(name);
+      if (!constraint || !Array.isArray(constraint.body)) return false;
+      return validConstraintResult(constraintResult, name,
+        constraint.kind === 'Law' ? 'law' : 'constraint', constraint.body.length);
+    });
+  });
+}
+
 export async function evaluateProgram(ast, options = {}) {
   const rt = new Runtime();
+  const countEvaluatedNodes = options.countEvaluatedNodes === true;
+  // Constraint reuse is a per-program dependency analysis. It is deliberately
+  // separate from the optional declaration cache below and from @derive Memo.
+  rt.constraintReuse = analyzeProgramReuse(ast.decls);
   const report = {
     language: 'eigenstate',
     version: '0.2.0',
@@ -126,6 +220,7 @@ export async function evaluateProgram(ast, options = {}) {
         const fn = function (...args) { return rt.callFn(fn, args, {}, rt.services); };
         fn.__eigenstate = true;
         fn.__esName = decl.name;
+        fn.__decl = decl;
         if ((decl.derives || []).includes('Memo')) fn.__memo = true;
         fn.params = decl.params;
         fn.body = decl.body;
@@ -215,6 +310,9 @@ export async function evaluateProgram(ast, options = {}) {
   if (cache) report.cache = { dir: cache.dir, reused: 0, computed: 0, invalidated: [] };
 
   for (const decl of pendingEigenstates) {
+    // Start each search with a fresh counter. Declaration binding and `main`
+    // have already run, so their expression nodes are not search work.
+    rt.evaluationStats = countEvaluatedNodes ? { nodes: 0, category: 'other' } : null;
     try {
       const declIndex = ast.decls.indexOf(decl);
       const evidence = lineage
@@ -226,9 +324,24 @@ export async function evaluateProgram(ast, options = {}) {
       if (cache && search) {
         const parts = searchParts(search, { resolution });
         const key = searchKey(search, { resolution });
-        const found = cache.lookup({ key, search: search.id, parts });
+        // Reuse changes both evidence and observable evaluation counts. An
+        // opt-out must not hit an entry computed with reuse enabled (or vice
+        // versa). Keep the source lineage key in the result unchanged; only
+        // the cache filename gets an execution-mode namespace.
+        const cacheKey = options.constraintReuse === false
+          ? `${key}-constraint-reuse-disabled`
+          : key;
+        let found = cache.lookup({ key: cacheKey, search: search.id, parts });
+        if (found.hit && !hasConstraintReuseEvidence(found.result, decl, rt)) {
+          found = {
+            hit: false,
+            reason: 'cache entry predates constraint-reuse evidence',
+            previous: found.entry,
+          };
+        }
         if (found.hit) {
-          const reused = { ...found.result, cache: { status: 'reused', key, stored: found.entry.created } };
+          const reused = { ...found.result, cache: { status: 'reused', key: cacheKey, stored: found.entry.created } };
+          if (countEvaluatedNodes) reused.evaluation = evaluationSnapshot(rt.evaluationStats);
           // The path is not part of the digest (identical content under another
           // name is the same program), so the provenance is relabelled to the
           // file actually being run.
@@ -242,9 +355,16 @@ export async function evaluateProgram(ast, options = {}) {
           report.cache.reused += 1;
           continue;
         }
-        const res = await solveEigenstate(decl, rt, { resolution, source: options.source ?? null, lineage: evidence });
-        cache.store({ key, search: search.id, parts, result: res });
-        report.eigenstates.push({ ...res, cache: { status: 'computed', key, reason: found.reason } });
+        const res = await solveEigenstate(decl, rt, {
+          resolution,
+          source: options.source ?? null,
+          lineage: evidence,
+          constraintReuse: options.constraintReuse,
+        });
+        cache.store({ key: cacheKey, search: search.id, parts, result: res });
+        const reported = { ...res, cache: { status: 'computed', key: cacheKey, reason: found.reason } };
+        if (countEvaluatedNodes) reported.evaluation = evaluationSnapshot(rt.evaluationStats);
+        report.eigenstates.push(reported);
         report.cache.computed += 1;
         report.cache.invalidated.push({ search: search.id, reason: found.reason });
         continue;
@@ -253,7 +373,9 @@ export async function evaluateProgram(ast, options = {}) {
         resolution,
         source: options.source ?? null,
         lineage: evidence,
+        constraintReuse: options.constraintReuse,
       });
+      if (countEvaluatedNodes) res.evaluation = evaluationSnapshot(rt.evaluationStats);
       report.eigenstates.push(res);
     } catch (e) {
       // A cache that cannot be read is not a search failure to be reported and

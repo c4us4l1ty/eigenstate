@@ -46,7 +46,7 @@ with an optimizer":
 
 ## 1. What exists today (verified, not paraphrased)
 
-Measured on this checkout (re-run 2026-12-29): `npm test` → **452/452
+Measured on this checkout (re-run 2026-12-29): `npm test` → **470/470
 pass** (274 before the budget, law and contract suites and their examples; 317
 when this specification was first written — the count moves with the suites, and
 README.md is kept in step);
@@ -67,10 +67,10 @@ interpreter's.
 | Design-space search: `grid`, `subsample k`, `certify tol` | `src/solver.mjs`, `src/certify.mjs`, `src/interval.mjs` | guarantee derived from strategy; `certify` reports a proven or honest gap |
 | Pareto, profiles, cost models with `calibration` | `src/solver.mjs`, `examples/pareto_thermal.es` | 17-point front; `calibration: "none"` emitted |
 | Content digests + exact-equality cache | `src/lineage.mjs`, `src/cache.mjs` | miss names what changed ("resolution changed (16 → 8)") |
-| `@derive Memo`, purity-checked, both engines | `src/check.mjs`, `src/codegen/rust.mjs` | 120 → 18 propagator executions; hit/miss parity |
+| `@derive Memo`, purity-checked, both engines | `src/check.mjs`, `src/codegen/rust.mjs` | 117 → 18 propagator executions in the recorded Crucible run; hit/miss parity |
 | Capability gating that is checked | `src/check.mjs`, `tests/checker.test.mjs` | gated call without the capability refused; `scope` narrows authority and runs |
 | Differential + fuzz harness | `tests/generator.mjs`, `tests/differential.test.mjs` | 14 program shapes (arrays included), 200 seeds, 0 divergences |
-| Native backend via rustc 1.88 (`@rustbin`) | `src/codegen/rust.mjs`, `src/codegen/native.mjs` | 3,797,640-byte default binary in the current Crucible run; `opt-level=2`, `debuginfo=0`, no strip, no LTO |
+| Native backend via rustc 1.88 (`@rustbin`) | `src/codegen/rust.mjs`, `src/codegen/native.mjs` | 3,816,872-byte default binary in the recorded Crucible run; `opt-level=2`, `debuginfo=0`, no strip, no LTO |
 
 What does **not** exist, and must not be described as existing: an independent
 machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
@@ -423,13 +423,17 @@ is only admitted for a search if its invariant is *evaluated* by the search
 
 ### I2 — Incremental computation (highest expected value)
 
-**First slice — constraint-level dependency pruning.** ESIR already carries
-`cfgReads`/`profileReads` per constraint (`src/esir.mjs`). During a grid or
-subsample sweep, a constraint whose read-set does not intersect the dimensions
-that changed since its last evaluation is **not re-evaluated**; the cached
-predicate result is reused, and the reuse is recorded in evidence
-(`constraint_results[].reused`). This is real work elimination, it needs no
-new syntax, and the IR data already exists.
+**First slice — constraint-level dependency pruning (implemented experimentally).**
+ESIR carries transitive, purity-checked `cfgReads`/`profileReads` per constraint
+(`src/esir.mjs`, `src/constraint-reuse.mjs`). During a grid or subsample sweep,
+a pure constraint whose projected key is unchanged is **not re-evaluated**; the
+cached predicate result is reused, and the reuse is recorded in evidence
+(`constraint_results[].reused`) and the search's `reuse` counters. The analysis
+is fail-closed: output, admission/observation, replay, service calls, unknown
+syntax, and array element mutation disable caching. Plain local value writes
+remain eligible. The interpreter, Rust backend, and C backend use the same
+plan; `--no-constraint-reuse` disables it without changing the source lineage
+key, and `--constraint-reuse` explicitly selects the default.
 
 **Second slice — expression-level memoization** over the normalized IR
 (`src/esir-expr.mjs`): a pure subexpression is keyed by (node digest, argument
@@ -439,16 +443,29 @@ digests) and reused within and across evaluations.
 graph with the `causal` edge kind: a changed input invalidates exactly its
 `causal` descendants.
 
-**Measurement (regime A):** a harness that counts *evaluated*
-constraint/objective/subexpression nodes with and without reuse on three
-workloads (orbital grid, Pareto thermal, a synthetic 5-dimension space with a
-one-dimension constraint). **Exit test:** ≥10× fewer evaluated nodes on at
-least one real workload at identical results, reported per workload, with the
-reuse counters in the evidence record.
+**Measurement (regime A):** `npm run measure:constraint-reuse` counts *evaluated*
+constraint/objective/subexpression nodes with and without reuse on the same
+source and resolution. It reports semantic search evidence separately from
+memo/call operation observations. The 2026-12-29 run was:
 
-**Non-claim:** this is not "10–100× faster" universally; it is fewer
-*recomputed* nodes on workloads with locality. Some workloads gain nothing,
-and the harness must show that too.
+| Workload | Classification | Evaluated nodes, off → on | Reduction |
+|---|---|---:|---:|
+| damping feasibility, derived from `budgeted_search.es` | real space/predicate; budget and objective removed; full grid; **not unmodified** | 2,176 → 68 | **32.00×** |
+| synthetic five-dimension locality case | synthetic | 1,792 → 64 | **28.00×** |
+| budgeted search, resolution 16 | unmodified real control | 856 → 728 | 1.176× |
+| orbital design, resolution 16 | unmodified real control | 8,512,284 → 8,512,268 | 1.000002× |
+| Pareto thermal, resolution 16 | unmodified real control | 184,443 → 183,967 | 1.00259× |
+| units and conversion, resolution 32 | unmodified real control | 14,390 → 9,648 | 1.492× |
+
+The derived feasibility case meets the ≥10× node-reduction target with
+identical semantic results; this does not open the M3 gate. The unmodified
+canonical examples do **not** meet
+that threshold. Moreover, several distinct unmodified real controls are below
+2×, so the pre-registered falsifier in §16 is triggered for the canonical
+workloads: this slice remains an implemented optimization/research result, not
+a completed M3 architectural gate. No wall-clock speedup or universal 10–100×
+claim is made; the measurement is fewer evaluated nodes only on workloads with
+locality, and the harness reports the controls that gain little or nothing.
 
 ### I3 — Equality saturation under a declared numeric contract
 
@@ -732,7 +749,8 @@ M1 layout core is implemented (fixed arrays and indexing parity plus native
 AoS/SoA layout with a runtime witness), M2 is partial (the measurement driver,
 Rust/C footprint profiles, and a benchmark-local orbital affine calibration with
 disjoint candidate/round holdout exist; the canonical orbital cost declaration
-and per-class footprint budgets remain open), M3 not started, M4 partial
+and per-class footprint budgets remain open), M3 slice 1 is implemented
+experimentally but its gate remains open on the canonical measurements, M4 partial
 (`quantity`, `budget` and `law` enforced; `contract` needs a prover), M5 partial
 (parameter/algorithm variation only), M6/M7 not started.
 
@@ -741,7 +759,7 @@ and per-class footprint budgets remain open), M3 not started, M4 partial
 | **M0 — Semantics frozen** | every construct lowers or is refused **from status**; serialised IR pinned; docs table == code table; `.es` reserved for one grammar | (a) **(done)** IR serializer + golden file; (b) **(done)** refusals derived from status — positive capability records, fail-closed default refusal, the probation rule vetoing a `registered` declaration, dead-key test (`tests/support_matrix.test.mjs`); (c) **(done)** support-matrix generator (`eigenstate support-matrix`) + CI equality check on `docs/SUPPORT-MATRIX.md`; (d) **(done)** `.es` reservation — the orbit-lab crate and historical corpus moved to `legacy/orbit-lab/` (§Appendix A), and `tests/support_matrix.test.mjs` requires every canonical `examples/*.es` and `tests/fixtures/*.es` file to parse as v0.2 |
 | **M1 — Realization core** | arrays/indexing in IR and both engines with parity; layout as a space dimension with witness | (a) **(done)** `array` type, index read/write, both engines, parity in `tests/arrays.test.mjs`; (b) **(done for the native slice)** AoS/SoA codegen dimension, sparse subsample rows, interpreter/native parity and runtime witness in `tests/layout.test.mjs`; (c) differential shapes for arrays remain the broader differential-suite extension |
 | **M2 — Resource-aware execution** | calibrated model on one workload whose ranking matches measurement; footprint profiles for three classes | (a) **(done for whole-program measurement)** `eigenstate measure` records T, observed RSS and B under four definitions; (b) Rust/C strip/LTO/abort/small profiles are implemented, but per-class budgets are not yet measured; (c) **(done for benchmark-local calibration only)** `bench/orbital_calibration.mjs` fits an affine logical-work-to-time model on disjoint candidates and earlier rounds, then checks held-out candidates and later rounds with measured and prediction uncertainty; the canonical orbital `cost` declaration remains `calibration: none`, and per-class budgets remain open |
-| **M3 — Universal incremental** | I2 slices 1–2 measured; reuse counters in evidence | (a) constraint pruning by read-set; (b) node-level memo; (c) cross-workload harness |
+| **M3 — Universal incremental** | I2 slice 1 measured; reuse counters in evidence; slices 2–3 remain | (a) **(implemented experimentally; gate not opened)** constraint pruning by read-set, with the canonical-control measurements and triggered falsifier above; (b) node-level memo; (c) cross-workload harness |
 | **M4 — Laws and obligations** | I1 `quantity`, `budget`, `law` enforced; one invariant drives a search constraint | (a) **(done)** `quantity` as a type with checked constants; (b) **(done)** `budget` counted in both engines; (c) **(done)** `law` → the invariant becomes a search constraint, with a proof obligation recorded and not discharged |
 | **M5 — Representation Evolution** | one structural realization beats hand-written candidates with a witness | (a) witness schema; (b) promotion gate (I7); (c) first structural candidate (spatial partition) |
 | **M6 — Adaptive systems** | a workload improves its realization across runs, offline, with admission records | I7 + I5 + Crucible driver |
@@ -818,8 +836,8 @@ claims (§3 separation rule).
 | `src/units.mjs` | retain; extend with `quantity` declarations (I1) |
 | `src/fold.mjs` | retain; becomes the single fold (remove solver's duplicate) |
 | `src/esir.mjs`, `src/esir-expr.mjs` | retain, version to v1; add edge kinds with consumers, serializer, digest, status-derived refusals |
-| `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; budget and law enforcement are here (I1), reuse counters next (I2) |
-| `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; add constraint pruning (I2), witness handling (I4) |
+| `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; budget and law enforcement are here (I1), reuse counters and evaluated-node measurement are here (I2 slice 1) |
+| `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; constraint pruning is implemented experimentally (I2 slice 1), witness handling remains I4 |
 | `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage; later a native branch-and-bound backend |
 | `src/lineage.mjs`, `src/cache.mjs` | retain; closure keys become candidate identity (I7); add causal edges (I2) |
 | `src/thermo.mjs` | retain; become erasure accounting (I5) |

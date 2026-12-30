@@ -116,6 +116,19 @@ export function truthy(v) {
 // ---------------------------------------------------------------------------
 
 export async function evalExpr(node, env, services, rt) {
+  // Optional I2 measurement hook. This is deliberately a counter, not a
+  // second evaluator: every actual expression evaluation is observed exactly
+  // once, including nested subexpressions and calls. Cache hits never reach
+  // this function, so they correctly contribute zero newly evaluated nodes.
+  if (rt && rt.evaluationStats) {
+    const stats = rt.evaluationStats;
+    stats.nodes += 1;
+    // Solver evaluation phases use async-local context so overlapping async
+    // evaluations cannot overwrite one another's category. The stats field is
+    // retained as a fallback for direct embedders that drive evalExpr alone.
+    const category = rt.evaluationContext?.getStore() || stats.category || 'other';
+    stats[category] = (stats[category] || 0) + 1;
+  }
   switch (node.kind) {
     case 'Number': return node.value;
     case 'String': return node.value;
