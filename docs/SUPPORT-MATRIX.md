@@ -53,7 +53,7 @@ bound is not implemented in this backend.
 |---|---|
 | `Fn` | lowers |
 | `Task` | refuses — task declarations (the C backend has no task scheduler) |
-| `Record` | refuses — record declarations (value types are not lowered by the C backend) |
+| `Record` | lowers |
 | `Space` | lowers |
 | `Constraint` | lowers |
 | `Law` | lowers |

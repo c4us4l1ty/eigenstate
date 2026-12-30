@@ -220,6 +220,27 @@ export async function evalExpr(node, env, services, rt) {
   }
 }
 
+// Structural value equality for `==` / `!=`: records (plain objects) and
+// arrays (plain JS arrays) compare fieldwise/elementwise, as the Rust
+// backend's derived `PartialEq` and the C backend's generated helpers do.
+// Plain `==` here was reference equality, so two equal-valued records or
+// arrays compared unequal in the interpreter while both native backends
+// said equal — a divergence the records parity tests surfaced. Scalars
+// keep JS `===` semantics (so NaN is unequal and -0 equals 0, matching
+// f64 `PartialEq` in both native backends).
+function valuesEqual(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => valuesEqual(v, b[i]));
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && valuesEqual(a[k], b[k]));
+  }
+  return false;
+}
+
 async function evalBinary(node, env, services, rt) {
   if (node.op === '&&') {
     return truthy(await evalExpr(node.left, env, services, rt)) &&
@@ -244,8 +265,8 @@ async function evalBinary(node, env, services, rt) {
     case '%':
       if (r === 0) throw new RuntimeError('integer modulo by zero');
       return canon(l % r);
-    case '==': return l == r; // eslint-disable-line eqeqeq
-    case '!=': return l != r; // eslint-disable-line eqeqeq
+    case '==': return valuesEqual(l, r);
+    case '!=': return !valuesEqual(l, r);
     case '<': return l < r;
     case '>': return l > r;
     case '<=': return l <= r;

@@ -102,6 +102,16 @@ const PROGRAMS = {
     space s { x: real in [0.0, 1.0] }
     constraint centred { near(cfg.x) }
     eigenstate { space s subject to [centred] minimize sq(cfg.x) as err strategy grid mode one }`,
+  'records through functions (params, returns, call-result fields)': `
+    record Point { x: real, y: real }
+    fn shifted(p: Point, k: real) -> Point { return Point { x: p.x + k, y: p.y * 2.0 } }
+    fn score(p: Point, k: real) -> real {
+        let q: Point = shifted(p, k)
+        return q.x * q.x + q.y * q.y + shifted(p, k).y
+    }
+    space s { k: real in [0.0, 2.0] }
+    constraint bounded { score(Point { x: 1.0, y: 2.0 }, cfg.k) <= 80.0 }
+    eigenstate { space s subject to [bounded] minimize score(Point { x: 1.0, y: 2.0 }, cfg.k) as err strategy grid mode one }`,
   'a law, which enters the IR as a constraint': `
     space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }
     law margin { invariant { cfg.y >= cfg.x } }
@@ -167,12 +177,14 @@ for (const backend of BACKENDS) {
     assert.match(refusals[0], /certify/);
     if (backend.name === 'c') {
       assert.match(refusals[0], /search strategy 'certify'/);
-      // Functions lower in C now (statement emitter); records still refuse.
+      // Functions and records lower in C now (statement emitter, value
+      // structs); what still refuses by name is `@derive Memo`, tasks and
+      // the rest of the refusal table (see tests/c_backend_fns.test.mjs).
       const records = `
-        record point { x: real y: real }
+        record Point { x: real y: real }
         space s { x: real in [0.0, 1.0] }
         eigenstate { space s minimize cfg.x as err strategy grid mode one }`;
-      assert.match(backendRefusals(parse(records), 'c')[0], /record declarations/);
+      assert.deepEqual(backendRefusals(parse(records), 'c'), []);
       assert.deepEqual(backendRefusals(parse(fns), 'c'), []);
       // And a grid search with no functions is not refused: the subset is a
       // statement about what the backend can do, not a blanket warning.
