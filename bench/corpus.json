@@ -1,0 +1,24 @@
+{
+  "tool": "eigenstate-crucible-corpus",
+  "version": "0.1.0",
+  "note": "Starter corpus (ROADMAP F1): orbital propagation, integer matmul over fixed arrays, and the causal-locality feasibility workload. Expand per ARCHITECTURE-v1 section 13 as baselines land. Every workload is checked and solved by the interpreter, compiled by the Eigenstate Rust backend under the named footprint profiles, and compared field-by-field; a counterpart, when named, is hand-written Rust compiled by the same rustc driver.",
+  "workloads": [
+    {
+      "id": "orbital-design",
+      "source": "examples/orbital_design.es",
+      "resolution": 16,
+      "counterpart": "bench/orbital_rust_counterpart.rs"
+    },
+    {
+      "id": "matmul-tiling",
+      "source": "examples/matmul.es",
+      "resolution": 16,
+      "counterpart": "bench/matmul_rust_counterpart.rs"
+    },
+    {
+      "id": "causal-damping-feasibility",
+      "source": "bench/workloads/damping_feasibility.es",
+      "resolution": 16
+    }
+  ]
+}

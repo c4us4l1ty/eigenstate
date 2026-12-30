@@ -99,6 +99,13 @@ flowchart LR
    class budgets ≤16 KiB kernel / ≤32 KiB minimal CLI or embedded / ≤64 KiB
    scientific / ≤128 KiB with evidence — each with its timing; incremental
    check <100 ms on the example corpus (ARCH §13; falsifier >1 s on 1 kLOC).
+   *Status:* starter corpus landed 2026-12-30 (`bench/corpus.json` +
+   `bench/crucible_corpus.mjs`, 3 workloads × default/small profiles +
+   hand-Rust counterparts where named; parity pass on all). First measured
+   table (sandbox Xeon, rustc 1.88.0 via @rustbin): definition-1 (stripped)
+   `small` binaries 340,640–393,976 bytes — **KiB budgets not yet met**,
+   Rust-runtime dominated; native medians within ~1.3× of hand-written Rust
+   counterparts. Full corpus expansion and the budget work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
