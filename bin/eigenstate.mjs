@@ -102,9 +102,11 @@ Usage:
      hypothesis; it does not promote it (docs/PROMOTION-v0.1.md).
   eigenstate promote <file.json> --promotion <dir> --by <who> --reason <text> [--json]
      Check the recorded I7 admission requirements and append a promotion log entry. Realization
-     candidates are supported here. A representation candidate additionally requires a named
-     shipped executable verifier: --witness-verifier orbital-elements (src/representation.mjs);
-     without one it is refused and stays a recorded hypothesis.
+     candidates are supported here. A witness-bearing candidate additionally requires a named
+     shipped executable verifier: --witness-verifier orbital-elements (Appendix B state maps,
+     src/representation.mjs) or --witness-verifier structural-workload (M5 structural
+     realizations, src/structural-witness.mjs); without one it is refused and stays a
+     recorded hypothesis.
   eigenstate rollback <candidate-id> --promotion <dir> --by <who> --reason <text> [--json]
      Append an atomic rollback to a retained, previously promoted candidate.
   eigenstate verify <dir> [--execute] [--backend interpreter|rust] [--json]

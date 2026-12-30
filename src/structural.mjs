@@ -151,6 +151,7 @@ export function traverseJs(cells, { thresholdKm = 2.0, supportKm = 2.0 } = {}) {
   let total = 0.0;
   let margin = 99.0;
   let skipped = 0;
+  const skippedPairs = [];
   for (let ci = 0; ci < nc; ci += 1) {
     for (let a = start[ci]; a < start[ci + 1]; a += 1) {
       for (let b = a + 1; b < start[ci + 1]; b += 1) {
@@ -171,10 +172,19 @@ export function traverseJs(cells, { thresholdKm = 2.0, supportKm = 2.0 } = {}) {
       } else {
         skipped += 1;
         margin = Math.min(margin, d / supportKm);
+        // What this skip would have contributed had it been evaluated: the
+        // witness's per-probe error, not a claim about it.
+        let contribution = 0.0;
+        for (let a3 = start[ci]; a3 < start[ci + 1]; a3 += 1) {
+          for (let b3 = start[cj]; b3 < start[cj + 1]; b3 += 1) {
+            contribution += pairEnergy(order[a3], order[b3], supportKm);
+          }
+        }
+        skippedPairs.push({ ci, cj, distance_km: d, contribution });
       }
     }
   }
-  return { cells, work, total, margin, skipped };
+  return { cells, work, total, margin, skipped, skippedPairs };
 }
 
 /** The work table the declared space enumerates (`cells: int in [1, 6]`). */
@@ -202,19 +212,23 @@ export function scanLookupJs() {
   let work = 0;
   let found = 0;
   let checksum = 0;
+  const perQuery = [];
   for (let k = 0; k < INDEX_QUERIES; k += 1) {
     const q = indexQuery(k);
     let done = false;
+    let hit = 0;
     for (let i = 0; i < INDEX_ENTRIES && !done; i += 1) {
       work += 1;
       if (indexKey(i) === q) {
         checksum += indexValue(i);
+        hit = indexValue(i);
         found += 1;
         done = true;
       }
     }
+    perQuery.push({ query: q, hit });
   }
-  return { work, found, checksum };
+  return { work, found, checksum, perQuery };
 }
 
 /** Realization B: counting-sort index by `key % buckets`, then scan one bucket. */
@@ -247,21 +261,25 @@ export function indexedLookupJs(buckets) {
   }
   let found = 0;
   let checksum = 0;
+  const perQuery = [];
   for (let k = 0; k < INDEX_QUERIES; k += 1) {
     const q = indexQuery(k);
     const bq = q % buckets;
     work += 1;
     let done = false;
+    let hit = 0;
     for (let j = start[bq]; j < start[bq + 1] && !done; j += 1) {
       work += 1;
       if (indexKey(order[j]) === q) {
         checksum += indexValue(order[j]);
+        hit = indexValue(order[j]);
         found += 1;
         done = true;
       }
     }
+    perQuery.push({ query: q, hit });
   }
-  return { buckets, work, found, checksum };
+  return { buckets, work, found, checksum, perQuery };
 }
 
 /** Work table for the declared bucket counts, plus the scan's own row. */

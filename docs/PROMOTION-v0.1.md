@@ -143,14 +143,24 @@ The callback must execute/check the maps and domain evidence and return a
 own digest covers all other fields. A JSON assertion without that executable
 check is only a hypothesis.
 
-The CLI intentionally does not load arbitrary verifier plugins. It ships
-one named executable verifier, `orbital-elements` (`src/representation.mjs`),
-covering the ARCHITECTURE-v1 Appendix B pair (Cartesian state + RK4 ↔ orbital
-elements + Kepler). Promote such a candidate with
-`promote --witness-verifier orbital-elements`: the verifier recomputes the
-domain samples, the φ round-trip and the analytic/empirical bound from the
-witness itself, and executes the retained elements payload, failing closed on
-any tampered number. A representation candidate promoted without a named
+The CLI intentionally does not load arbitrary verifier plugins. It ships two
+named executable verifiers:
+
+- `orbital-elements` (`src/representation.mjs`) — the ARCHITECTURE-v1 Appendix B
+  pair (Cartesian state + RK4 ↔ orbital elements + Kepler). It recomputes the
+  domain samples, the φ round-trip and the analytic/empirical bound from the
+  witness itself, and executes the retained elements payload.
+- `structural-workload` (`src/structural-witness.mjs`) — the M5 structural
+  realizations (cell partition, hash-bucket index, series-prefix truncation). It
+  rebuilds the declared domain for the member, recomputes every probe, requires
+  the analytic bound to cover the measured differential (the partition bound is
+  Higham's re-association term γ_(n−1)·Σ|t| on top of the exactly-zero skipped
+  terms), and executes the payload to require that the program returns the
+  member the witness claims.
+
+Both fail closed on any tampered number. Promote with
+`promote --witness-verifier orbital-elements` or
+`promote --witness-verifier structural-workload`. A representation candidate promoted without a named
 verifier, with an unknown verifier name, or whose verifier does not return
 `pass`, is refused with:
 
@@ -176,6 +186,11 @@ node bin/eigenstate.mjs promote candidate.json --promotion /tmp/es-promotions \
 node bin/eigenstate.mjs promote elements-candidate.json --promotion /tmp/es-promotions \
   --witness-verifier orbital-elements \
   --by reviewer --reason "Appendix B witness within tolerance over D" --json
+
+# Promote an M5 structural candidate with the structural verifier.
+node bin/eigenstate.mjs promote structural-candidate.json --promotion /tmp/es-promotions \
+  --witness-verifier structural-workload \
+  --by reviewer --reason "structural witness recomputed; payload returns the claimed member" --json
 
 # Restore a retained candidate that was previously promoted.
 node bin/eigenstate.mjs rollback <candidate-id> --promotion /tmp/es-promotions \
@@ -205,19 +220,19 @@ the resulting status, candidate id, current id, and appended entry (or an
 
 ## What remains open
 
-- No structural M5 candidate has been proposed, searched, or shown to beat
-  hand-written candidates. The I4 exit test and its three-workload falsifier are
-  therefore **not** opened by this slice.
+- A structural witness now promotes, but the gate's caveat is unchanged: each
+  structural *family* is author-declared, and the search supplies only the
+  member no author wrote. Promotion records the witness, not a claim that the
+  family was discovered.
 - The executable fixture promotes and rolls back two distinct source
   realizations and compares exact stdout, stderr, and exit status in both the
   interpreter and Rust paths. This closes the mechanical byte-identical
   rollback test, but it is not a real-workload Crucible admission or a claim
   that all language behaviors are preserved.
-- The CLI provides exactly one executable representation verifier
-  (`orbital-elements`, for the Appendix B Cartesian ↔ elements pair, with
-  `tests/representation.test.mjs` as its evidence). No other representation
-  pair has a shipped verifier, arbitrary verifier plugins are not loaded, and
-  there is no automatic Crucible runner integration. Those need real workload
-  evidence, not a plugin that merely returns `pass`.
+- Two verifiers are shipped (`orbital-elements`, `structural-workload`, with
+  `tests/representation.test.mjs` and `tests/structural_witness.test.mjs` as
+  their evidence). No other representation pair has one, arbitrary verifier
+  plugins are not loaded, and there is no automatic Crucible runner integration.
+  Those need real workload evidence, not a plugin that merely returns `pass`.
 - No autonomous evolution, live self-modification, capability-isolated candidate
   execution, or unrestricted representation invention is implemented.
