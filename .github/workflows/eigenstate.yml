@@ -106,7 +106,15 @@ jobs:
           node-version: "22"
       - name: Install dependencies (includes the @rustbin Rust toolchain)
         run: npm ci --ignore-scripts
+      - name: Prove the npm toolchain is the one used by native parity
+        env:
+          EIGENSTATE_RUSTBIN: "1"
+        run: |
+          node bin/eigenstate.mjs doctor | tee /tmp/eigenstate-doctor.txt
+          grep 'via @rustbin' /tmp/eigenstate-doctor.txt
       - name: Interpreter, checker, and native parity tests
+        env:
+          EIGENSTATE_RUSTBIN: "1"
         run: npm test
       - name: Dimension refusal is a compile-time error
         run: |
@@ -115,6 +123,8 @@ jobs:
             exit 1
           fi
       - name: Orbital example compiles to a standalone binary and searches
+        env:
+          EIGENSTATE_RUSTBIN: "1"
         run: |
           node bin/eigenstate.mjs compile examples/orbital_design.es --out /tmp/orbital_eigenstate_bin
           /tmp/orbital_eigenstate_bin

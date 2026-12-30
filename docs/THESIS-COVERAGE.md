@@ -21,8 +21,9 @@ identifying precisely what to retain, replace, introduce and defer."*
 | Command | Result |
 |---|---|
 | `npm ci --ignore-scripts` | 3 packages (`@rustbin` Cargo 1.88.0 + rustc 1.88.0 + rust-std), 0 vulnerabilities |
-| `npm test` (full suite, native parity included) | **470/470 pass** in ~117 s |
-| `npm run test:fast` (no toolchain path) | **323/323 pass** in ~21 s |
+| `npm test` (full suite, native parity included) | **473/473 pass** in ~113 s |
+| `npm run test:fast` (no toolchain path) | **325/325 pass** in ~26 s |
+| `node --test tests/certified_search.test.mjs tests/certified_parity.test.mjs` | **23/23 + 15/15 pass**, including HC4 feasible-point preservation and exact native certificate parity |
 | `npm run --silent cargo -- test --locked --manifest-path legacy/orbit-lab/Cargo.toml` | **22/22 pass** using npm `@rustbin` Cargo 1.88.0 |
 | `npm run crucible` | **PASS** — result parity: interpreter = Eigenstate native = hand-written Rust counterpart; memo parity (per-function hits/misses identical across engines). Representative machine-specific run (2026-12-29): interpreter 2406.0 ms; Eigenstate native 4.52 ms and hand-written Rust 4.11 ms, both including process startup; propagator executions 117 → 18 with `@derive Memo` (interpreter A/B: 4825 → 2406 ms). Timings vary and are observations, not a speedup claim |
 | `node bin/eigenstate.mjs doctor` | interpreter ready, ESIR v0.2.0, C backend ready (cc), native backend ready via `@rustbin`; lowered/refused lists printed from the IR |

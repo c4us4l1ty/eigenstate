@@ -330,6 +330,7 @@ struct EigCert {
     pruned_by_bound: usize,
     pruned_infeasible: usize,
     narrowed: usize,
+    revised: usize,
     status: &'static str,
 }
 fn eig_check_0_energy_fidelity_0(cfg: &EigSpace_orbital, profile: &EigProfile_workstation) -> bool { (energy_drift_relative(cfg.solver, cfg.steps) <= profile.energy_bound) }

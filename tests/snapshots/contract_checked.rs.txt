@@ -83,6 +83,7 @@ struct EigCert {
     pruned_by_bound: usize,
     pruned_infeasible: usize,
     narrowed: usize,
+    revised: usize,
     status: &'static str,
 }
 fn eig_objective_0_0(cfg: &EigSpace_pacing) -> f64 { (step(cfg.rate)) as f64 }

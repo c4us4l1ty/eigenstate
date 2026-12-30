@@ -853,13 +853,19 @@ shortcut would have made it false:
    `floor`/`ceil` stay outside: a step function's interval image is the whole
    line unless the box happens to miss the step, which prunes nothing and
    proves nothing.
-5. **Constraints narrow before they prune.** A box that survived refutation is
-   bisected per dimension and any half whose constraints are definitely false is
-   dropped, up to six halvings per dimension (`narrowBox`). Both engines run the
-   same loop with the same round count, because a different box is a different
-   certificate. This is box consistency; it uses only the forward enclosure and
-   the refutation test above, so it adds no new way to be unsound — and the test
-   that pins it samples the box and requires every feasible point to survive.
+5. **Constraints narrow before they prune.** Two passes run in both engines in
+   the same order. First, HC4-style inverse propagation revises the supported
+   arithmetic comparison predicates over numeric `cfg` variables, constants,
+   unary minus, `+`, `-`, `*`, `/`, and squares (`src/hc4.mjs`). Every inverse
+   result is intersected with the current forward enclosure; an empty
+   intersection proves infeasibility, while an unknown or zero-containing
+   inverse operation leaves that direction unchanged. Second, `narrowBox`
+   bisects each dimension and drops a half whose constraints are definitely
+   false, up to six halvings per dimension. The forward pass uses only the
+   refutation test above, and the inverse pass is covered by sampled
+   feasible-point preservation tests plus exact interpreter/native certificate
+   parity. `narrowed` counts bisection halvings; `revised` counts inverse
+   coordinate tightenings; `pruned_infeasible` counts boxes killed outright.
 6. **Some enclosures are newer than the others.** `exp`, `log`, `sin` and `cos`
    became enclosable in the same slice that moved branch and bound into the
    emitted backend (`src/interval.mjs`). `exp`/`log` are monotone, so the image
@@ -874,15 +880,15 @@ shortcut would have made it false:
 
 | program | space | result |
 |---|---|---|
-| `examples/certified_beam.es` | 2 reals, h³w ≥ 2e-4, minimize h·w | `certified_optimal`, area 0.0043105 at h = 0.21553, w = 0.02, **proven gap ≤ 1e-5**, 81 boxes, 251 exact evaluations, 44 halvings discarded by propagation |
-| bowl, 2 reals, dense feasible set | x² + y² ≤ 4, minimize (x-0.5)² + (y+0.25)² | `certified_optimal`, objective 0 at (0.5, -0.25), **21 boxes**, 71 evaluations |
-| same space, budget 4 | — | `certified_gap` 0.005 with incumbent 0.005; the true optimum is 0 and `inc - gap ≤ 0` holds |
+| `examples/certified_beam.es` | 2 reals, h³w ≥ 2e-4, minimize h·w | `certified_optimal`, area 0.004313802083333333 at h = 0.21569010416666665, w = 0.02, **proven gap 0.000009114583333334064**, 55 boxes, 173 exact evaluations, 13 inverse revisions |
+| bowl, 2 reals, dense feasible set | x² + y² ≤ 4, minimize (x-0.5)² + (y+0.25)² | `certified_optimal`, objective 0 at (0.5, -0.25), **21 boxes**, 71 evaluations, 1 inverse revision |
+| same space, budget 4 | — | `certified_gap` 0.3125 with incumbent 0.3125; the true optimum is 0 and `inc - gap ≤ 0` holds |
 | `x > 2` over `[0, 1]` | — | `proven_infeasible`, 1 box |
 
 For comparison: the beam at resolution 16 is 289 grid points and returns the best
 of those 289 with no statement about the rest; at resolution 100 it is 10 201 and
 still cannot say how far from optimal it is. The certified search does not sample
-a grid at all, and its 335 evaluations are incidental to the proof rather than the
+a grid at all, and its 173 evaluations are incidental to the proof rather than the
 whole of it.
 
 **What is *not* claimed.** Stated here because a proven gap invites over-reading:
@@ -892,18 +898,18 @@ whole of it.
   version, so "certified within 1e-5" is a statement modulo float noise of the
   objective's own evaluation. With tolerances ≫ 1e-12 this is immaterial; it is
   not zero, and it is not hidden.
-- Constraint propagation is **box consistency, not HC4.** A surviving box is
-  narrowed before it is sampled: bisect a dimension, refute a half with the same
-  three-valued test that prunes boxes, keep the other, up to six halvings per
-  dimension (§1.13 rule 6). A half is discarded *only* when a constraint line is
-  definitely false over it, so the narrowed box still contains every feasible
-  point of the original and the guarantee is unchanged — the count moves, not the
-  claim. On the beam that is 109 → 81 boxes and 335 → 251 exact evaluations with
-  the same gap and the same incumbent, and 44 halvings are reported as
-  `narrowed`. What this is *not*: an inverse (HC4-revise) pass, which would narrow
-  in one traversal rather than by halving and would help more on constraints with
-  many variables. That remains future work, and the report distinguishes the two:
-  `narrowed` counts halvings, `pruned_infeasible` counts boxes killed outright.
+- Constraint propagation has two explicitly bounded passes. The forward pass is
+  box consistency: a half is discarded only when a constraint line is definitely
+  false, so every feasible point survives. The inverse pass is HC4-style revision
+  for the arithmetic subset listed in rule 5, not a general solver for every
+  expression. Boolean connectives, profiles, and builtins outside that subset
+  remain on the forward path; strict inequalities are treated conservatively,
+  and zero-containing inverse denominators do not produce a guessed bound. The
+  report distinguishes `narrowed` (bisection halvings), `revised` (inverse
+  coordinate tightenings), and `pruned_infeasible` (boxes killed outright). On
+  the current beam run these are 55 boxes, 173 evaluations, 13 revisions, and a
+  proven gap of 0.000009114583333334064; this is a pruning observation, not a
+  wall-clock speedup claim.
 - **The strategy is no longer the interpreter's alone.** The emitted Rust runs
   the same best-first box search over the same outward-rounded enclosures:
   `src/codegen/rust.mjs` emits the interval arithmetic, the sampler that picks
@@ -912,7 +918,7 @@ whole of it.
   — status, gap, boxes, splits, evaluated, remaining, both prune counts, the
   incumbent's configuration and value, and the claim sentence — and the numbers
   agree exactly, not approximately, on every program in that file including the
-  beam example (109 boxes, 335 evaluations, gap 9.76562500000066e-6).
+  beam example (55 boxes, 173 evaluations, 13 revisions, gap 0.000009114583333334064).
 - The native subset is narrower than the interpreter's, and says so by name.
   A discrete dimension (the emitted enclosure carries real and integer
   coordinates, not variant sets), a second objective, a user function inside the
@@ -1147,7 +1153,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 2. Status lattice | **Done** for printing, and done twice over for refusal-by-name. The refusals are derived from positive capability records (`BACKEND_SUPPORT.lowersKinds`/`inertKinds`/`unreachedKinds`/`expressionKinds`/`structuralKinds`/`refusedKinds`), not a private negative list: a kind with no recorded disposition is **fail-closed-refused** with a default sentence and fails `tests/support_matrix.test.mjs` until classified. Membership in `GRAMMAR_KINDS.expressions` or `.structural` is not itself a pass; synthetic future expression and structural kinds prove that both the walk and matrix stay unclassified until each backend records a decision. The probation rule reads the S1 status lattice entry: a backend does not emit a declaration whose status is `registered` (inert kinds exempt — registering intent is their declared role). `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, and CI asserts the committed file equals the regeneration (M0 slice c). The dead-key test found two rows that had never fired: `Derive` (a `@derive` is a declaration property, never a node kind) and the capitalized `Race`/`Par` keys — the parser produces lowercase kinds, so a checker-admitted race/par statement crashed IR construction ("no mapping for statement kind 'race'") instead of being refused by name. Both fixed: the IR maps race/par (`src/esir-expr.mjs` — the IR describes the whole language), both backends refuse them by name, and the reference interpreter now executes what it admits (`evalStmt` gained the lowercase cases; `runRace`/`runPar` existed all along). |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence; the Crucible still reports counts and times separately without a calibre. No canonical objective is calibrated against measurement or labelled as if it were. `bench/orbital_calibration.mjs` is a separate benchmark-local affine timing calibration with held-out evidence; it does not change the orbital `calibration: "none"` declaration. |
-| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. The interpreter encloses `exp`/`log`/`sin`/`cos` as well; the backend refuses those by name until one enclosure implementation is shared by both (§1.13). Constraints now *narrow* boxes as well as prune them (box consistency, both engines, reported as `narrowed`); HC4 inverse propagation is still missing, as are `floor`/`ceil` enclosures and any gradient-based strategy. |
+| 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. The interpreter encloses `exp`/`log`/`sin`/`cos` as well; the backend refuses those by name until one enclosure implementation is shared by both (§1.13). Constraints now *narrow* boxes as well as prune them in both engines: forward box consistency is reported as `narrowed`, and the supported arithmetic HC4-style inverse pass is reported as `revised` (§1.13). `floor`/`ceil` enclosures and any gradient-based strategy remain absent. |
 | 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
@@ -1192,7 +1198,9 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **470/470 tests**, 200 fuzz
+Measured on this machine at the time of writing: **473/473 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
-`MEMO PARITY`. Those numbers are what this document claims; nothing here claims
-a speedup.
+`MEMO PARITY`. The certified-search suites also require sampled feasible-point
+preservation under inverse propagation and exact interpreter/native certificate
+parity. Those numbers are what this document claims; nothing here claims a
+speedup.

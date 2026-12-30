@@ -25,6 +25,7 @@ import { ESIR_VERSION, buildEsir } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
+import { HC4_ROUNDS } from '../hc4.mjs';
 
 const RUST_KEYWORDS = new Set([
   'as', 'break', 'const', 'continue', 'crate', 'else', 'enum', 'extern',
@@ -912,6 +913,7 @@ export function compileRust(ast, options = {}) {
   // programs that certify (docs/ESIR-v0.2.md §1.13).
   if (searches.some((d) => d.strategy === 'certify')) {
     for (const line of certifyPrelude()) lines.push(line);
+    for (const line of certifyHc4Prelude()) lines.push(line);
     for (const line of certifyHelpers()) lines.push(line);
     lines.push('');
   }
@@ -1703,6 +1705,187 @@ function certifyPrelude() {
   return L;
 }
 
+/**
+ * HC4-style inverse propagation, emitted once for certified searches.
+ *
+ * The neutral node tree is intentional: it keeps the Rust revision algorithm
+ * independent of any one source expression's shape.  Only the small arithmetic
+ * subset accepted by src/hc4.mjs is encoded; all other predicates stay on the
+ * forward-only path.  Unknown/NaN enclosures mean "do not narrow", never
+ * "infeasible".
+ */
+function certifyHc4Prelude() {
+  const L = [];
+  L.push('#[derive(Clone, Copy, Debug)]');
+  L.push('enum EigHc4Node { Num(f64), Var(usize), Neg(usize), Square(usize), Add(usize, usize), Sub(usize, usize), Mul(usize, usize), Div(usize, usize) }');
+  L.push('fn eig_hc4_valid(a: EigIv) -> bool { !a.lo.is_nan() && !a.hi.is_nan() && a.lo <= a.hi }');
+  L.push('fn eig_hc4_eval(nodes: &[EigHc4Node], index: usize, b: &Vec<EigCoord>) -> EigIv {');
+  L.push('    match nodes[index] {');
+  L.push('        EigHc4Node::Num(v) => EigIv::point(v),');
+  L.push('        EigHc4Node::Var(i) => eig_iv_coord(b[i]),');
+  L.push('        EigHc4Node::Neg(a) => eig_iv_neg(eig_hc4_eval(nodes, a, b)),');
+  L.push('        EigHc4Node::Square(a) => eig_iv_square(eig_hc4_eval(nodes, a, b)),');
+  L.push('        EigHc4Node::Add(a, c) => eig_iv_add(eig_hc4_eval(nodes, a, b), eig_hc4_eval(nodes, c, b)),');
+  L.push('        EigHc4Node::Sub(a, c) => eig_iv_sub(eig_hc4_eval(nodes, a, b), eig_hc4_eval(nodes, c, b)),');
+  L.push('        EigHc4Node::Mul(a, c) => eig_iv_mul(eig_hc4_eval(nodes, a, b), eig_hc4_eval(nodes, c, b)),');
+  L.push('        EigHc4Node::Div(a, c) => eig_iv_div(eig_hc4_eval(nodes, a, b), eig_hc4_eval(nodes, c, b)),');
+  L.push('    }');
+  L.push('}');
+  L.push('fn eig_hc4_intersect(a: EigIv, b: EigIv) -> Option<EigIv> {');
+  L.push('    if !eig_hc4_valid(a) || !eig_hc4_valid(b) { return None; }');
+  L.push('    let lo = if a.lo > b.lo { a.lo } else { b.lo };');
+  L.push('    let hi = if a.hi < b.hi { a.hi } else { b.hi };');
+  L.push('    if lo <= hi { Some(EigIv::new(lo, hi)) } else { None }');
+  L.push('}');
+  L.push('fn eig_hc4_has_zero(a: EigIv) -> bool { a.lo <= 0.0 && a.hi >= 0.0 }');
+  L.push('fn eig_hc4_coord_eq(a: EigCoord, b: EigCoord) -> bool {');
+  L.push('    match (a, b) {');
+  L.push('        (EigCoord::Real { lo: al, hi: ah }, EigCoord::Real { lo: bl, hi: bh }) => al == bl && ah == bh,');
+  L.push('        (EigCoord::Int { lo: al, hi: ah }, EigCoord::Int { lo: bl, hi: bh }) => al == bl && ah == bh,');
+  L.push('        _ => false,');
+  L.push('    }');
+  L.push('}');
+  L.push('fn eig_hc4_narrow_coord(c: EigCoord, allowed: EigIv) -> Option<EigCoord> {');
+  L.push('    if !eig_hc4_valid(allowed) { return Some(c); }');
+  L.push('    match c {');
+  L.push('        EigCoord::Real { lo, hi } => {');
+  L.push('            let nlo = if lo > allowed.lo { lo } else { allowed.lo };');
+  L.push('            let nhi = if hi < allowed.hi { hi } else { allowed.hi };');
+  L.push('            if nlo.is_nan() || nhi.is_nan() { return Some(c); }');
+  L.push('            if nlo > nhi { None } else { Some(EigCoord::Real { lo: nlo, hi: nhi }) }');
+  L.push('        }');
+  L.push('        EigCoord::Int { lo, hi } => {');
+  L.push('            if allowed.lo == f64::INFINITY || allowed.hi == f64::NEG_INFINITY { return None; }');
+  L.push('            let mut nlo = lo; let mut nhi = hi;');
+  L.push('            if allowed.lo > lo as f64 {');
+  L.push('                let v = allowed.lo.ceil();');
+  L.push('                if !v.is_finite() || v > i64::MAX as f64 || v < i64::MIN as f64 { return None; }');
+  L.push('                nlo = nlo.max(v as i64);');
+  L.push('            }');
+  L.push('            if allowed.hi < hi as f64 {');
+  L.push('                let v = allowed.hi.floor();');
+  L.push('                if !v.is_finite() || v > i64::MAX as f64 || v < i64::MIN as f64 { return None; }');
+  L.push('                nhi = nhi.min(v as i64);');
+  L.push('            }');
+  L.push('            if nlo > nhi { None } else { Some(EigCoord::Int { lo: nlo, hi: nhi }) }');
+  L.push('        }');
+  L.push('    }');
+  L.push('}');
+  L.push('fn eig_hc4_revise(');
+  L.push('    nodes: &[EigHc4Node], index: usize, allowed: EigIv, b: &mut Vec<EigCoord>,');
+  L.push('    changed: &mut bool, revised: &mut usize,');
+  L.push(') -> bool {');
+  L.push('    if !eig_hc4_valid(allowed) { return true; }');
+  L.push('    let current = eig_hc4_eval(nodes, index, b);');
+  L.push('    if !eig_hc4_valid(current) { return true; }');
+  L.push('    let narrowed = match eig_hc4_intersect(current, allowed) { Some(v) => v, None => return false };');
+  L.push('    match nodes[index] {');
+  L.push('        EigHc4Node::Num(_) => true,');
+  L.push('        EigHc4Node::Var(i) => {');
+  L.push('            let old = b[i];');
+  L.push('            let next = match eig_hc4_narrow_coord(old, narrowed) { Some(v) => v, None => return false };');
+  L.push('            if !eig_hc4_coord_eq(old, next) { b[i] = next; *changed = true; *revised += 1; }');
+  L.push('            true');
+  L.push('        }');
+  L.push('        EigHc4Node::Neg(a) => eig_hc4_revise(nodes, a, eig_iv_neg(narrowed), b, changed, revised),');
+  L.push('        EigHc4Node::Square(a) => {');
+  L.push('            if narrowed.hi < 0.0 { return false; }');
+  L.push('            let x = eig_hc4_eval(nodes, a, b);');
+  L.push('            if !eig_hc4_valid(x) { return true; }');
+  L.push('            let lo_root = if narrowed.lo > 0.0 { narrowed.lo.sqrt() } else { 0.0 };');
+  L.push('            let hi_root = if narrowed.hi > 0.0 { narrowed.hi.sqrt() } else { 0.0 };');
+  L.push('            let next = if x.lo >= 0.0 && narrowed.lo > 0.0 {');
+  L.push('                EigIv::new(lo_root.next_down(), hi_root.next_up())');
+  L.push('            } else if x.hi <= 0.0 && narrowed.lo > 0.0 {');
+  L.push('                EigIv::new((-hi_root).next_down(), (-lo_root).next_up())');
+  L.push('            } else if x.lo >= 0.0 {');
+  L.push('                EigIv::new(0.0, hi_root.next_up())');
+  L.push('            } else if x.hi <= 0.0 {');
+  L.push('                EigIv::new((-hi_root).next_down(), 0.0)');
+  L.push('            } else {');
+  L.push('                EigIv::new((-hi_root).next_down(), hi_root.next_up())');
+  L.push('            };');
+  L.push('            eig_hc4_revise(nodes, a, next, b, changed, revised)');
+  L.push('        }');
+  L.push('        EigHc4Node::Add(..) | EigHc4Node::Sub(..) | EigHc4Node::Mul(..) | EigHc4Node::Div(..) => {');
+  L.push('            let (left_index, right_index) = match nodes[index] {');
+  L.push('                EigHc4Node::Add(a, c) | EigHc4Node::Sub(a, c) | EigHc4Node::Mul(a, c) | EigHc4Node::Div(a, c) => (a, c),');
+  L.push('                _ => unreachable!(),');
+  L.push('            };');
+  L.push('            let a = eig_hc4_eval(nodes, left_index, b);');
+  L.push('            let c = eig_hc4_eval(nodes, right_index, b);');
+  L.push('            if !eig_hc4_valid(a) || !eig_hc4_valid(c) { return true; }');
+  L.push('            let mut left_allowed: Option<EigIv> = None;');
+  L.push('            let mut right_allowed: Option<EigIv> = None;');
+  L.push('            match nodes[index] {');
+  L.push('                EigHc4Node::Add(..) => { left_allowed = Some(eig_iv_sub(narrowed, c)); right_allowed = Some(eig_iv_sub(narrowed, a)); }');
+  L.push('                EigHc4Node::Sub(..) => { left_allowed = Some(eig_iv_add(narrowed, c)); right_allowed = Some(eig_iv_sub(a, narrowed)); }');
+  L.push('                EigHc4Node::Mul(..) => {');
+  L.push('                    left_allowed = if eig_hc4_has_zero(c) { None } else { Some(eig_iv_div(narrowed, c)) };');
+  L.push('                    right_allowed = if eig_hc4_has_zero(a) { None } else { Some(eig_iv_div(narrowed, a)) };');
+  L.push('                }');
+  L.push('                EigHc4Node::Div(..) => {');
+  L.push('                    left_allowed = if eig_hc4_has_zero(c) { None } else { Some(eig_iv_mul(narrowed, c)) };');
+  L.push('                    right_allowed = if eig_hc4_has_zero(narrowed) { None } else { Some(eig_iv_div(a, narrowed)) };');
+  L.push('                }');
+  L.push('                _ => unreachable!(),');
+  L.push('            }');
+  L.push('            if let Some(v) = left_allowed { if !eig_hc4_revise(nodes, left_index, v, b, changed, revised) { return false; } }');
+  L.push('            if let Some(v) = right_allowed { if !eig_hc4_revise(nodes, right_index, v, b, changed, revised) { return false; } }');
+  L.push('            true');
+  L.push('        }');
+  L.push('    }');
+  L.push('}');
+  L.push('fn eig_hc4_relation(a: EigIv, b: EigIv, op: i32) -> i8 {');
+  L.push('    if op == 4 || op == 5 { let eq = eig_iv_eq(a, b); return if op == 5 { eig_tri_not(eq) } else { eq }; }');
+  L.push('    let lower_wins = op == 0 || op == 1;');
+  L.push('    let strict = op == 0 || op == 2;');
+  L.push('    if lower_wins {');
+  L.push('        if if strict { a.hi < b.lo } else { a.hi <= b.lo } { return 1; }');
+  L.push('        if if strict { b.hi <= a.lo } else { b.hi < a.lo } { return 0; }');
+  L.push('    } else {');
+  L.push('        if if strict { a.lo > b.hi } else { a.lo >= b.hi } { return 1; }');
+  L.push('        if if strict { b.lo >= a.hi } else { b.lo > a.hi } { return 0; }');
+  L.push('    }');
+  L.push('    -1');
+  L.push('}');
+  L.push('fn eig_hc4_compare(');
+  L.push('    nodes: &[EigHc4Node], lhs: usize, rhs: usize, op: i32, b: &mut Vec<EigCoord>,');
+  L.push('    changed: &mut bool, revised: &mut usize,');
+  L.push(') -> bool {');
+  L.push('    let a = eig_hc4_eval(nodes, lhs, b);');
+  L.push('    let c = eig_hc4_eval(nodes, rhs, b);');
+  L.push('    if !eig_hc4_valid(a) || !eig_hc4_valid(c) { return true; }');
+  L.push('    let status = eig_hc4_relation(a, c, op);');
+  L.push('    if status == 0 { return false; }');
+  L.push('    if status == 1 || op == 5 { return true; }');
+  L.push('    let mut a_allowed = a; let mut c_allowed = c;');
+  L.push('    match op {');
+  L.push('        0 | 1 => {');
+  L.push('            let ahi = if a.hi < c.hi { a.hi } else { c.hi };');
+  L.push('            let clo = if c.lo > a.lo { c.lo } else { a.lo };');
+  L.push('            if a.lo > ahi || clo > c.hi { return false; }');
+  L.push('            a_allowed = EigIv::new(a.lo, ahi); c_allowed = EigIv::new(clo, c.hi);');
+  L.push('        }');
+  L.push('        2 | 3 => {');
+  L.push('            let alo = if a.lo > c.lo { a.lo } else { c.lo };');
+  L.push('            let chi = if c.hi < a.hi { c.hi } else { a.hi };');
+  L.push('            if alo > a.hi || chi < c.lo { return false; }');
+  L.push('            a_allowed = EigIv::new(alo, a.hi); c_allowed = EigIv::new(c.lo, chi);');
+  L.push('        }');
+  L.push('        4 => {');
+  L.push('            let both = match eig_hc4_intersect(a, c) { Some(v) => v, None => return false };');
+  L.push('            a_allowed = both; c_allowed = both;');
+  L.push('        }');
+  L.push('        _ => return true,');
+  L.push('    }');
+  L.push('    if !eig_hc4_revise(nodes, lhs, a_allowed, b, changed, revised) { return false; }');
+  L.push('    if !eig_hc4_revise(nodes, rhs, c_allowed, b, changed, revised) { return false; }');
+  L.push('    true');
+  L.push('}');
+  return L;
+}
+
 /** The `certified` block a search result carries (src/certify.mjs). */
 function certifyStruct() {
   return [
@@ -1718,6 +1901,7 @@ function certifyStruct() {
     '    pruned_by_bound: usize,',
     '    pruned_infeasible: usize,',
     '    narrowed: usize,',
+    '    revised: usize,',
     '    status: &\'static str,',
     '}',
   ];
@@ -1853,6 +2037,100 @@ function sameIrExpr(a, b) {
   return keysA.every((k) => keysB.includes(k) && sameIrExpr(a[k], b[k]));
 }
 
+// ---------------------------------------------------------------------------
+// HC4 neutral expression encoding
+// ---------------------------------------------------------------------------
+
+const HC4_RELATION_OPCODE = { '<': 0, '<=': 1, '>': 2, '>=': 3, '==': 4, '!=': 5 };
+const HC4_ARITHMETIC = new Set(['+', '-', '*', '/']);
+
+function encodeHc4IrNode(node, dimIndex) {
+  if (!node) return null;
+  switch (node.k) {
+    case 'num': return { kind: 'num', value: Number(node.v) };
+    case 'const': return node.name === 'PI' ? { kind: 'num', value: Math.PI } : null;
+    case 'field': {
+      if (node.obj?.k === 'ident' && node.obj.name === 'cfg' && dimIndex.has(node.name)) {
+        return { kind: 'var', index: dimIndex.get(node.name) };
+      }
+      return null;
+    }
+    case 'cast': return encodeHc4IrNode(node.e, dimIndex);
+    case 'unary': {
+      if (node.op !== '-') return null;
+      const arg = encodeHc4IrNode(node.e, dimIndex);
+      return arg ? { kind: 'neg', arg } : null;
+    }
+    case 'binary': {
+      if (!HC4_ARITHMETIC.has(node.op)) return null;
+      const left = encodeHc4IrNode(node.l, dimIndex);
+      const right = encodeHc4IrNode(node.r, dimIndex);
+      if (!left || !right) return null;
+      if (node.op === '*' && sameIrExpr(node.l, node.r)) return { kind: 'square', arg: left };
+      return { kind: { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[node.op], left, right };
+    }
+    default: return null;
+  }
+}
+
+function flattenHc4Tree(nodes, tree) {
+  if (tree.kind === 'num') {
+    nodes.push({ kind: 'num', value: tree.value });
+    return nodes.length - 1;
+  }
+  if (tree.kind === 'var') {
+    nodes.push({ kind: 'var', index: tree.index });
+    return nodes.length - 1;
+  }
+  if (tree.kind === 'neg' || tree.kind === 'square') {
+    const arg = flattenHc4Tree(nodes, tree.arg);
+    nodes.push({ kind: tree.kind, arg });
+    return nodes.length - 1;
+  }
+  const left = flattenHc4Tree(nodes, tree.left);
+  const right = flattenHc4Tree(nodes, tree.right);
+  nodes.push({ kind: tree.kind, left, right });
+  return nodes.length - 1;
+}
+
+function encodeHc4IrPredicate(node, dimIndex) {
+  if (!node || node.k !== 'binary' || !(node.op in HC4_RELATION_OPCODE)) return null;
+  const lhs = encodeHc4IrNode(node.l, dimIndex);
+  const rhs = encodeHc4IrNode(node.r, dimIndex);
+  if (!lhs || !rhs) return null;
+  const nodes = [];
+  const l = flattenHc4Tree(nodes, lhs);
+  const r = flattenHc4Tree(nodes, rhs);
+  return { nodes, lhs: l, rhs: r, op: node.op };
+}
+
+function collectHc4IrPredicates(decl, constraints, dimIndex) {
+  const out = [];
+  decl.constraints.forEach((cname, ci) => {
+    const c = constraints.get(cname);
+    if (!c) return;
+    c.predicates.forEach((predicate, k) => {
+      const encoded = encodeHc4IrPredicate(predicate, dimIndex);
+      if (encoded) out.push({ ...encoded, ci, k });
+    });
+  });
+  return out;
+}
+
+function rustHc4Node(node) {
+  switch (node.kind) {
+    case 'num': return `EigHc4Node::Num(${f64lit(node.value)})`;
+    case 'var': return `EigHc4Node::Var(${node.index})`;
+    case 'neg': return `EigHc4Node::Neg(${node.arg})`;
+    case 'square': return `EigHc4Node::Square(${node.arg})`;
+    case 'add': return `EigHc4Node::Add(${node.left}, ${node.right})`;
+    case 'sub': return `EigHc4Node::Sub(${node.left}, ${node.right})`;
+    case 'mul': return `EigHc4Node::Mul(${node.left}, ${node.right})`;
+    case 'div': return `EigHc4Node::Div(${node.left}, ${node.right})`;
+    default: throw new Error(`codegen: unknown HC4 node '${node.kind}'`);
+  }
+}
+
 /** The guarantee a run reports, from the status it proved (src/solver.mjs). */
 const CERTIFY_GUARANTEE = {
   certified_optimal: 'certified_optimal_within_tolerance',
@@ -1882,6 +2160,7 @@ function emitCertifySearch(ctx) {
   const where = { space: space.name, dimIndex, profile: profileDeclared, label: `certify search ${idx}` };
   const iv = ivExprGen(where);
   const tri = triExprGen(where);
+  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints, dimIndex);
 
   // Enclosures: the objective, and each constraint check (three-valued).
   L.push(`fn eig_iv_obj_${idx}(b: &Vec<EigCoord>${profParam}) -> EigIv { ${iv(objectives[0].expr)} }`);
@@ -1898,6 +2177,28 @@ function emitCertifySearch(ctx) {
     c.predicates.forEach((_, k) => refutableParts.push(`eig_iv_ck_${idx}_${ci}_${k}(b${profArg}) == 0`));
   });
   L.push(`fn eig_refutable_${idx}(b: &Vec<EigCoord>${profParam}) -> bool { ${refutableParts.length ? refutableParts.join(' || ') : 'false'} }`);
+
+  // Encode only the predicates for which the neutral HC4 subset has an
+  // inverse rule.  The other predicates remain in eig_refutable and the
+  // bisection loop, so their existing behavior is unchanged.
+  if (hc4Predicates.length > 0) {
+    for (const p of hc4Predicates) {
+      L.push(`fn eig_hc4_ck_${idx}_${p.ci}_${p.k}(b: &mut Vec<EigCoord>, changed: &mut bool, revised: &mut usize) -> bool {`);
+      L.push(`    let nodes = vec![${p.nodes.map(rustHc4Node).join(', ')}];`);
+      L.push(`    eig_hc4_compare(&nodes, ${p.lhs}, ${p.rhs}, ${HC4_RELATION_OPCODE[p.op]}, b, changed, revised)`);
+      L.push('}');
+    }
+    L.push(`fn eig_hc4_${idx}(b: &mut Vec<EigCoord>, revised: &mut usize) -> bool {`);
+    L.push(`    for _ in 0..${HC4_ROUNDS}usize {`);
+    L.push('        let mut changed = false;');
+    for (const p of hc4Predicates) {
+      L.push(`        if !eig_hc4_ck_${idx}_${p.ci}_${p.k}(b, &mut changed, revised) { return false; }`);
+    }
+    L.push('        if !changed { break; }');
+    L.push('    }');
+    L.push('    true');
+    L.push('}');
+  }
 
   // Exact evaluation at a sampled point: the same predicate functions the grid
   // path uses, so a feasible-point answer cannot differ between strategies.
@@ -1950,8 +2251,11 @@ function emitCertifySearch(ctx) {
   // in both engines or the certificates differ, and a certificate that differs
   // is not a proof of the same thing.
   const narrowRounds = refutableParts.length > 0 ? 6 : 0;
-  L.push(`fn eig_narrow_${idx}(b: &Vec<EigCoord>${profParam}, narrowed: &mut usize) -> Option<Vec<EigCoord>> {`);
+  L.push(`fn eig_narrow_${idx}(b: &Vec<EigCoord>${profParam}, narrowed: &mut usize, revised: &mut usize) -> Option<Vec<EigCoord>> {`);
   L.push('    let mut cur = b.clone();');
+  if (hc4Predicates.length > 0) {
+    L.push(`    if !eig_hc4_${idx}(&mut cur, revised) { return None; }`);
+  }
   L.push('    for i in 0..cur.len() {');
   L.push(`        for _ in 0..${narrowRounds}usize {`);
   L.push('            let parts = match eig_split_at(&cur, i) { Some(p) => p, None => break };');
@@ -1984,21 +2288,28 @@ function emitCertifySearch(ctx) {
   L.push('    let mut pruned_infeasible: usize = 0;');
   L.push('    let mut exhausted = false;');
   L.push('    let mut narrowed: usize = 0;');
+  L.push('    let mut revised: usize = 0;');
   L.push(`    let mut incumbent: Option<(${structName}, f64)> = None;`);
   L.push(`    let root_raw = eig_initial_box_${idx}();`);
-  L.push(`    let root = match eig_narrow_${idx}(&root_raw${profArg}, &mut narrowed) { Some(b) => b, None => root_raw.clone() };`);
-  L.push('    for vals in eig_sample_values(&root, 12) {');
-  L.push(`        let cfg = eig_cfg_${idx}(&vals);`);
-  L.push(`        if let Err(e) = eig_consider_${idx}(&cfg${profArg}, &mut evaluated, &mut incumbent, sign) {`);
-  L.push('            return (None, evaluated, 0, Vec::new(), Some(e), None);');
-  L.push('        }');
-  L.push('    }');
   L.push('    let mut heap = EigHeap::new();');
   L.push('    let mut arena: Vec<(Vec<EigCoord>, f64)> = Vec::new();');
-  L.push('    if !root.iter().all(|c| eig_settled(*c)) {');
-  L.push(`        let (upper, floor) = eig_bounds_${idx}(&root${profArg}, sign);`);
-  L.push('        arena.push((root.clone(), upper));');
-  L.push('        heap.push(floor, 0);');
+  L.push('    let mut root = root_raw.clone();');
+  L.push(`    let root_ok = match eig_narrow_${idx}(&root_raw${profArg}, &mut narrowed, &mut revised) {`);
+  L.push('        Some(b) => { root = b; true },');
+  L.push('        None => false,');
+  L.push('    };');
+  L.push('    if root_ok {');
+  L.push('        for vals in eig_sample_values(&root, 12) {');
+  L.push(`            let cfg = eig_cfg_${idx}(&vals);`);
+  L.push(`            if let Err(e) = eig_consider_${idx}(&cfg${profArg}, &mut evaluated, &mut incumbent, sign) {`);
+  L.push('                return (None, evaluated, 0, Vec::new(), Some(e), None);');
+  L.push('            }');
+  L.push('        }');
+  L.push('        if !root.iter().all(|c| eig_settled(*c)) {');
+  L.push(`            let (upper, floor) = eig_bounds_${idx}(&root${profArg}, sign);`);
+  L.push('            arena.push((root.clone(), upper));');
+  L.push('            heap.push(floor, 0);');
+  L.push('        }');
   L.push('    }');
   L.push('    while heap.size() > 0 {');
   L.push('        let inc_value = incumbent.as_ref().map(|(_, v)| *v);');
@@ -2018,7 +2329,7 @@ function emitCertifySearch(ctx) {
   L.push('        for child in [children.0, children.1] {');
   L.push('            boxes += 1;');
   L.push('            splits += 1;');
-  L.push(`            let child = match eig_narrow_${idx}(&child${profArg}, &mut narrowed) {`);
+  L.push(`            let child = match eig_narrow_${idx}(&child${profArg}, &mut narrowed, &mut revised) {`);
   L.push('                Some(b) => b,');
   L.push('                None => { pruned_infeasible += 1; continue; }');
   L.push('            };');
@@ -2044,7 +2355,7 @@ function emitCertifySearch(ctx) {
   L.push(`        budget: ${budget}usize,`);
   L.push('        gap, boxes, splits, evaluated,');
   L.push('        remaining: heap.size(),');
-  L.push('        pruned_by_bound, pruned_infeasible, narrowed, status,');
+  L.push('        pruned_by_bound, pruned_infeasible, narrowed, revised, status,');
   L.push('    };');
   L.push('    let mut scored: Vec<(' + structName + ', [f64; ' + N + '])> = Vec::new();');
   L.push('    if let Some((cfg, v)) = incumbent { scored.push((cfg, [v])); }');
@@ -2097,6 +2408,7 @@ function certifyRecordJson(idx, objectiveName, direction) {
   L.push('    s.push_str(&format!("\\"pruned_by_bound\\":{},", c.pruned_by_bound));');
   L.push('    s.push_str(&format!("\\"pruned_infeasible\\":{},", c.pruned_infeasible));');
   L.push('    s.push_str(&format!("\\"narrowed\\":{},", c.narrowed));');
+  L.push('    s.push_str(&format!("\\"revised\\":{},", c.revised));');
   L.push('    s.push_str(&format!("\\"status\\":\\"{}\\",", c.status));');
   L.push(`    s.push_str("\\"objective\\":\\"${escString(objectiveName)}\\",");`);
   L.push(`    s.push_str("\\"direction\\":\\"${direction}\\",");`);

@@ -193,6 +193,23 @@ for (const [name, src] of Object.entries(PROGRAMS)) {
   });
 }
 
+test('certify parity: HC4 inverse propagation is active in both engines', async () => {
+  assert.ok(toolchain, 'no rustc found');
+  const src = `
+    space s { x: real in [0.0, 1.0] }
+    constraint lower { 2.0 * cfg.x >= 1.0 }
+    eigenstate {
+      space s subject to [lower]
+      minimize cfg.x as value
+      strategy certify 0.0001
+      mode one
+    }`;
+  const { interp, native } = await both(src);
+  assert.ok(interp.certified.revised > 0, 'the interpreter inverse pass must fire');
+  assert.ok(native.certified.revised > 0, 'the native inverse pass must fire');
+  assert.deepEqual(shared(native), shared(interp));
+});
+
 test('certify parity: a non-finite objective refuses the search on both engines', async () => {
   assert.ok(toolchain, 'no rustc found');
   const src = `

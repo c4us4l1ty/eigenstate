@@ -109,6 +109,7 @@ struct EigCert {
     pruned_by_bound: usize,
     pruned_infeasible: usize,
     narrowed: usize,
+    revised: usize,
     status: &'static str,
 }
 fn eig_check_0_fast_enough_0(cfg: &EigSpace_cruise) -> bool { ((cfg.distance / cfg.time) >= 1.0f64) }

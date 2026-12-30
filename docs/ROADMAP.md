@@ -798,7 +798,7 @@ finished search.
   name (`compile --support` lists it) rather than emitting a grid search the
   source did not ask for.
 
-**Measured.** `examples/certified_beam.es` — minimise the section area `h·w`
+**Historical measurements from this entry.** `examples/certified_beam.es` — minimise the section area `h·w`
 subject to `h³w ≥ 2e-4` — certifies area `0.0043105` at `h = 0.21553, w = 0.02`
 with a **proven gap ≤ 1e-5**, in 109 boxes and 335 exact evaluations. The
 analytic optimum is `h = 0.01^(1/3) = 0.215443`, `area = 0.0043088`; the
@@ -811,7 +811,9 @@ A dense-feasible-disk bowl certifies a zero objective at exactly `(0.5, -0.25)`
 in **21 boxes**. A `budget 4` run on the same space reports `certified_gap`
 0.005 with incumbent 0.005, and the true optimum 0 satisfies `inc - gap ≤ 0` —
 the bound is honest even when the search is not finished. `x > 2` over `[0, 1]`
-is `proven_infeasible` in one box.
+is `proven_infeasible` in one box. These earlier beam and budget figures are
+retained as history; the dated HC4 result below supersedes them for the current
+certificate.
 
 Suite: 169/169 (was 154). Fuzz seeds 1-250: 0 divergences. Crucible PASS.
 
@@ -1031,6 +1033,22 @@ grant passed as an argument, revocation, and any backend that emits a scope body
 
 Suite: 408/408, fuzz 5/5, Crucible PASS (native 4.07 ms vs interpreter 2.10 s).
 
+### 2026-12-29 (later) — HC4 inverse constraint propagation
+
+The earlier box-consistency item is now implemented in both engines for the
+bounded arithmetic comparison subset in `src/hc4.mjs`: numeric `cfg` variables,
+constants, unary minus, `+`, `-`, `*`, `/`, and squares. Unsupported boolean,
+profile, and builtin forms stay on the forward path. `narrowed` still counts
+bisection halvings; `revised` counts inverse coordinate tightenings. The current
+beam run is 55 boxes, 173 exact evaluations, 13 revisions, and a proven gap of
+0.000009114583333334064; `tests/certified_parity.test.mjs` requires the
+interpreter and emitted Rust certificates to agree exactly. The same bowl with
+budget 4 reports `certified_gap` 0.3125 with incumbent 0.3125; `x > 2` over
+`[0, 1]` remains `proven_infeasible` in one box. This is a pruning improvement,
+not a measured wall-clock speedup or a general proof for arbitrary expressions.
+The next inverse-rule extensions are additional builtin enclosures
+and a shared native transcendental enclosure, not a claim of open-ended evolution.
+
 ## Working order
 
 **Now:** M0 and the pilot-scoped M1 contract are complete. Typed per-candidate, per-case, aggregate, and input outcomes are covered, and a direct Rust-only control has begun with one parity-checked Kepler case. Run the parity check on Rust 1.83 CI, then assess what the declaration/report workflow actually improves versus ordinary Rust before broadening the orbital suite or adding the Helicity frame ladder. Keep frame/profile/Pareto work tied to existing transforms and real comparable measurements. The unimplemented 4,000-light-year path (M5), extra backends (M6), and governed evolution (M7) remain later work.
@@ -1050,7 +1068,8 @@ and the interpreter encloses `exp`/`log`/`sin`/`cos` (the backend refuses those
 by name until one enclosure implementation is shared, because two libms would
 mean two different "proven" gaps); constraints now narrow boxes as well as
 pruning them (box consistency, both engines, reported as `narrowed`) — HC4
-inverse propagation is the next step on that axis, not a gap in the claim; (b) a
+inverse propagation is now implemented for the supported arithmetic subset in
+both engines, with unsupported forms still on the forward path; (b) a
 backend that is not Rust, now that the IR is actually sufficient — **the first
 one exists**: `src/codegen/c.mjs` emits C99 for the grid path from `ir.module`
 alone and refuses the rest by name, with `tests/backend_conformance.test.mjs` as

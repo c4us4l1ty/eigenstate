@@ -165,8 +165,12 @@ test('certify: an optimum on a constraint boundary is found and certified', asyn
       mode one
     }`);
   assert.equal(es.certified.status, 'certified_optimal');
-  assert.equal(es.eigenstates[0].config.x, 0.5);
-  assert.equal(es.eigenstates[0].objective, 0.5);
+  // Inverse narrowing changes the sample locations, so the incumbent need not
+  // be the old bisection midpoint.  It must still be a feasible point within
+  // the declared certificate tolerance; native parity checks the exact value.
+  const x = es.eigenstates[0].config.x;
+  assert.ok(x >= 0.5 && x <= 0.5001, `boundary incumbent was ${x}`);
+  assert.equal(es.eigenstates[0].objective, x);
 });
 
 test('certify: a maximization is certified in its own direction', async () => {
@@ -551,7 +555,8 @@ test('certify: narrowing is used, counted, and does not change what is proven', 
       mode one
     }`);
   assert.equal(es.certified.status, 'certified_optimal');
-  assert.ok(es.certified.narrowed > 0, 'the constraint should narrow boxes before they are sampled');
+  assert.ok(es.certified.narrowed + es.certified.revised > 0,
+    'the constraint should narrow boxes before they are sampled (by bisection or inverse propagation)');
   assert.ok(es.certified.gap <= 1e-5);
   // The reported point is still a real evaluation, and it still satisfies the
   // constraint that narrowed the boxes around it.
@@ -564,4 +569,65 @@ test('certify: narrowing is used, counted, and does not change what is proven', 
     space s { x: real in [0.0, 1.0] }
     eigenstate { space s minimize (cfg.x - 0.25) * (cfg.x - 0.25) as err strategy certify 0.0001 mode one }`);
   assert.equal(bare.certified.narrowed, 0);
+});
+
+test('certify: HC4 inverse propagation preserves sampled feasible points', async () => {
+  const { encodeAstPredicate, hc4Box } = await import('../src/hc4.mjs');
+  const cases = [
+    { expr: 'cfg.x + cfg.y >= 1.5', exact: (x, y) => x + y >= 1.5 },
+    { expr: '2.0 * cfg.x >= 1.0', exact: (x) => 2 * x >= 1 },
+    { expr: 'cfg.x * cfg.x >= 0.25', exact: (x) => x * x >= 0.25 },
+    { expr: 'cfg.x - cfg.y <= 0.25', exact: (x, y) => x - y <= 0.25 },
+    { expr: 'cfg.x / (cfg.y + 2.0) <= 0.5', exact: (x, y) => x / (y + 2) <= 0.5 },
+  ];
+  const rand = lcg(20261230);
+  let revisions = 0;
+  for (const { expr, exact } of cases) {
+    const ast = parse(`
+      space s { x: real in [-1.0, 1.0] y: real in [-1.0, 1.0] }
+      constraint c { ${expr} }
+      eigenstate { space s subject to [c] minimize cfg.x as e strategy certify 0.01 mode one }`);
+    const dims = ast.decls.find((d) => d.kind === 'Space').dims;
+    const predicate = encodeAstPredicate(ast.decls.find((d) => d.kind === 'Constraint').body[0], dims);
+    assert.ok(predicate, `HC4 should encode ${expr}`);
+    for (let trial = 0; trial < 12; trial++) {
+      const x0 = -1 + rand() * 2;
+      const x1 = x0 + rand() * (1 - x0);
+      const y0 = -1 + rand() * 2;
+      const y1 = y0 + rand() * (1 - y0);
+      const box = [
+        { kind: 'real', lo: x0, hi: x1 },
+        { kind: 'real', lo: y0, hi: y1 },
+      ];
+      const result = hc4Box(box, [predicate], dims);
+      revisions += result.revised;
+      for (let i = 0; i <= 8; i++) {
+        for (let j = 0; j <= 8; j++) {
+          const x = i === 0 ? x0 : i === 8 ? x1 : x0 + (x1 - x0) * i / 8;
+          const y = j === 0 ? y0 : j === 8 ? y1 : y0 + (y1 - y0) * j / 8;
+          if (!exact(x, y)) continue;
+          if (result.box === null) assert.fail(`HC4 proved ${expr} infeasible but sampled (${x}, ${y}) is feasible`);
+          assert.ok(x >= result.box[0].lo && x <= result.box[0].hi
+            && y >= result.box[1].lo && y <= result.box[1].hi,
+          `HC4 lost feasible point (${x}, ${y}) for ${expr}`);
+        }
+      }
+    }
+  }
+  assert.ok(revisions > 0, 'the inverse pass must actually tighten at least one coordinate');
+});
+
+test('certify: HC4 inverse propagation is active in a real search', async () => {
+  const es = await run(`
+    space s { x: real in [0.0, 1.0] }
+    constraint lower { 2.0 * cfg.x >= 1.0 }
+    eigenstate {
+      space s subject to [lower]
+      minimize cfg.x as value
+      strategy certify 0.0001
+      mode one
+    }`);
+  assert.equal(es.certified.status, 'certified_optimal');
+  assert.ok(es.certified.revised > 0, 'the arithmetic inverse pass should narrow the root box');
+  assert.ok(es.eigenstates[0].config.x >= 0.5);
 });

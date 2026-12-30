@@ -89,6 +89,7 @@ struct EigCert {
     pruned_by_bound: usize,
     pruned_infeasible: usize,
     narrowed: usize,
+    revised: usize,
     status: &'static str,
 }
 fn eig_check_0_stiff_0(cfg: &EigSpace_plate, profile: &EigProfile_bench) -> bool { ((((cfg.thickness * cfg.thickness) * cfg.thickness) * cfg.width) >= 0.001f64) }

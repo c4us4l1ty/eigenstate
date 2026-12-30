@@ -113,8 +113,8 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration (470 tests)
-npm run test:fast    # everything that needs no Rust toolchain (~21 s)
+npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration (473 tests)
+npm run test:fast    # everything that needs no Rust toolchain (~26 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents
 node bin/eigenstate.mjs check examples/orbital_design.es --json   # codes, lines, fixes, lowerability
@@ -203,10 +203,14 @@ space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
 an honest `certified_gap` when its budget runs out, instead of ranking a sample
 and calling it optimal. Example: `examples/certified_beam.es`.
 
-Constraints narrow a box before anything is sampled in it — bisect a dimension,
-drop a half the constraints have already refuted, keep the other — so a boundary
-optimum costs fewer boxes (the beam example: 109 boxes and 335 evaluations
-before, 81 and 251 after, same gap, same incumbent, 44 halvings reported).
+Constraints narrow a box before anything is sampled in it. A forward pass bisects
+a dimension and drops a half the constraints have already refuted; a separate
+HC4-style inverse pass revises the supported arithmetic comparison predicates in
+both engines. On the current `examples/certified_beam.es` run, the certificate is
+55 boxes and 173 exact evaluations with 13 inverse revisions (`revised`), while
+`narrowed` continues to count bisection halvings. The reported incumbent and
+proven gap are observations of this run, not a claim of speedup over hand-written
+Rust.
 
 All three run in both engines, and the certified one proves the *same* bound:
 the generated Rust carries its own outward-rounded interval arithmetic, the same
