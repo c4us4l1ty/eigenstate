@@ -83,6 +83,7 @@ const EXPECTED = {
   'crypto.es': { ok: true, lowers: true },
   'memory.es': { ok: true, lowers: true },
   'simulation.es': { ok: true, lowers: true },
+  'cognition.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.

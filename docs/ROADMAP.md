@@ -166,8 +166,21 @@ flowchart LR
    floating-point operation order exactly). Parity pass at
    default/small (sandbox, `--runs 3`: small build 340,640 bytes,
    median 2.98 ms vs counterpart 2.01 ms). Corpus is now 10
-   workloads. Full ARCH §13 expansion (concurrency, cognition) and
-   the budget work remain.
+   workloads. *Expanded again 2026-12-30:* + `cognition-perceptron`
+   (LMS linear learner over a fixed two-cluster synthetic task —
+   16 train / 8 held-out points, signal in the first four features,
+   two distractors — searched over (epochs, features); executable
+   bars are a perfect 16/16 train fit and >= 7/8 held-out. Measured:
+   two features ceiling at 14/16 train at every epoch count; four
+   features fit perfectly from epoch 1 (held-out 8/8 at epoch 1,
+   eroding to 7/8 thereafter); six features also fit perfectly but
+   never exceed 7/8 held-out at 1.5x the per-epoch work — winner
+   {epochs:1, features:f4} at work 64, 24/36 admissible; hand-Rust
+   counterpart mirrors the trainer exactly). Parity pass at
+   default/small (sandbox, `--runs 3`: small build 344,736 bytes,
+   median 2.72 ms vs counterpart 2.34 ms). Corpus is now 11
+   workloads. Full ARCH §13 expansion (concurrency) and the budget
+   work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
