@@ -152,9 +152,22 @@ flowchart LR
    ij-only admissible set 3/6; hand-Rust counterpart mirrors the
    touch sequence exactly). Parity pass at default/small (sandbox,
    `--runs 3`: small build 344,736 bytes, median 4.61 ms vs
-   counterpart 3.64 ms). Corpus is now 9 workloads. Full ARCH §13
-   expansion (concurrency, cognition, simulation) and the budget
-   work remain.
+   counterpart 3.64 ms). Corpus is now 9 workloads. *Expanded again
+   2026-12-30:* + `simulation-diffusion` (explicit heat diffusion on
+   an 8x8 grid to fixed physical time T = 1.2, searched over step
+   count; the executable constraint is pointwise fidelity to an
+   in-program fine-step reference field within profile tolerance
+   0.008 — measured first: a blow-up check would be vacuous on this
+   smooth bump at this T (final max |u| < 0.40 at every step count,
+   coarse included), so accuracy, not stability, is the binding
+   constraint; deviation falls monotonically 0.171 -> 0.0017 over
+   steps 2..24, winner {steps:9} at work 324, 12/17 sampled
+   admissible; hand-Rust counterpart mirrors the update and its
+   floating-point operation order exactly). Parity pass at
+   default/small (sandbox, `--runs 3`: small build 340,640 bytes,
+   median 2.98 ms vs counterpart 2.01 ms). Corpus is now 10
+   workloads. Full ARCH §13 expansion (concurrency, cognition) and
+   the budget work remain.
    *Unblocks:* every magnitude claim in the ambition.
 2. **F6 — Effect totality (M0/M4 support; regime B).** Checker-derived
    effect sets per transform (`f : A → B ! ℰ`); gated calls must be ⊆
