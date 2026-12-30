@@ -168,6 +168,20 @@ flowchart LR
 5. **F5 — CEGIS spike (research label; M5-adjacent).** Discharge refutations
    (`ES0406`) become narrowing constraints for the next candidate space.
    Demote to a research note if node counts don’t fall.
+   *Status:* spike landed 2026-12-30 and **passes its exit test**
+   (`src/cegis.mjs` + `tests/cegis.test.mjs` + `bench/cegis_spike.mjs` /
+   `npm run cegis:spike`): partitioned discharge of the spike law
+   (`x + y <= 12` over [0,10]²) yields 85 refuted / 67 proved / 104 open
+   leaf boxes at a 256 cap; feeding the refuted boxes back as exclusions
+   evaluates strictly fewer candidates to the identical admitted result —
+   resolution 16: considered 289 → 198 (91 skipped, all law-inadmissible),
+   resolution 32: 1089 → 738 (351 skipped); admissible counts and winners
+   unchanged at both resolutions, narrowing shown in the evidence record
+   (`narrowing: {refutedBoxes, skippedConfigurations, boxes}`). Opt-in via
+   `evaluateProgram(ast, { excludeBoxes })` only — no syntax, default path
+   and native parity untouched; `certify` refuses the option by name.
+   Remaining outside the spike: a language-level way to request narrowing,
+   and narrowing for certify searches (certify prunes internally already).
 6. **F4 — Evolution loop, meta-evolution L1 (M6 first evidence; regime C).**
    Fixed population rules over `.es` candidates; typed variation operators;
    admission via the existing promotion journal; kill reasons logged;
