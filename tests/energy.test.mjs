@@ -285,10 +285,16 @@ test('energy CLI: no counter on the host is a refusal that prints what it probed
     { [ENERGY_ROOT_ENV]: '' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /ENERGY UNMEASURABLE/);
-  assert.match(result.stderr, /\/sys\/class\/powercap: missing/);
-  assert.match(result.stderr, /\/sys\/class\/hwmon: missing/);
   assert.match(result.stderr, /no joules are reported/);
   assert.match(result.stderr, new RegExp(ENERGY_ROOT_ENV));
+  // Every path the probe reports is named in the refusal. The expectations come
+  // from the probe itself rather than from a hardcoded list: a CI runner may have
+  // an `hwmon` tree (or not), and the claim under test is "the refusal shows the
+  // search", not "this host looks like the sandbox this was written on".
+  for (const entry of hostProbe.probed) {
+    assert.ok(result.stderr.includes(`${entry.path}: ${entry.status}`),
+      `the refusal must name ${entry.path} with its status ${entry.status}:\n${result.stderr}`);
+  }
 });
 
 test('energy CLI: without --energy nothing about energy is claimed', () => {
