@@ -33,10 +33,11 @@ import { join } from 'node:path';
 
 import { indexWorkTable, scanLookupJs } from '../src/structural.mjs';
 import {
-  BUCKETS, DEFAULT_SEED, MEMBERS, OPERATORS, ROLES, SEED_GENOMES, UNIFORM_POLICY,
+  BUCKETS, CONTRACT, DEFAULT_SEED, MEMBERS, OPERATORS, ROLES, SEED_GENOMES, UNIFORM_POLICY,
   applyOperator, evaluateStructuralGenome, renderStructuralGenome, roleOf,
   runStructuralEvolution, workOf,
 } from '../bench/evolution_structural.mjs';
+import { contractDigest } from '../src/meta.mjs';
 
 const work = mkdtempSync(join(tmpdir(), 'es-structural-landscape-'));
 test.after(() => rmSync(work, { recursive: true, force: true }));
@@ -132,6 +133,11 @@ test('structural landscape: the loop reaches the interior optimum from the autho
   const report = await runStructuralEvolution({ journalDir: dir });
   try {
     assert.deepEqual([...SEED_GENOMES].map((g) => g.member), ['b8', 'b16']);
+    // The report carries the contract the loop ran under, and it is the same
+    // object (same digest) an L3 run starts from — so L3 extends this loop's
+    // contract instead of restating one that could drift from it.
+    assert.equal(report.contract.digest, contractDigest(CONTRACT));
+    assert.equal(report.contract.fitness_ordering.kind, 'ascending_work');
     assert.equal(report.incumbent.work, 352);
     assert.equal(report.incumbent.genome.member, 'b32');
     // The optimum is not something the author wrote down.

@@ -93,6 +93,25 @@ export const SEED_GENOMES = Object.freeze([
 
 export const UNIFORM_POLICY = Object.freeze([1, 1, 1]);
 
+/**
+ * The search contract this loop runs under, as data.
+ *
+ * L1 and L2 hold these five fields fixed — that is what makes their claims
+ * comparable across runs — and L3 (`bench/evolution_l3.mjs`) is the layer that
+ * may vary the two gated ones, only through `src/meta.mjs`. The contract is
+ * exported so an L3 run starts from *this* object and its digest, not from a
+ * copy of it that could drift from the loop it claims to extend: the report
+ * below carries `contract.digest`, and `tests/meta.test.mjs` checks that the
+ * digest an L3 run starts from is the one this loop's report carries.
+ */
+export const CONTRACT = Object.freeze({
+  objective: 'counted_work',
+  fitness_ordering: Object.freeze({ kind: 'ascending_work' }),
+  admissible_set: 'answers equal the reference scan and work equals the model row',
+  admission_rule: 'strictly_better_than_incumbent',
+  seeds: Object.freeze(SEED_GENOMES.map((g) => `${g.scheme}:${g.member}`)),
+});
+
 /** Counted work per genome, straight from the M5 model. */
 const WORK = (() => {
   const table = indexWorkTable();
@@ -228,7 +247,7 @@ function drawOperator(weights, rand) {
   return OPERATORS[OPERATORS.length - 1];
 }
 
-function genomeKey(genome) {
+export function genomeKey(genome) {
   return `${genome.scheme}:${genome.scheme === 'index' ? genome.member : '-'}`;
 }
 
@@ -442,6 +461,7 @@ export async function runStructuralEvolution({
     label: LABEL,
     finite: true,
     landscape: 'structural-index',
+    contract: { digest: recordDigest(CONTRACT), ...CONTRACT },
     config: {
       generations, populationSize, offspringPerParent, maxEvaluations, seed,
       roles: [...ROLES],
