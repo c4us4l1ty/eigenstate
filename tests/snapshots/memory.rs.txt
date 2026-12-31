@@ -5,6 +5,28 @@
 #[derive(Debug, Clone)]
 struct EigSpace_locality { tile: &'static str, order: &'static str }
 
+thread_local! {
+    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+}
+fn eig_thermo_charge(site: usize, bits: u64) {
+    EIG_THERMO.with(|c| {
+        let mut v = c.get();
+        if site == 6 { v[6] += 1; } else {
+            v[site] += bits; v[site + 3] += 1;
+        }
+        c.set(v);
+    });
+}
+fn eig_print_thermo_stats() {
+    EIG_THERMO.with(|c| {
+        let v = c.get();
+        let b = "{";
+        let e = "}";
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+    });
+}
+
 fn tile_h_of(tile: &'static str) -> i64 {
     if (tile == "block4") {
         return 4i64;
@@ -53,8 +75,11 @@ fn touch(st0: [i64; 129], addr: i64) -> [i64; 129] {
         return st;
     }
     { let __es_i = set; let __es_v = tag; eig_index_set(&mut st, __es_i, __es_v); }
+    eig_thermo_charge(1, 64u64);
     { let __es_i = (64i64 + set); let __es_v = 1i64; eig_index_set(&mut st, __es_i, __es_v); }
+    eig_thermo_charge(1, 64u64);
     { let __es_i = 128i64; let __es_v = (eig_index_get(&st, 128i64) + 1i64); eig_index_set(&mut st, __es_i, __es_v); }
+    eig_thermo_charge(1, 64u64);
     return st;
 }
 
@@ -65,41 +90,64 @@ fn misses(tile: &'static str, order: &'static str) -> i64 {
     let mut bi: i64 = 0i64;
     while (bi < 16i64) {
         let mut bj: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (bj < 16i64) {
             if (order == "ij") {
                 let mut i: i64 = bi;
+                eig_thermo_charge(2, 64u64);
                 while (i < (bi + th)) {
                     let mut j: i64 = bj;
+                    eig_thermo_charge(2, 64u64);
                     while (j < (bj + tw)) {
                         st = touch(st, ((i * 16i64) + j));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((clamp16((i - 1i64)) * 16i64) + j));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((clamp16((i + 1i64)) * 16i64) + j));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((i * 16i64) + clamp16((j - 1i64))));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((i * 16i64) + clamp16((j + 1i64))));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((256i64 + (i * 16i64)) + j));
+                        eig_thermo_charge(0, 8256u64);
                         j = (j + 1i64);
+                        eig_thermo_charge(0, 64u64);
                     }
                     i = (i + 1i64);
+                    eig_thermo_charge(0, 64u64);
                 }
             } else {
                 let mut j: i64 = bj;
+                eig_thermo_charge(2, 64u64);
                 while (j < (bj + tw)) {
                     let mut i: i64 = bi;
+                    eig_thermo_charge(2, 64u64);
                     while (i < (bi + th)) {
                         st = touch(st, ((i * 16i64) + j));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((clamp16((i - 1i64)) * 16i64) + j));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((clamp16((i + 1i64)) * 16i64) + j));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((i * 16i64) + clamp16((j - 1i64))));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((i * 16i64) + clamp16((j + 1i64))));
+                        eig_thermo_charge(0, 8256u64);
                         st = touch(st, ((256i64 + (i * 16i64)) + j));
+                        eig_thermo_charge(0, 8256u64);
                         i = (i + 1i64);
+                        eig_thermo_charge(0, 64u64);
                     }
                     j = (j + 1i64);
+                    eig_thermo_charge(0, 64u64);
                 }
             }
             bj = (bj + tw);
+            eig_thermo_charge(0, 64u64);
         }
         bi = (bi + th);
+        eig_thermo_charge(0, 64u64);
     }
     return eig_index_get(&st, 128i64);
 }
@@ -109,7 +157,9 @@ fn stencil_sum(b: [i64; 256]) -> i64 {
     let mut k: i64 = 0i64;
     while (k < 256i64) {
         total = (total + ((k + 1i64) * eig_index_get(&b, k)));
+        eig_thermo_charge(0, 64u64);
         k = (k + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return total;
 }
@@ -125,31 +175,44 @@ fn stenciled(tile: &'static str, order: &'static str) -> [i64; 256] {
     let mut bi: i64 = 0i64;
     while (bi < 16i64) {
         let mut bj: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (bj < 16i64) {
             if (order == "ij") {
                 let mut i: i64 = bi;
+                eig_thermo_charge(2, 64u64);
                 while (i < (bi + th)) {
                     let mut j: i64 = bj;
+                    eig_thermo_charge(2, 64u64);
                     while (j < (bj + tw)) {
                         { let __es_i = ((i * 16i64) + j); let __es_v = stencil_val(i, j); eig_index_set(&mut b, __es_i, __es_v); }
+                        eig_thermo_charge(1, 64u64);
                         j = (j + 1i64);
+                        eig_thermo_charge(0, 64u64);
                     }
                     i = (i + 1i64);
+                    eig_thermo_charge(0, 64u64);
                 }
             } else {
                 let mut j: i64 = bj;
+                eig_thermo_charge(2, 64u64);
                 while (j < (bj + tw)) {
                     let mut i: i64 = bi;
+                    eig_thermo_charge(2, 64u64);
                     while (i < (bi + th)) {
                         { let __es_i = ((i * 16i64) + j); let __es_v = stencil_val(i, j); eig_index_set(&mut b, __es_i, __es_v); }
+                        eig_thermo_charge(1, 64u64);
                         i = (i + 1i64);
+                        eig_thermo_charge(0, 64u64);
                     }
                     j = (j + 1i64);
+                    eig_thermo_charge(0, 64u64);
                 }
             }
             bj = (bj + tw);
+            eig_thermo_charge(0, 64u64);
         }
         bi = (bi + th);
+        eig_thermo_charge(0, 64u64);
     }
     return b;
 }
@@ -159,11 +222,15 @@ fn reference_checksum() -> i64 {
     let mut i: i64 = 0i64;
     while (i < 16i64) {
         let mut j: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (j < 16i64) {
             { let __es_i = ((i * 16i64) + j); let __es_v = stencil_val(i, j); eig_index_set(&mut b, __es_i, __es_v); }
+            eig_thermo_charge(1, 64u64);
             j = (j + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         i = (i + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return stencil_sum(b);
 }
@@ -330,4 +397,5 @@ fn main() {
         js.push_str("]}");
         println!("{}", js);
     }
+    if std::env::var_os("EIG_THERMO").is_some() { eig_print_thermo_stats(); }
 }

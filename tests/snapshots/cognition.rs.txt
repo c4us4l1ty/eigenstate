@@ -5,6 +5,28 @@
 #[derive(Debug, Clone)]
 struct EigSpace_learner { epochs: i64, features: &'static str }
 
+thread_local! {
+    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+}
+fn eig_thermo_charge(site: usize, bits: u64) {
+    EIG_THERMO.with(|c| {
+        let mut v = c.get();
+        if site == 6 { v[6] += 1; } else {
+            v[site] += bits; v[site + 3] += 1;
+        }
+        c.set(v);
+    });
+}
+fn eig_print_thermo_stats() {
+    EIG_THERMO.with(|c| {
+        let v = c.get();
+        let b = "{";
+        let e = "}";
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+    });
+}
+
 fn feats_of(features: &'static str) -> i64 {
     if (features == "f2") {
         return 2i64;
@@ -19,6 +41,7 @@ fn feat(s: i64, j: i64, held: bool) -> f64 {
     let mut base: f64 = (((eig_mod(((s * 7i64) + (j * 13i64)), 17i64) - 8i64) as f64) / 8.0f64);
     if held {
         base = (((eig_mod((((s * 5i64) + (j * 11i64)) + 3i64), 23i64) - 11i64) as f64) / 8.0f64);
+        eig_thermo_charge(0, 64u64);
     }
     if (j < 4i64) {
         if (eig_mod(s, 2i64) == 0i64) {
@@ -41,7 +64,9 @@ fn predict(w: [f64; 6], s: i64, feats: i64, held: bool) -> i64 {
     let mut j: i64 = 0i64;
     while (j < feats) {
         score = (score + (eig_index_get(&w, j) * feat(s, j, held)));
+        eig_thermo_charge(0, 64u64);
         j = (j + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     if (score < 0.0f64) {
         return -(1i64);
@@ -54,22 +79,33 @@ fn train(epochs: i64, feats: i64) -> [f64; 6] {
     let mut e: i64 = 0i64;
     while (e < epochs) {
         let mut s: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (s < 16i64) {
             let mut score: f64 = 0.0f64;
+            eig_thermo_charge(2, 64u64);
             let mut j: i64 = 0i64;
+            eig_thermo_charge(2, 64u64);
             while (j < feats) {
                 score = (score + (eig_index_get(&w, j) * feat(s, j, false)));
+                eig_thermo_charge(0, 64u64);
                 j = (j + 1i64);
+                eig_thermo_charge(0, 64u64);
             }
             let mut err: f64 = ((label(s, false) as f64) - score);
+            eig_thermo_charge(2, 64u64);
             let mut j2: i64 = 0i64;
+            eig_thermo_charge(2, 64u64);
             while (j2 < feats) {
                 { let __es_i = j2; let __es_v = (eig_index_get(&w, j2) + ((0.25f64 * err) * feat(s, j2, false))); eig_index_set(&mut w, __es_i, __es_v); }
+                eig_thermo_charge(1, 64u64);
                 j2 = (j2 + 1i64);
+                eig_thermo_charge(0, 64u64);
             }
             s = (s + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         e = (e + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return w;
 }
@@ -79,15 +115,19 @@ fn accuracy(w: [f64; 6], feats: i64, held: bool) -> i64 {
     let mut n: i64 = 16i64;
     if held {
         start = 100i64;
+        eig_thermo_charge(0, 64u64);
         n = 8i64;
+        eig_thermo_charge(0, 64u64);
     }
     let mut correct: i64 = 0i64;
     let mut s: i64 = start;
     while (s < (start + n)) {
         if (predict(w, s, feats, held) == label(s, held)) {
             correct = (correct + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         s = (s + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return correct;
 }
@@ -258,4 +298,5 @@ fn main() {
         js.push_str("]}");
         println!("{}", js);
     }
+    if std::env::var_os("EIG_THERMO").is_some() { eig_print_thermo_stats(); }
 }

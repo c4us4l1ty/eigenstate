@@ -8,6 +8,28 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Debug, Clone, PartialEq)]
 struct Lookup { work: i64, found: i64, checksum: i64 }
 
+thread_local! {
+    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+}
+fn eig_thermo_charge(site: usize, bits: u64) {
+    EIG_THERMO.with(|c| {
+        let mut v = c.get();
+        if site == 6 { v[6] += 1; } else {
+            v[site] += bits; v[site + 3] += 1;
+        }
+        c.set(v);
+    });
+}
+fn eig_print_thermo_stats() {
+    EIG_THERMO.with(|c| {
+        let v = c.get();
+        let b = "{";
+        let e = "}";
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+    });
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_indexing { buckets: &'static str }
 
@@ -86,20 +108,29 @@ fn scan_lookup__es_body() -> Lookup {
     let mut k: i64 = 0i64;
     while (k < queries()) {
         let mut q: i64 = query(k);
+        eig_thermo_charge(2, 64u64);
         let mut i: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         let mut done: bool = false;
+        eig_thermo_charge(2, 1u64);
         while (i < entries()) {
             if (done == false) {
                 work = (work + 1i64);
+                eig_thermo_charge(0, 64u64);
                 if (key(i) == q) {
                     checksum = (checksum + value(i));
+                    eig_thermo_charge(0, 64u64);
                     found = (found + 1i64);
+                    eig_thermo_charge(0, 64u64);
                     done = true;
+                    eig_thermo_charge(0, 1u64);
                 }
             }
             i = (i + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         k = (k + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return Lookup { work: work, found: found, checksum: checksum };
 }
@@ -124,53 +155,82 @@ fn indexed_lookup__es_body(mut b: &'static str) -> Lookup {
     let mut b: i64 = 0i64;
     while (b < buckets) {
         { let __es_i = b; let __es_v = 0i64; eig_index_set(&mut count, __es_i, __es_v); }
+        eig_thermo_charge(1, 64u64);
         work = (work + 1i64);
+        eig_thermo_charge(0, 64u64);
         b = (b + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     let mut i: i64 = 0i64;
     while (i < entries()) {
         { let __es_i = eig_mod(key(i), buckets); let __es_v = (eig_index_get(&count, eig_mod(key(i), buckets)) + 1i64); eig_index_set(&mut count, __es_i, __es_v); }
+        eig_thermo_charge(1, 64u64);
         work = (work + 1i64);
+        eig_thermo_charge(0, 64u64);
         i = (i + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     let mut acc: i64 = 0i64;
     b = 0i64;
+    eig_thermo_charge(0, 64u64);
     while (b < buckets) {
         { let __es_i = b; let __es_v = acc; eig_index_set(&mut start, __es_i, __es_v); }
+        eig_thermo_charge(1, 64u64);
         { let __es_i = b; let __es_v = acc; eig_index_set(&mut cursor, __es_i, __es_v); }
+        eig_thermo_charge(1, 64u64);
         acc = (acc + eig_index_get(&count, b));
+        eig_thermo_charge(0, 64u64);
         work = (work + 1i64);
+        eig_thermo_charge(0, 64u64);
         b = (b + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     { let __es_i = buckets; let __es_v = acc; eig_index_set(&mut start, __es_i, __es_v); }
+    eig_thermo_charge(1, 64u64);
     i = 0i64;
+    eig_thermo_charge(0, 64u64);
     while (i < entries()) {
         { let __es_i = eig_index_get(&cursor, eig_mod(key(i), buckets)); let __es_v = i; eig_index_set(&mut order, __es_i, __es_v); }
+        eig_thermo_charge(1, 64u64);
         { let __es_i = eig_mod(key(i), buckets); let __es_v = (eig_index_get(&cursor, eig_mod(key(i), buckets)) + 1i64); eig_index_set(&mut cursor, __es_i, __es_v); }
+        eig_thermo_charge(1, 64u64);
         work = (work + 1i64);
+        eig_thermo_charge(0, 64u64);
         i = (i + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     let mut found: i64 = 0i64;
     let mut checksum: i64 = 0i64;
     let mut k: i64 = 0i64;
     while (k < queries()) {
         let mut q: i64 = query(k);
+        eig_thermo_charge(2, 64u64);
         let mut bq: i64 = eig_mod(q, buckets);
+        eig_thermo_charge(2, 64u64);
         work = (work + 1i64);
+        eig_thermo_charge(0, 64u64);
         let mut j: i64 = eig_index_get(&start, bq);
+        eig_thermo_charge(2, 64u64);
         let mut done: bool = false;
+        eig_thermo_charge(2, 1u64);
         while (j < eig_index_get(&start, (bq + 1i64))) {
             if (done == false) {
                 work = (work + 1i64);
+                eig_thermo_charge(0, 64u64);
                 if (key(eig_index_get(&order, j)) == q) {
                     checksum = (checksum + value(eig_index_get(&order, j)));
+                    eig_thermo_charge(0, 64u64);
                     found = (found + 1i64);
+                    eig_thermo_charge(0, 64u64);
                     done = true;
+                    eig_thermo_charge(0, 1u64);
                 }
             }
             j = (j + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         k = (k + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return Lookup { work: work, found: found, checksum: checksum };
 }
@@ -350,4 +410,5 @@ fn main() {
         println!("{}", js);
     }
     eig_print_memo_stats();
+    if std::env::var_os("EIG_THERMO").is_some() { eig_print_thermo_stats(); }
 }

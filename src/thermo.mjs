@@ -106,6 +106,13 @@ export function bitsForType(type, records = new Map()) {
     throw new Error(`cannot account an erasure of type '${type}': not a scalar, array or declared record`);
   }
   if (typeof type === 'object') {
+    // The IR's arrays carry `elem`/`size` at the top level; the parser's nest
+    // them under `array`. Both describe the same storage.
+    if (type.base === 'array') {
+      const size = Number(type.size);
+      if (!Number.isFinite(size) || size < 0) throw new Error(`array type has no usable size (${type.size})`);
+      return size * bitsForType(type.elem, records);
+    }
     if (type.array) {
       const size = Number(type.array.size);
       if (!Number.isFinite(size) || size < 0) throw new Error(`array type has no usable size (${type.array.size})`);

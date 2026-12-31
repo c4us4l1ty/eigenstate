@@ -5,6 +5,28 @@
 #[derive(Debug, Clone)]
 struct EigSpace_render { bounces: &'static str, samples: i64 }
 
+thread_local! {
+    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+}
+fn eig_thermo_charge(site: usize, bits: u64) {
+    EIG_THERMO.with(|c| {
+        let mut v = c.get();
+        if site == 6 { v[6] += 1; } else {
+            v[site] += bits; v[site + 3] += 1;
+        }
+        c.set(v);
+    });
+}
+fn eig_print_thermo_stats() {
+    EIG_THERMO.with(|c| {
+        let v = c.get();
+        let b = "{";
+        let e = "}";
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+    });
+}
+
 fn depth_of(bounces: &'static str) -> i64 {
     if (bounces == "flat") {
         return 0i64;
@@ -25,27 +47,41 @@ fn trace(ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, depth: i64) -> f6
     let mut s: i64 = 0i64;
     while (s < 3i64) {
         let mut ocx: f64 = (ox - eig_index_get(&cx, s));
+        eig_thermo_charge(2, 64u64);
         let mut ocy: f64 = (oy - eig_index_get(&cy, s));
+        eig_thermo_charge(2, 64u64);
         let mut ocz: f64 = (oz - eig_index_get(&cz, s));
+        eig_thermo_charge(2, 64u64);
         let mut b: f64 = (((ocx * dx) + (ocy * dy)) + (ocz * dz));
+        eig_thermo_charge(2, 64u64);
         let mut cc: f64 = ((((ocx * ocx) + (ocy * ocy)) + (ocz * ocz)) - (eig_index_get(&rad, s) * eig_index_get(&rad, s)));
+        eig_thermo_charge(2, 64u64);
         let mut disc: f64 = ((b * b) - cc);
+        eig_thermo_charge(2, 64u64);
         if (disc >= 0.0f64) {
             let mut sq: f64 = (disc).sqrt();
+            eig_thermo_charge(2, 64u64);
             let mut t: f64 = (-(b) - sq);
+            eig_thermo_charge(2, 64u64);
             if ((t >= 0.01f64) && (t < closest_t)) {
                 closest_t = t;
+                eig_thermo_charge(0, 64u64);
                 hit_i = s;
+                eig_thermo_charge(0, 64u64);
             }
             if (t < 0.01f64) {
                 let mut t2: f64 = (-(b) + sq);
+                eig_thermo_charge(2, 64u64);
                 if ((t2 >= 0.01f64) && (t2 < closest_t)) {
                     closest_t = t2;
+                    eig_thermo_charge(0, 64u64);
                     hit_i = s;
+                    eig_thermo_charge(0, 64u64);
                 }
             }
         }
         s = (s + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     if (hit_i < 0i64) {
         return (0.35f64 + (0.3f64 * ((dy * 0.5f64) + 0.5f64)));
@@ -74,11 +110,17 @@ fn pixel_brightness(depth: i64, samples: i64, px: i64, py: i64) -> f64 {
     let mut s: i64 = 0i64;
     while (s < samples) {
         let mut off: f64 = ((((s as f64) + 0.5f64) / (samples as f64)) - 0.5f64);
+        eig_thermo_charge(2, 64u64);
         let mut dx0: f64 = ((((px as f64) - 3.5f64) * 0.25f64) + (off * 0.25f64));
+        eig_thermo_charge(2, 64u64);
         let mut dy0: f64 = ((((py as f64) - 3.5f64) * 0.25f64) - (off * 0.25f64));
+        eig_thermo_charge(2, 64u64);
         let mut len: f64 = ((((dx0 * dx0) + (dy0 * dy0)) + 1.0f64)).sqrt();
+        eig_thermo_charge(2, 64u64);
         total = (total + trace(0.0f64, 0.0f64, -(6.0f64), (dx0 / len), (dy0 / len), (1.0f64 / len), depth));
+        eig_thermo_charge(0, 64u64);
         s = (s + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return (total / (samples as f64));
 }
@@ -88,11 +130,15 @@ fn checksum(depth: i64, samples: i64) -> f64 {
     let mut py: i64 = 0i64;
     while (py < 8i64) {
         let mut px: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (px < 8i64) {
             total = (total + pixel_brightness(depth, samples, px, py));
+            eig_thermo_charge(0, 64u64);
             px = (px + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         py = (py + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return total;
 }
@@ -256,4 +302,5 @@ fn main() {
         js.push_str("]}");
         println!("{}", js);
     }
+    if std::env::var_os("EIG_THERMO").is_some() { eig_print_thermo_stats(); }
 }

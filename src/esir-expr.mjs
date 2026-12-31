@@ -186,10 +186,17 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
     switch (node.kind) {
       case 'Let':
         return { k: 'let', name: node.name, t: typeToEsir(node._type), e: expr(node.expr) };
+      // `wt` is the type of the storage the statement destroys — the variable's
+      // declared type for `=`, the element type for `[...] = ...`. Erasure
+      // accounting (src/thermo.mjs) is charged from it in every engine, so the
+      // number cannot be an interpreter-only opinion.
       case 'Assign':
-        return { k: 'assign', name: node.name, e: expr(node.expr) };
+        return { k: 'assign', name: node.name, e: expr(node.expr), wt: typeToEsir(node._erasureType ?? node._type) };
       case 'IndexAssign':
-        return { k: 'indexassign', name: node.name, idx: expr(node.index), e: expr(node.expr) };
+        return {
+          k: 'indexassign', name: node.name, idx: expr(node.index), e: expr(node.expr),
+          wt: typeToEsir(node._erasureType),
+        };
       case 'ExprStmt':
         return { k: 'expr', e: expr(node.expr) };
       case 'PrintStmt':

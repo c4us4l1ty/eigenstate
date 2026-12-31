@@ -358,7 +358,16 @@ substrate property we build toward, never a result we report.
   counting half: widths come from the declared type under an explicit
   `calibration: "declared-width"`, sites that cannot be typed are reported as
   unaccounted rather than guessed, and the old value-magnitude heuristic
-  (`ceil(log2(|v|+2))`, never called) is gone. Report the
+  (`ceil(log2(|v|+2))`, never called) is gone. The count is now the *engines'*
+  count, not the interpreter's: the C and Rust emitters charge the same sites
+  (rebinding, element write, a `let` in a loop body) from the same declared
+  widths and print `{"thermo":{...}}` when `EIG_THERMO` is set, and
+  `tests/erasure_parity.test.mjs` holds them to the interpreter in bits and per
+  site on six isolating programs, and `tests/erasure_parity_corpus.test.mjs` on
+  every example the C backend accepts (26 today) — the sweep that exposed the
+  interpreter's caller-depth leak. Two limits stay stated: the loop rule is syntactic (one slot of
+  over-count per loop-body entry site), and a program with no destroy-site
+  reports nothing. Report the
   Landauer-equivalent next to measured energy with the floor label, and let
   the search minimise erasures **only** under a calibrated model (I5:
   `minimize energy` is refused by name with its fix — `ES0409`, 2026-12-30 — because energy is measured and no energy measurement profile exists).
