@@ -376,6 +376,7 @@ export async function evalStmt(node, env, services, rt) {
       return await evalExpr(node.expr, env, services, rt);
 
     case 'PrintStmt':
+      rt.recordEffect('print');
       console.log(formatValue(await evalExpr(node.expr, env, services, rt)));
       return null;
 
@@ -420,6 +421,7 @@ export async function evalStmt(node, env, services, rt) {
 
     case 'race':
     case 'Race':
+      rt.recordEffect('race');
       // The parser produces the lowercase spellings; the capitalized ones are
       // checker tolerance. These cases only ever fired for hand-built ASTs
       // until the support-matrix work caught the casing drift — a checker-
@@ -429,27 +431,36 @@ export async function evalStmt(node, env, services, rt) {
 
     case 'par':
     case 'Par':
+      rt.recordEffect('par');
       return await runPar(node.branches, env, services, rt);
 
     case 'Provide':
+      rt.recordEffect('provide');
       return null;
 
     case 'Admit':
+      rt.recordEffect('admit');
       return await rt.admit(node, env, services);
 
     case 'Refuse':
+      rt.recordEffect('refuse');
       return await rt.refuse(node, env, services);
 
     case 'Observe':
+      rt.recordEffect('observe');
       return await rt.observe(node, env, services);
 
     case 'Fit':
+      rt.recordEffect('fit');
       return await rt.fit(node, env, services);
 
     case 'Replay':
+      rt.recordEffect('replay');
       return await rt.replay(node, env, services);
 
     case 'Scope':
+      // The `scope` effect is recorded inside `runScope`, which both entry
+      // points (a declaration run by src/program.mjs and a statement here) share.
       return await rt.runScope(node, env, services);
 
     case 'Eigenstate':
@@ -568,6 +579,12 @@ async function executeEigenstateFn(fn, args, services, rt) {
   // tests/erasure_parity_corpus.test.mjs and tests/erasure_parity.test.mjs.
   const callerDepth = rt ? rt.thermo.loopDepth : 0;
   if (rt) rt.thermo.loopDepth = 0;
+  // The effect trace attributes what the body does to *this* transform; nested
+  // calls push their own frame, so an effect is recorded where it happens and the
+  // closure is what carries it upward (F6). A region the IR cannot name (only
+  // top-level declarations get `__esName`) pushes `'(anonymous)'`, which the sweep
+  // reports as unclaimed rather than absorbing into the caller.
+  if (rt) rt.transformStack.push(fn.__esName || '(anonymous)');
   let value;
   try {
     for (const s of fn.body) {
@@ -579,7 +596,10 @@ async function executeEigenstateFn(fn, args, services, rt) {
     value = e.value;
   } finally {
     if (narrow) rt.heldStack.pop();
-    if (rt) rt.thermo.loopDepth = callerDepth;
+    if (rt) {
+      rt.thermo.loopDepth = callerDepth;
+      rt.transformStack.pop();
+    }
   }
   if (contract && contract.ensures) {
     // `result` is bound to the value the body produced, exactly as the checker
@@ -650,6 +670,13 @@ export class Runtime {
     this.refused = [];             // refused statements (negative knowledge)
     this.observations = new Map(); // observation id -> pairs
     this.budgets = new Map();      // budget declarations
+    // F6 effect totality, the observed half: when a caller enables the trace,
+    // every effect site records itself against the transform whose body is
+    // running. `tests/effects.test.mjs` holds these observations to the IR's
+    // derived closure on the whole corpus — the derived set is a claim, the
+    // observed set is a measurement.
+    this.effectTrace = null;       // Map<transform, Set<effect>> or null (off)
+    this.transformStack = [];      // innermost transform name, for attribution
     // thermodynamic accounting accumulators
     this.thermo = {
       ops: 0, bitsErased: 0, minHeat: 0, measured: 0, T: 300,
@@ -667,6 +694,29 @@ export class Runtime {
   }
 
   lookupFn(name) { return this.fns.get(name); }
+
+  /** Start recording effects (no-op if already on, never off once on). */
+  enableEffectTrace() {
+    if (!this.effectTrace) this.effectTrace = new Map();
+    return this.effectTrace;
+  }
+
+  /**
+   * Record one performed effect against the transform whose body is running.
+   *
+   * Effects outside any transform (a top-level statement, a search's own journal
+   * write) are attributed to `'(top level)'` — not silently dropped: an effect
+   * with no owner is exactly the kind of hole the trace exists to expose.
+   */
+  recordEffect(name) {
+    if (!this.effectTrace) return;
+    const owner = this.transformStack.length > 0
+      ? this.transformStack[this.transformStack.length - 1]
+      : '(top level)';
+    let set = this.effectTrace.get(owner);
+    if (!set) { set = new Set(); this.effectTrace.set(owner, set); }
+    set.add(name);
+  }
 
   /** Capabilities held right now: the innermost narrowing, else the root set. */
   heldCapabilities() {
@@ -776,6 +826,21 @@ export class Runtime {
   }
 
   async runScope(node, env, services) {
+    // F6: a scope body is executable code with a derived effect set of its own
+    // (src/esir.mjs records `effects`/`effectsClosure` on the scope node), so the
+    // trace attributes what the body does to `scope:<name>` — the name the IR
+    // uses — rather than to `(top level)`, where nothing could be compared
+    // against it. Entering the scope is itself the `scope` effect.
+    this.transformStack.push(`scope:${node.name}`);
+    this.recordEffect('scope');
+    try {
+      return await this.runScopeBody(node, env, services);
+    } finally {
+      this.transformStack.pop();
+    }
+  }
+
+  async runScopeBody(node, env, services) {
     // Authority narrows; it never widens. The body runs against a registry
     // holding only the services whose required capabilities are all granted by
     // the scope, so a call the checker refused cannot secretly succeed here

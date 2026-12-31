@@ -31,7 +31,7 @@ deterministic IR:
 | `module.budgets` | each `budget`: name, limit, status; the binding one bounds every search in the program (§1.18) |
 | `module.laws` | each `law`: invariant text, the searches that name it, status; its predicate is also in `module.constraints[]` with `origin: "law"` (§1.19) |
 | `module.contracts` | each `contract`: name, the function it constrains, both clause texts, status; the clauses are also on `module.transforms[].contract` (§1.20) |
-| `module.scopes` | each `scope`: name, the capabilities its grant names, body statement count, status — `statically_checked`, because the body is type-checked with `held` narrowed to the grant (§3) |
+| `module.scopes` | each `scope`: name, the capabilities its grant names, body statement count, own-body `effects`/`serviceCalls` and their `effectsClosure`/`serviceCallsClosure` (a scope body is executable code with no transform to hold its effects, §1.24), status — `statically_checked`, because the body is type-checked with `held` narrowed to the grant (§3) |
 | `dependencies` | `from → to` edges over user transforms, from the call graph |
 | `obligations` | every check the program claims, with a status and a discharger |
 | `status` | declaration → status, sorted for deterministic serialisation |
@@ -1217,6 +1217,75 @@ that one. A reused result is byte-identical to the computed one apart from the
 - No pruning or garbage collection: entries are keyed by content, and deleting
   the directory is the documented way to forget.
 
+### 1.24 Effect totality: the classification is data, and the engine is the measurement
+
+F6's first half landed on 2026-12-30 as *derivation*: each transform carries its
+own-body `effects` plus an `effectsClosure` folded over the call graph. A closure
+is a claim, and a claim that misses an effect looks exactly like a complete one —
+nothing in the IR could tell `main(print)` apart from a `main` that also admits.
+This section is the part that makes the claim checkable, in three parts.
+
+**1. The classification is data, and total (`src/effects.mjs`).** A closed
+vocabulary `EFFECTS` (ten names, each with a sink and a sentence), a statement
+table, an expression table, and explicit *pure* lists. `effectOfStatement` /
+`effectOfExpression` classify a kind or throw; `assertEffectTotality(GRAMMAR_KINDS)`
+refuses (a) a grammar kind in neither table, (b) a kind in both, (c) a table
+entry for a kind the grammar does not have, (d) an effect name outside `EFFECTS`.
+`buildEsir` calls it before it walks anything, so a grammar addition whose
+disposition nobody wrote fails on the first program instead of being recorded as
+pure by omission. `eigenstate esir --effects` prints the table itself — the
+vocabulary with its sinks, both classifications and the explicit pure lists —
+so the disposition of a construct is something to read, not to infer from a
+`switch`. The private `EFFECT_STATEMENTS` switch that used to live in
+`src/esir.mjs` is gone: the table is the only place a disposition is written, and
+the capitalized `Race`/`Par` keys it used to carry are classified alongside the
+lowercase kinds the parser actually produces.
+
+| effect | sink | recorded at |
+|---|---|---|
+| `print` | stdout | `PrintStmt` |
+| `admit`, `refuse` | journal | `Admit`, `Refuse` |
+| `observe`, `fit` | evidence | `Observe`, `Fit` (and expression-position `Replay`) |
+| `replay` | store | `Replay` |
+| `provide` | service | `Provide` |
+| `race`, `par` | concurrency | `race`/`Race`, `par`/`Par` |
+| `scope` | capability | entering a `scope` body |
+
+**2. The engine's half: every executed effect is attributed to a region.**
+`evaluateProgram(ast, { traceEffects: true })` adds
+`report.effects = { by_transform, observed, method }`, where the owner is
+`scope:<name>`, else the innermost transform whose body ran, else
+`(top level)`. Default runs are unchanged — the option is off and the report is
+byte-identical without it (`tests/effects.test.mjs` asserts both).
+
+**3. The measurement.** `bench/effects_sweep.mjs` runs the corpus (`examples/` +
+`bench/workloads/`, resolution 2), compares every observation against the derived
+closure of the region that performed it, and exits 1 listing any effect the
+engine performed that the IR did not claim. `tests/effects.test.mjs` asserts its
+verdict out of process — the corpus runs real searches, and under `node --test`
+the same work costs about nine times as much, because the runner's async
+instrumentation is paid on every `await` — exercises one program per vocabulary
+entry so no effect is only *declared*, and drives the totality check through each
+of its failure modes.
+
+The sweep found one hole on its first run, and that is the argument for building
+it: a `scope` body is executable code, but the IR gave it no effect set at all
+(`{ name, capabilities, statements, status }`), so `examples/capability_scope.es`
+narrowed authority and printed with nothing derived to compare against. Scope
+nodes now carry `effects`/`effectsClosure`/`serviceCallsClosure` — entering the
+scope is the `scope` effect, and the body's callees are folded in the same way a
+transform's are — and the interpreter attributes what the body does to
+`scope:<name>` rather than to `(top level)`.
+
+What this does **not** claim. The corpus exercises two of the ten effects
+(`print` wherever an example prints, `scope` in `capability_scope.es`); the other
+eight are exercised by fixtures, not by a shipped workload, and the sweep prints
+that list rather than reporting coverage it cannot see. And the closures are not
+claimed minimal: the trace sees the paths that ran, so a branch nobody took can
+still contribute an effect the closure conservatively names, and no dynamic
+observation can prove a bound *decrease*. The notation `f : A → B ! ℰ` remains
+proposal-only (FRONTIER App. A.2), not v0.2 syntax.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -1258,7 +1327,11 @@ lineage only; the offline journal is separate), and the rest of the
 certified-search subset — `certify` runs in the emitted
 backend as well (§1.13), including `exp`/`log`/`sin`/`cos`; the remaining
 asymmetries are the explicitly refused dimensions, objectives, calls and
-builtins listed above, not a missing transcendental enclosure.
+builtins listed above, not a missing transcendental enclosure. Effect sets are
+now derived per transform *and* per scope body and measured against the engine
+(§1.24), but the surface notation `f : A → B ! ℰ` does not exist, and the corpus
+exercises two of the ten effects — the sweep names the other eight rather than
+claiming coverage.
 
 The generator now covers every shape in the table above, including stores: with
 both engines keeping the same chain, a store program is compared for *agreement*
@@ -1270,7 +1343,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 470 tests, native parity included
+npm test                                  # 745 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -1278,6 +1351,8 @@ npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 14 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md   # regenerate; CI asserts equality
+node bin/eigenstate.mjs esir --effects            # the F6 classification table (no program needed)
+node bench/effects_sweep.mjs                      # executed effects ⊆ derived closures, over the corpus
 node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
 ```
@@ -1287,7 +1362,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **500/500 tests**, 200 fuzz
+Measured on this machine at the time of writing: **745/745 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

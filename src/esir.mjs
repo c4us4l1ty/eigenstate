@@ -32,6 +32,7 @@ import { allSearches } from './search-index.mjs';
 import { buildLineage, closureBlock } from './lineage.mjs';
 import { foldConstant } from './fold.mjs';
 import { analyzeProgramReuse } from './constraint-reuse.mjs';
+import { assertEffectTotality, effectOfExpression, effectOfStatement } from './effects.mjs';
 
 export const ESIR_VERSION = '0.2.0';
 
@@ -125,20 +126,6 @@ export { typeToEsir };
 // Traversal: what a body calls, requires, and reads
 // ---------------------------------------------------------------------------
 
-const EFFECT_STATEMENTS = Object.freeze({
-  PrintStmt: 'print',
-  Admit: 'admit',
-  Refuse: 'refuse',
-  Observe: 'observe',
-  Fit: 'fit',
-  Replay: 'replay',
-  Provide: 'provide',
-  // The parser produces the lowercase spellings; the capitalized keys never
-  // matched anything, so race/par silently recorded no effect (and the purity
-  // walk missed them) until the support-matrix work caught it.
-  race: 'race', par: 'par', Race: 'race', Par: 'par',
-  Scope: 'scope',
-});
 
 export function collectFacts(body, userFns, services = new Set(), mode = 'stmts') {
   const calls = new Set();
@@ -151,7 +138,10 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
   // error rather than a silent omission (rule S2).
   const visitStmt = (s) => {
     if (!s || typeof s !== 'object') return;
-    const eff = EFFECT_STATEMENTS[s.kind];
+    // The disposition comes from the closed table in src/effects.mjs, and an
+    // unclassified kind throws there — so a construct the grammar gains cannot
+    // be recorded as "pure" by omission (F6 effect totality).
+    const eff = effectOfStatement(s.kind);
     if (eff) effects.add(eff);
     switch (s.kind) {
       case 'Let': visitExpr(s.expr); break;
@@ -200,6 +190,8 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
 
   const visitExpr = (e) => {
     if (!e || typeof e !== 'object') return;
+    const eff = effectOfExpression(e.kind);
+    if (eff) effects.add(eff);
     switch (e.kind) {
       case 'Number': case 'String': case 'Bool': return;
       case 'Ident': return;
@@ -789,6 +781,11 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
 export function buildEsir(ast, options = {}) {
   const source = options.source ?? null;
   const checked = options.checked !== false;
+  // F6 effect totality: the classification in src/effects.mjs must cover the
+  // grammar's kinds exactly, or this program gets no IR. It is a table check, so
+  // it is cheap; doing it here means a grammar change that forgets an effect
+  // fails on the first program rather than in a test nobody ran.
+  assertEffectTotality(GRAMMAR_KINDS);
 
   const records = ast.decls.filter((d) => d.kind === 'Record');
   const spaces = ast.decls.filter((d) => d.kind === 'Space');
@@ -892,6 +889,33 @@ export function buildEsir(ast, options = {}) {
     tr.effectsClosure = [...closureOf.get(tr.name).effects].sort();
     tr.serviceCallsClosure = [...closureOf.get(tr.name).serviceCalls].sort();
   }
+
+  // Scope bodies: the one executable block that is not a transform.
+  //
+  // `scope s { capability io print 1.0 }` runs, but until F6 the IR gave it no
+  // effect set at all — `{ name, capabilities, statements, status }` — so a
+  // scope could print, admit or observe and *nothing derived said so*. The
+  // observation half of F6 is what made that visible: the interpreter reported
+  // `print` with no claim to compare it against. Own effects come from the same
+  // closed table as a transform body; the closure folds in the callees the body
+  // names, one hop over already-transitive transform closures.
+  const EMPTY_FACTS = { effects: [], calls: [], serviceCalls: [], cfgReads: [], profileReads: [] };
+  const scopeFacts = new Map(ast.decls
+    .filter((d) => d.kind === 'Scope')
+    .map((d) => [d.name, collectFacts(d.body || [], userFns, services)]));
+  const scopeClosure = (facts) => {
+    // Entering the scope is itself an effect (`scope`, table-driven like any
+    // other): the interpreter records it, so the IR must claim it.
+    const effects = new Set(['scope', ...facts.effects]);
+    const serviceCalls = new Set(facts.serviceCalls);
+    for (const callee of facts.calls) {
+      const theirs = closureOf.get(callee);
+      if (!theirs) continue;
+      for (const e of theirs.effects) effects.add(e);
+      for (const c of theirs.serviceCalls) serviceCalls.add(c);
+    }
+    return { effects: [...effects].sort(), serviceCalls: [...serviceCalls].sort() };
+  };
 
   const reuseAnalysis = analyzeProgramReuse(ast.decls);
   const constraintNodes = constraints.map((d) => {
@@ -1085,12 +1109,22 @@ export function buildEsir(ast, options = {}) {
   // same grant. The IR records the grant (what the body may call) and the body's
   // size; authority narrows, never widens, so a scope grants nothing the program
   // does not already declare.
-  const scopeNodes = ast.decls.filter((d) => d.kind === 'Scope').map((d) => ({
-    name: d.name,
-    capabilities: [...(d.capabilities || [])],
-    statements: (d.body || []).length,
-    status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
-  }));
+  const scopeNodes = ast.decls.filter((d) => d.kind === 'Scope').map((d) => {
+    const facts = scopeFacts.get(d.name) || EMPTY_FACTS;
+    const closure = scopeClosure(facts);
+    return {
+      name: d.name,
+      capabilities: [...(d.capabilities || [])],
+      statements: (d.body || []).length,
+      // What the body performs, and what it can reach through the transforms it
+      // names (F6: `effectsClosure`, the same fold every transform gets).
+      effects: [...new Set(['scope', ...facts.effects])].sort(),
+      effectsClosure: closure.effects,
+      serviceCalls: [...new Set(facts.serviceCalls)].sort(),
+      serviceCallsClosure: closure.serviceCalls,
+      status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
+    };
+  });
 
   // A store is no longer inert: both engines keep the same chained log
   // (src/store.mjs owns the rule) and `replay` verifies it. What stays

@@ -10,7 +10,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
-import { buildEsir, serializeEsir, describeEsir, STATUS, ESIR_VERSION } from '../src/esir.mjs';
+import { buildEsir, serializeEsir, describeEsir, STATUS, ESIR_VERSION, GRAMMAR_KINDS } from '../src/esir.mjs';
+import { assertEffectTotality } from '../src/effects.mjs';
 import * as solver from '../src/solver.mjs';
 
 const here = new URL('.', import.meta.url).pathname;
@@ -40,12 +41,18 @@ test('esir: construction is total over every accepted example', () => {
   }
 });
 
+// F6: construction is total on *kinds*, and it says so before it walks. A kind
+// the effect table cannot classify is refused by name there, which is a stricter
+// rule than the per-node walk it replaced: the walk only noticed a kind that
+// reached a transform body, while the classification also covers a construct the
+// grammar gains and no table records (so it cannot be filed as pure by
+// omission).
 test('esir: an unmapped statement kind throws instead of being dropped', () => {
   const ast = parse(`fn f(x: int) -> int { return x }`);
   checkProgram(ast);
   ast.decls[0].body.push({ kind: 'SomethingNew' });
   assert.throws(() => buildEsir(ast, { checked: true }),
-    /ESIR: no mapping for statement kind 'SomethingNew'/);
+    /unclassified statement kind 'SomethingNew'/);
 });
 
 test('esir: an unmapped expression kind throws too', () => {
@@ -53,7 +60,18 @@ test('esir: an unmapped expression kind throws too', () => {
   checkProgram(ast);
   ast.decls[0].body[0].expr = { kind: 'QuantumLiteral' };
   assert.throws(() => buildEsir(ast, { checked: true }),
-    /ESIR: no mapping for expression kind 'QuantumLiteral'/);
+    /unclassified expression kind 'QuantumLiteral'/);
+});
+
+test('esir: a grammar kind the effect table does not know fails before any program is walked', () => {
+  // The rule that makes "a new construct is effectful or explicitly pure" real:
+  // the totality check runs over the grammar the IR is built for, so a kind added
+  // to GRAMMAR_KINDS without a disposition is refused even by a program that
+  // never uses it.
+  assert.throws(() => assertEffectTotality({
+    ...GRAMMAR_KINDS,
+    statements: [...GRAMMAR_KINDS.statements, 'SpawnStmt'],
+  }), /statement kind 'SpawnStmt' is in neither/);
 });
 
 test('esir: dependency edges follow the call graph', () => {
@@ -428,8 +446,20 @@ test('esir: a scope block is checked and narrows authority', () => {
   // must not read as "parsed and ignored" (`registered`), which is what the
   // old refusal-shaped status would have meant.
   const ir = buildEsir(ast, { source: 'scope.es', checked: true });
+  // F6: the body's effects are on the scope node. A scope has no transform to
+  // hold them, so before this the IR said nothing at all about what the body
+  // does — the sweep (bench/effects_sweep.mjs) found the gap.
   assert.deepEqual(ir.module.scopes, [
-    { name: 'sandbox', capabilities: ['io'], statements: 1, status: STATUS.STATICALLY_CHECKED },
+    {
+      name: 'sandbox',
+      capabilities: ['io'],
+      statements: 1,
+      effects: ['print', 'scope'],
+      effectsClosure: ['print', 'scope'],
+      serviceCalls: [],
+      serviceCallsClosure: [],
+      status: STATUS.STATICALLY_CHECKED,
+    },
   ]);
   assert.equal(ir.status['scope:sandbox'], STATUS.STATICALLY_CHECKED);
 });

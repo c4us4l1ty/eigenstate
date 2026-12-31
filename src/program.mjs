@@ -107,6 +107,11 @@ function hasConstraintReuseEvidence(result, decl, rt) {
 export async function evaluateProgram(ast, options = {}) {
   const rt = new Runtime();
   const countEvaluatedNodes = options.countEvaluatedNodes === true;
+  // F6 effect totality, the observed half: opt-in, so a normal run's report is
+  // unchanged. When on, `report.effects` carries what this run actually did, per
+  // transform, for comparison against the IR's derived closure.
+  const traceEffects = options.traceEffects === true;
+  if (traceEffects) rt.enableEffectTrace();
   // Constraint reuse is a per-program dependency analysis. It is deliberately
   // separate from the optional declaration cache below and from @derive Memo.
   rt.constraintReuse = analyzeProgramReuse(ast.decls);
@@ -418,7 +423,20 @@ export async function evaluateProgram(ast, options = {}) {
       [...rt.fnCalls.entries()].sort(([a], [b]) => (a < b ? -1 : 1)));
   }
 
-  // 5. thermodynamic report
+  // 5. effect trace (opt-in): what this run actually did, per transform
+  if (traceEffects) {
+    const byTransform = {};
+    for (const [transform, set] of [...(rt.effectTrace ?? new Map()).entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      byTransform[transform] = [...set].sort();
+    }
+    report.effects = {
+      by_transform: byTransform,
+      observed: [...new Set(Object.values(byTransform).flat())].sort(),
+      method: 'runtime trace: every effect site that executed, attributed to the innermost region whose body ran (scope:<name>, else a transform, else (top level))',
+    };
+  }
+
+  // 6. thermodynamic report
   report.thermo = thermoReport({
     ops: rt.thermo.ops,
     bitsErased: rt.thermo.bitsErased,
