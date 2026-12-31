@@ -257,6 +257,15 @@ export function openMetaConstraint(spec) {
   if (!Number.isInteger(spec.version) || spec.version < 1) {
     refuse('meta-shape', `meta-constraint '${spec.name}' version must be a positive integer (got ${JSON.stringify(spec.version)})`);
   }
+  // L4 vocabulary inside an L3 document: the layer ladder forbids the higher
+  // layer from riding in on the lower one. A meta-constraint that redefined what
+  // an entity *is* would amend the vocabulary L3 is written in, and there is no
+  // gate above L4 to admit that — so the field is refused by name here, where a
+  // reader would otherwise expect it to be honoured (src/ontology.mjs).
+  if (Object.hasOwn(spec, 'ontology')) {
+    refuse('meta-ontology-not-admitted',
+      `meta-constraint '${spec.name ?? '(unnamed)'}' declares an 'ontology': the ontology layer (L4) is interface-only and sits above this gate — nothing here reasons over an ontology, and no meta-constraint may amend the vocabulary L3 is written in (docs/ONTOLOGY-v0.1.md)`);
+  }
   if (!Array.isArray(spec.permits) || spec.permits.length === 0) {
     refuse('meta-shape', `meta-constraint '${spec.name}' permits nothing, so it licenses nothing`);
   }

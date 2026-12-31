@@ -335,3 +335,14 @@ evolution is claimed. There is no
 per-module graph because the language has no imports. See
 `docs/SYNTAX-v0.2.md` §6–§7 for the supported subset and output contract.
 
+One layer above the search contract — the L4 ontology that would change what a
+genome or a realization *is* — ships as an **interface only**
+(`docs/ONTOLOGY-v0.1.md`, `node bin/eigenstate.mjs ontology`): a closed, versioned
+vocabulary (entity, attribute, relation, process; `real`, `int`, `bool`, `string`)
+and a loader that refuses every way out of it by code. There is no reasoner, no
+inference, no consistency check, and no importer: the capability table is all
+`false`, nothing under `src/` imports the module, and a promotion candidate or a
+meta-constraint that declares an ontology is refused by name. The criterion for
+the first real L4 slice is written down with it, so the status cannot drift by
+enthusiasm.
+

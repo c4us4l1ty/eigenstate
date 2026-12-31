@@ -261,6 +261,15 @@ instead of importing the checker.
 Physical directory moves are deferred until the layers are stable; the rules
 apply now, in place.
 
+**L4 is a leaf (2026-12-31).** The ontology interface (`src/ontology.mjs`, spec in
+`docs/ONTOLOGY-v0.1.md`) is imported by the CLI and by nothing else; it imports
+the digest helper from `src/promotion.mjs` and nothing else, exactly as the L3
+gate does. The layering test asserts both ends of that sentence, which is how "an
+ontology cannot change the objective, the admissible set, the fitness ordering or
+the seeds" stays a structural fact about the checkout instead of a promise: there
+is no edge from any engine to the interface, so there is no path from an ontology
+to a decision.
+
 ---
 
 ## 6. Retain (do not redesign)

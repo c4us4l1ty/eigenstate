@@ -36,6 +36,7 @@ import { measureCompiled, runMeasured } from '../src/measure.mjs';
 import { measureEnergy, probeEnergyCounter, ENERGY_ROOT_ENV } from '../src/energy.mjs';
 import { openPromotion, PromotionError, candidateDigest, verifyCandidateBehavior } from '../src/promotion.mjs';
 import { witnessVerifierByName } from '../src/representation.mjs';
+import { describeOntology, loadOntology, OntologyError } from '../src/ontology.mjs';
 
 const CLI_VERSION = '0.2.0';
 
@@ -63,6 +64,7 @@ function main(argv) {
     case 'verify': return verifyCmd(rest);
     case 'doctor': return doctorCmd(rest);
     case 'guide': return guideCmd(rest);
+    case 'ontology': return ontologyCmd(rest);
     case '-h':
     case '--help':
       usage();
@@ -131,6 +133,13 @@ Usage:
   eigenstate doctor [--json]
      Report the environment and the exact capability matrix: interpreter,
      native toolchain, what the backend lowers/refuses, and the fast test loop.
+  eigenstate ontology [<file.json>] [--json]
+     With no file: print the L4 ontology interface (what it accepts, what it
+     refuses, and the capability table — every entry false, because nothing here
+     reasons over an ontology: src/ontology.mjs). With a file: validate the
+     document against that interface and print its digest, or refuse it by name.
+     An ontology is not attached to any search: a candidate or a meta-constraint
+     that declares one is refused (docs/ONTOLOGY-v0.1.md).
   eigenstate guide [topic] [--json]
      Offline, curated guide (topics: ${guideIndex().map((t) => t.name).join(', ')}).
      Written for people and for coding agents that cannot read three specs first.
@@ -881,6 +890,73 @@ async function compileCmd(args) {
     console.log(`  generated source: ${result.source}`);
   } catch (e) {
     console.error(`COMPILE FAILED: ${e.message}`);
+    process.exit(1);
+  }
+}
+
+/**
+ * `eigenstate ontology` — validate a document against the L4 interface, or print
+ * the interface itself.
+ *
+ * The verb exists so the interface is inspectable and its refusals are reachable
+ * from the command line; it deliberately does nothing else. There is no engine
+ * that consumes a validated ontology, which is why the report ends with the
+ * capability table (all false) rather than with a result.
+ */
+function ontologyCmd(args) {
+  const { flags, files } = parseFlags(args);
+  if (!files[0]) {
+    const described = describeOntology();
+    if (flags.json) {
+      console.log(JSON.stringify({ tool: 'eigenstate', version: CLI_VERSION, ontology: described }, null, 1));
+      return;
+    }
+    console.log(`ontology interface ${described.format} v${described.version} — ${described.status}`);
+    console.log('  kinds:');
+    for (const [kind, sentence] of Object.entries(described.kinds)) console.log(`    ${kind.padEnd(10)} ${sentence}`);
+    console.log(`  attribute types: ${described.attributeTypes.join(', ')}`);
+    console.log('  capabilities:');
+    for (const [name, value] of Object.entries(described.capabilities)) {
+      console.log(`    ${name.padEnd(22)} ${value ? 'yes' : 'no'}`);
+    }
+    console.log(`  consumes:    ${described.consumes}`);
+    console.log('  refuses:');
+    for (const sentence of Object.values(described.refuses)) console.log(`    ${sentence}`);
+    console.log(`  exit criterion: ${described.exitCriterion}`);
+    return;
+  }
+  const file = files[0];
+  let document;
+  try {
+    document = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    console.error(`ONTOLOGY REFUSED: ${file}: ${e.message}`);
+    process.exit(1);
+  }
+  try {
+    const loaded = loadOntology(document);
+    if (flags.json) {
+      console.log(JSON.stringify({
+        tool: 'eigenstate', version: CLI_VERSION, file,
+        format: loaded.format, version: loaded.version, name: loaded.name,
+        digest: loaded.digest, status: loaded.status, capabilities: loaded.capabilities,
+        counts: {
+          entities: loaded.entities.length,
+          attributes: loaded.attributes.length,
+          relations: loaded.relations.length,
+          processes: loaded.processes.length,
+        },
+      }, null, 1));
+      return;
+    }
+    console.log(`ontology ${loaded.name} — ${loaded.format} v${loaded.version} (${loaded.status})`);
+    console.log(`  digest:     ${loaded.digest}`);
+    console.log(`  declares:   ${loaded.entities.length} entit(ies), ${loaded.attributes.length} attribute(s), ${loaded.relations.length} relation(s), ${loaded.processes.length} process(es)`);
+    console.log(`  consumes:   ${describeOntology().consumes}`);
+    console.log('  capabilities: none (no reasoning, no inference, no effect on any search)');
+  } catch (e) {
+    if (!(e instanceof OntologyError)) throw e;
+    console.error(`ONTOLOGY REFUSED: ${e.code}: ${e.message}`);
     process.exit(1);
   }
 }

@@ -124,6 +124,15 @@ export function recordDigest(value) {
 
 function normalize(candidate) {
   object(candidate, 'candidate');
+  // The L4 ontology interface is interface-only (src/ontology.mjs): nothing in
+  // this repository reasons over an ontology, so a candidate that carried one
+  // would be an artifact asserting a vocabulary nothing reads — a claim wearing
+  // the clothes of evidence. Refused by name, at the artifact boundary, rather
+  // than silently ignored by a digest that would then differ from the one the
+  // author computed.
+  if (Object.hasOwn(candidate, 'ontology')) {
+    fail('a candidate may not declare `ontology`: the L4 ontology interface is interface-only and nothing here reads one (docs/ONTOLOGY-v0.1.md); remove the field, or land the ontology layer first');
+  }
   const out = { ...candidate };
   if (out.format === undefined) out.format = CANDIDATE_FORMAT;
   if (out.evidence === undefined) out.evidence = {};
