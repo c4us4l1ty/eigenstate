@@ -772,7 +772,13 @@ F1 gains the V axis, the §10 corpus rows and the 0.9–1.1× target row.
 F2’s wording gains the flight-critical/experimental separation as its
 acceptance premise. F4 is relabelled **L1** of the meta-evolution stack,
 with L2–L4 gated as above. F6 (effect totality) is added as a proposed
-sixth slice. No other slice changes; no gate in ARCHITECTURE-v1.md is
+sixth slice, and its classification half now lands as data plus a
+measurement: `src/effects.mjs` holds the closed table and
+`assertEffectTotality`, `bench/effects_sweep.mjs` checks the engine's
+executed effects against the derived closures, and a `scope` body — the
+one executable block that is not a transform — carries its own effect set
+(docs/ESIR-v0.2.md §1.24). The surface notation `A → B ! ℰ` itself is
+still unbuilt. No other slice changes; no gate in ARCHITECTURE-v1.md is
 renumbered, waived or reordered by this appendix.
 
 ---

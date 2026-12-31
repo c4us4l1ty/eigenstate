@@ -28,6 +28,7 @@ import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { backendByName } from '../src/codegen/backend.mjs';
 import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
+import { effectTable } from '../src/effects.mjs';
 import { renderSupportMatrix } from '../src/support-matrix.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
 import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
@@ -126,6 +127,9 @@ Usage:
   eigenstate esir <file.es> [--json]
      Check, then print the ESIR semantic graph: transforms, dependencies,
      effects, obligations and declaration statuses (docs/ESIR-v0.2.md).
+  eigenstate esir --effects [--json]
+     Print the effect classification itself (F6): the vocabulary with its
+     sinks, the statement and expression tables, and the explicit pure lists.
   eigenstate support-matrix
      Print docs/SUPPORT-MATRIX.md — the generated per-backend disposition of
      every grammar construct, from GRAMMAR_KINDS and BACKEND_SUPPORT. CI
@@ -172,6 +176,7 @@ function parseFlags(args) {
     else if (a === '--json') { flags.json = true; }
     else if (a === '--quiet') { flags.quiet = true; }
     else if (a === '--support') { flags.support = true; }
+    else if (a === '--effects') { flags.effects = true; }
     else if (a === '--execute') { flags.execute = true; }
     else if (a === '--backend') { flags.backend = args[++i]; }
     else if (a === '--evidence') { flags.evidence = args[++i]; }
@@ -478,7 +483,29 @@ function statusForDecl(ir, d) {
 
 async function esirCmd(args) {
   const { flags, files } = parseFlags(args);
-  if (!files[0]) { console.error('esir: missing <file.es>'); process.exit(1); }
+  // F6: the classification is data (src/effects.mjs), so the table is a thing
+  // you can read without a program — which is what makes "every construct has a
+  // disposition" inspectable rather than a claim in a comment.
+  if (flags.effects) {
+    const table = effectTable();
+    if (flags.json) {
+      console.log(JSON.stringify(table, null, 2));
+      return;
+    }
+    console.log('effect vocabulary (src/effects.mjs; F6 totality checked against the grammar)');
+    for (const [name, meta] of Object.entries(table.effects)) {
+      const kinds = [
+        ...Object.entries(table.statementEffects).filter(([, e]) => e === name).map(([k]) => k),
+        ...Object.entries(table.expressionEffects).filter(([, e]) => e === name).map(([k]) => `${k} (expression)`),
+      ];
+      console.log(`  ${name.padEnd(8)} -> ${meta.sink.padEnd(12)} ${kinds.join(', ') || '(no kind)'}`);
+      console.log(`  ${' '.repeat(8)}    ${meta.describe}`);
+    }
+    console.log(`  pure statements: ${table.pureStatements.join(', ')}`);
+    console.log(`  pure expressions: ${table.pureExpressions.join(', ')}`);
+    return;
+  }
+  if (!files[0]) { console.error('esir: missing <file.es> (or pass --effects for the classification table)'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
   const ir = buildEsir(ast, { source: files[0], checked: true });
   if (flags.json) {

@@ -213,8 +213,22 @@ flowchart LR
    `summary.transitiveEffectClosures` counts transforms whose closure
    exceeds their own effects (docs/ESIR-v0.2.md §1.1, §3). Capability
    coverage stays the checker's per-hop ES0502 rule; native refusal by
-   name unchanged. Remaining from F6: the `f : A → B ! ℰ` surface notation
-   is proposal-only (FRONTIER App. A.2), not v0.2 syntax.
+   name unchanged. *Totality and measurement landed 2026-12-31:* the
+   classification is a closed data table (`src/effects.mjs`: ten effects
+   with sinks, statement/expression tables, explicit pure lists) and
+   `assertEffectTotality(GRAMMAR_KINDS)` — called by `buildEsir` before it
+   walks — refuses a kind in neither table, a kind in both, a table entry
+   the grammar lacks, and an effect outside the vocabulary; the engine's
+   half is a runtime trace (`report.effects`, opt-in), every executed
+   effect attributed to `scope:<name>`, else a transform, else
+   `(top level)`; and `bench/effects_sweep.mjs` compares the two over the
+   corpus, exiting 1 on any effect performed but not derived. Scope bodies
+   — executable code that is not a transform — gained
+   `effects`/`effectsClosure` because the sweep found them unclaimed
+   (docs/ESIR-v0.2.md §1.24). Remaining from F6: the `f : A → B ! ℰ`
+   surface notation is proposal-only (FRONTIER App. A.2), not v0.2
+   syntax; and the corpus exercises two of the ten effects, the rest
+   covered by fixtures only.
    *Unblocks:* the demand-driven runtime (§9 of FRONTIER App. A) — you
    cannot include only reachable facilities until reachability is checked.
 3. **F3 — Fidelity morphism with ε (M5; regime B).** Appendix-B pair grows
