@@ -155,6 +155,31 @@ test('quantity: exactly one dimension, from the unit table, with a dimension', (
   refused('quantity v { dimension d: m/m }\nfn main { print 1 }', 'ES0307', /dimensionless/);
 });
 
+test('units: a unit this language does not know is named, in a literal too', () => {
+  // `degC` is not in the unit table. At statement level the checker names it
+  // (`ES0304`); inside an array or record literal the number parser correctly
+  // refuses to swallow it, and the reader used to get "expected PUNCT ',' but
+  // got IDENT 'degC'" — a sentence about punctuation for a mistake about units.
+  for (const src of [
+    'fn main { let xs: [real; 2] = [1.0 degC, 2.0 degC] }',
+    'record C { T: real }\nfn main { let c: C = C { T: 2 degC } }',
+  ]) {
+    assert.throws(() => parse(src), (e) => {
+      assert.ok(e instanceof ParseError, src);
+      assert.match(e.message, /'degC' is a unit this language does not know/, src);
+      assert.match(e.message, /known units: .*km/, 'the message lists what it does know');
+      return true;
+    });
+  }
+  // The same shape for a missing comma, which is the other cause it names…
+  assert.throws(() => parse('fn main { let xs: [int; 2] = [1 2] }'), ParseError);
+  // …and a statement boundary is not mistaken for one: two statements on one
+  // line after a value still parse, because a literal list is the only place
+  // where an identifier cannot follow a value.
+  const two = parse('fn main { let a: int = 1 b = 2 print a + b }').decls[0].body;
+  assert.deepEqual(two.map((st) => st.kind), ['Let', 'Assign', 'PrintStmt']);
+});
+
 test('quantity: a name that a unit or a type already owns is refused', () => {
   refused('quantity km { dimension d: m }\nfn main { print 1 }', 'ES0307', /already a unit/);
   refused('record P { x: int }\nquantity P { dimension d: m }\nfn main { print 1 }', 'ES0307', /record of the same name/);

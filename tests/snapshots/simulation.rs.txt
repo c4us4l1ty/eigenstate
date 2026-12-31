@@ -6,13 +6,13 @@
 struct EigSpace_diffusion { steps: i64 }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -22,8 +22,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -41,7 +41,7 @@ fn run(steps: i64, r: f64) -> [f64; 64] {
     let mut i0: i64 = 0i64;
     while (i0 < 8i64) {
         let mut j0: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (j0 < 8i64) {
             { let __es_i = ((i0 * 8i64) + j0); let __es_v = initial(i0, j0); eig_index_set(&mut u, __es_i, __es_v); }
             eig_thermo_charge(1, 64u64);
@@ -54,15 +54,15 @@ fn run(steps: i64, r: f64) -> [f64; 64] {
     let mut s: i64 = 0i64;
     while (s < steps) {
         let mut w: [f64; 64] = [0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64];
-        eig_thermo_charge(2, 4096u64);
+        eig_thermo_charge(3, 4096u64);
         let mut i: i64 = 1i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (i < 7i64) {
             let mut j: i64 = 1i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (j < 7i64) {
                 let mut c: i64 = ((i * 8i64) + j);
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 { let __es_i = c; let __es_v = (eig_index_get(&u, c) + (r * ((((eig_index_get(&u, (c - 8i64)) + eig_index_get(&u, (c + 8i64))) + eig_index_get(&u, (c - 1i64))) + eig_index_get(&u, (c + 1i64))) - (4.0f64 * eig_index_get(&u, c))))); eig_index_set(&mut w, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
                 j = (j + 1i64);
@@ -102,7 +102,7 @@ fn max_deviation(steps: i64) -> f64 {
     let mut k: i64 = 0i64;
     while (k < 64i64) {
         let mut d: f64 = ((eig_index_get(&u, k) - eig_index_get(&r, k))).abs();
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         if (d > m) {
             m = d;
             eig_thermo_charge(0, 64u64);
@@ -151,6 +151,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -244,7 +248,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":\"quality\",\"source\":\"simulation.es\"},\"lineage\":{\"key\":\"0cb190fada3776f033d31b0fe8b09e5e56329f8a445074d6236b74cf4f4f3cc6\",\"self\":\"Eigenstate:#10\",\"decl\":\"4e11c86d686cc7d892ac4612b9751cf748dd2d0ec476483129d831d87a12058b\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:faithful\",\"digest\":\"a427b4d76117e5b0fdc8a035e59815a81183c6f47784dfbf7b0af967e4dbee0d\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#10\",\"digest\":\"4e11c86d686cc7d892ac4612b9751cf748dd2d0ec476483129d831d87a12058b\"},{\"decl\":\"Fn:initial\",\"digest\":\"a3ca5297bd0b70b1c23476aa4066cebf0255c49952ec7ce084fa356b18fdf18e\"},{\"decl\":\"Fn:max_deviation\",\"digest\":\"a0e23269a1bb55f70268f2e881157292c5966cba1901806c420f41de429ff597\"},{\"decl\":\"Fn:reference_field\",\"digest\":\"84bd335174d237ed116c78f2a691ac38606e4d58c4048b954dd1ea79cd25eeab\"},{\"decl\":\"Fn:run\",\"digest\":\"082f5d3d7c23123461d82260183131929a26bcb719a72b427b840c0aaa81dc14\"},{\"decl\":\"Fn:work\",\"digest\":\"b6d91f075cd1c05cf5e349deb8c998b124ebc6e936fef8bb576c47d7c944aabb\"},{\"decl\":\"Profile:quality\",\"digest\":\"c0bf64690fdd21c493b1b8336103294bcef3168bcab3095389e7e49c0e2efc66\"},{\"decl\":\"Space:diffusion\",\"digest\":\"e5b65528d88aae61820b428de1efc68f6780eb5059334f882daf540715239e62\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":\"quality\",\"source\":\"simulation.es\"},\"lineage\":{\"key\":\"6357fc8c8680f8c28b71eb627243d694d3f58e49d2f0be0c3229a4bc3825c95c\",\"self\":\"Eigenstate:#10\",\"decl\":\"b36d79c26942d36575286390c774b486cb77f1ffe52872b6efa50a059ac98522\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:faithful\",\"digest\":\"5cc055f6ebf98736586658a666b2c7290b9a018a8559f80fb9798a4bb9777b8d\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#10\",\"digest\":\"b36d79c26942d36575286390c774b486cb77f1ffe52872b6efa50a059ac98522\"},{\"decl\":\"Fn:initial\",\"digest\":\"a3ca5297bd0b70b1c23476aa4066cebf0255c49952ec7ce084fa356b18fdf18e\"},{\"decl\":\"Fn:max_deviation\",\"digest\":\"3177a421f7c34f4fc511de31c8e3be5b5d10a50af357cccad2c1e1fe08a775e3\"},{\"decl\":\"Fn:reference_field\",\"digest\":\"650195fb8ca3878034e0cf010dc1a70f32a883e47aa4f821abdb3394c5a1d544\"},{\"decl\":\"Fn:run\",\"digest\":\"e0273c92b3a8871246880ccf19a33d7cbca0b2a2b4a19be47f51dad48308b148\"},{\"decl\":\"Fn:work\",\"digest\":\"b6d91f075cd1c05cf5e349deb8c998b124ebc6e936fef8bb576c47d7c944aabb\"},{\"decl\":\"Profile:quality\",\"digest\":\"c0bf64690fdd21c493b1b8336103294bcef3168bcab3095389e7e49c0e2efc66\"},{\"decl\":\"Space:diffusion\",\"digest\":\"e5b65528d88aae61820b428de1efc68f6780eb5059334f882daf540715239e62\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

@@ -863,7 +863,10 @@ Fixed arrays arrived with three new facts and one deletion:
 - **`arraylit` and `indexassign` are node kinds.** A literal is
   `{k:'arraylit', elems:[…], elemType, t}`; an element write is
   `{k:'indexassign', name, idx, e}`. Reads were already `index`; the difference
-  is that `index` now has a lowering instead of a refusal.
+  is that `index` now has a lowering instead of a refusal. A write that goes
+  deeper than one index — any path with a field step or two indices — is
+  `pathassign`, added by §1.25; the single-index form above is kept unchanged
+  on purpose, so the programs that existed before it keep their digest.
 - **`index` left the refusal table, and nothing replaced it.** The native
   backend lowers both node kinds. Slice 1 then refused *element types* at check
   time (`records and strings have clone semantics the native backend does not
@@ -935,10 +938,12 @@ the accounting needed — a record element write (128 bits: the element's fields
 not the array) and a string rebinding (0 bits, `unaccounted: 1`, counted the same
 way by both emitters rather than guessed at a pointer width).
 
-Two limits stay stated. Records are compared structurally but there is no record
-element *field write* syntax (`cs[0].v = 1.0` is a parse error, as it always
-was), so the aggregate element surface is: whole-element writes, reads through
-field access, and copies at the three boundaries. And the clone is a value
+Two limits stay stated. Records are compared structurally but there was no
+record element *field write* syntax (`cs[0].v = 1.0` was a parse error), so the
+aggregate element surface was: whole-element writes, reads through field access,
+and copies at the three boundaries. The first of those two limits is gone —
+§1.25 added the path write this section had to work around — and the second
+stands: the copy is a value semantic, not a performance claim. And the clone is a value
 semantic, not a performance claim: an array of records copied into a loop body
 copies, exactly as the interpreter does, and no escape analysis was attempted.
 
@@ -1354,6 +1359,94 @@ still contribute an effect the closure conservatively names, and no dynamic
 observation can prove a bound *decrease*. The notation `f : A → B ! ℰ` remains
 proposal-only (FRONTIER App. A.2), not v0.2 syntax.
 
+### 1.25 Path assignment: one grammar for three engines, and a copy that had to get deeper
+
+Records and arrays are values, but until now a value could only be replaced
+wholesale: `cs[2] = …` was legal and `cs[2].v = 1.0` was a parse error, and a
+nested array could be read `m[1][0]` but written only one index at a time. The
+missing statement is small and the rules it needs are not, which is why it is a
+slice of its own.
+
+**One path, parsed once.** `parseAssignPath()` reads
+`Ident ('.' IDENT | '[' expr ']')* '='`, with each index expression taken from
+the ordinary expression parser (the old code scanned tokens to the matching `]`,
+which cannot nest), and backtracks to the statement start if the result is not
+an assignment: a record literal `P { … }` at statement start must not be mistaken
+for a target with an unread `=`. A path of zero steps stays `Assign`; a path of
+any length stays a single statement, `PathAssign { name, steps, expr }`, so the
+checker, the runtime and both emitters walk the same ordered list instead of
+each re-deriving one.
+
+**The IR's compatibility promise.** The encoding distinguishes two cases:
+exactly one index step keeps the v0.2 node `{k:'indexassign', name, idx, e}`,
+byte for byte, so no existing program's IR digest, lineage key or
+declaration-cache entry moves; anything else is
+`{k:'pathassign', name, path:[{k:'idx', e} | {k:'f', name}], e, wt}` with `wt`
+the type of the final place. `tests/path_assign.test.mjs` asserts both halves
+of that rule so the promise cannot quietly lapse.
+
+**The copy had to get deeper, and that is the whole reason this is a semantic
+slice.** The interpreter copied records and arrays shallowly at the boundaries
+that make a value a value (assignment, argument passing, `return`). That was
+invisible while assignment could only replace a whole variable: `let b = a` gave
+`b` fresh slots, and a write to `b[i]` could not reach `a`. A path write makes
+the element reachable, so `let b = a; b[0].f = 1` would have written into `a`
+in the interpreter and nowhere else — a three-way divergence introduced by a
+feature that looked like syntax. `copyValue` in `src/runtime.mjs` is now
+recursive over arrays and records (plain objects, explicitly not
+`structuredClone`), and the test that would have caught it holds
+`let b = a; b[0].x = 100` to `a[0].x == 1` in all three engines.
+
+**Evaluation order, and a write that is also a read.** Every index is evaluated
+first, then the value, then the descent: `xs[i] = xs[i] + xs[i + 1]` reads the
+array it is about to write, and `f(xs, xs[0])` cannot observe a half-written
+array. The reference emitter builds one temporary per index plus one for the
+value before taking a single `&mut` borrow, so the Rust borrow checker enforces
+the same order the interpreter already had; a place that is already a reference
+is *reborrowed* (`eig_index_ref(p, i)`, not `&mut p`) and a path that ends at
+an index is dereferenced (`*place = v`), both of which the first two compile
+attempts got wrong (E0308, E0594/E0596 on an immutable parameter: the emitter
+only marked parameters `mut` for the two statement kinds it knew, and now knows
+three).
+
+**A fourth destroy-site: `field`.** A field write destroys the field's storage
+and an element write destroys an element's, and the accounting must not add
+them together: the interpreter charges `field` with `width(fieldType)` and the
+two emitters count the same site, so `{"bits_erased":…,"rebind":…,"element":…
+,"field":…,"loop_let":…,"unaccounted":…}` still reads the same on all three
+engines. The new row in `tests/erasure_parity.test.mjs` writes a field twice
+through an element and once on a plain record, and one nested-array element:
+256 bits that are 3 × 64 (fields) + 128 (one `[int; 2]` element), identical in
+C, Rust and the interpreter.
+
+**Refusals by name, not by accident.** A field of something that is not a
+record (`ES0900`, "field assignment needs a record"), an unknown field
+(`ES0205`, "record 'P' has no field 'nope'"), a field with a value of the wrong
+type (`ES0900`, "field 'x': expected int, got real"), a non-`int` index, and a
+constant index out of bounds (`ES0306`, naming the *array* the index violated —
+`'m'[1]` for `m[1][5]` — rather than the failing step) are all rejected at check
+time. Nothing about a path write is accepted and then silently mis-lowered.
+
+**Evidence it ships with.** `tests/path_assign.test.mjs` is six tests. One holds
+seven programs to digit-for-digit agreement across interpreter, Rust and C: a
+record field, an element's field, a nested-array element, a copy of an array of
+records, a callee that writes into its parameter (and cannot reach its caller),
+a record literal that copies an aggregate read, and an index that reads the
+array it is about to write. The other five are the deep-copy rule on its own,
+the erasure sites, the frozen IR shape, the five refusals, and reuse purity. The generated-program side gained a shape,
+`path_writes` (`tests/generator.mjs`), so the differential suite writes through
+paths under seed control in all three engines — 60 fuzz seeds agree. And a
+workload, `examples/field_sweep.es`, runs four relaxation sweeps one field at a
+time: 4096 bits erased, `rebind 32 / field 24 / loop_let 8`, the same six digits
+and the same four site counts from the interpreter, the Rust binary and the C
+binary.
+
+**What this does not claim.** There is still no compound assignment (`x += 1`),
+no `let mut`, and no array-typed field of a space dimension, so the AoS/SoA
+witness still has nothing aggregate to transpose. The write is a value write,
+not an optimization: no escape analysis was attempted, and a record copied into
+a loop body is copied, exactly as the interpreter copies it.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -1411,7 +1504,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 761 tests, native parity included
+npm test                                  # 769 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -1431,7 +1524,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **761/761 tests**, 200 fuzz
+Measured on this machine at the time of writing: **769/769 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

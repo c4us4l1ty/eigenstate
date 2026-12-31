@@ -3,13 +3,13 @@
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -19,8 +19,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -63,6 +63,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 struct EigCert {

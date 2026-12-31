@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, HashMap};
 struct Lookup { work: i64, found: i64, checksum: i64 }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -25,8 +25,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -108,11 +108,11 @@ fn scan_lookup__es_body() -> Lookup {
     let mut k: i64 = 0i64;
     while (k < queries()) {
         let mut q: i64 = query(k);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut i: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut done: bool = false;
-        eig_thermo_charge(2, 1u64);
+        eig_thermo_charge(3, 1u64);
         while (i < entries()) {
             if (done == false) {
                 work = (work + 1i64);
@@ -204,15 +204,15 @@ fn indexed_lookup__es_body(mut b: &'static str) -> Lookup {
     let mut k: i64 = 0i64;
     while (k < queries()) {
         let mut q: i64 = query(k);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut bq: i64 = eig_mod(q, buckets);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         work = (work + 1i64);
         eig_thermo_charge(0, 64u64);
         let mut j: i64 = eig_index_get(&start, bq);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut done: bool = false;
-        eig_thermo_charge(2, 1u64);
+        eig_thermo_charge(3, 1u64);
         while (j < eig_index_get(&start, (bq + 1i64))) {
             if (done == false) {
                 work = (work + 1i64);
@@ -281,6 +281,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -375,7 +379,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"index_operations\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"structural_index_lookup.es\"},\"lineage\":{\"key\":\"f8c58a3464688afa6877ebbc1fea3d14de272258db143e5f93c73bf83d5f842e\",\"self\":\"Eigenstate:#15\",\"decl\":\"ad4908d3c7ff27d9db9509c4b03c967dd4825a9d989ae487f64133282bdd03c7\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:complete\",\"digest\":\"60089c8c118e81d2f69c9172c63e9615de476a2e18513174750ca9a4eef002b6\"},{\"decl\":\"Constraint:exact\",\"digest\":\"4b70be9b422452eec885f053c564b097ed992cce663e6584f54bb033d268ea1e\"},{\"decl\":\"Cost:ops\",\"digest\":\"d14cef9cbb39908df33a40c9e5acfd3961570b621692215f3c4529d1638cd464\"},{\"decl\":\"Eigenstate:#15\",\"digest\":\"ad4908d3c7ff27d9db9509c4b03c967dd4825a9d989ae487f64133282bdd03c7\"},{\"decl\":\"Fn:bucket_count\",\"digest\":\"0409d45a310eca02b9493744207680f70e89858cb1b663e50c6e490f0a110f61\"},{\"decl\":\"Fn:entries\",\"digest\":\"337219b481311cce8e58da1aeabab1f41edcb97fb214377a0755c0784a1a3eeb\"},{\"decl\":\"Fn:indexed_lookup\",\"digest\":\"19549724c420b4e455d7a7d0429a3b53f691801c7b772497ca8b7e3ff533f028\"},{\"decl\":\"Fn:key\",\"digest\":\"4f65035ce576420c71f640694a57d74db782ea0a86b2935361b20b86737f6663\"},{\"decl\":\"Fn:queries\",\"digest\":\"7d1e80c5447c4777997bfa6899f4edcccda410332d3521e1fc5dd1a03850ee83\"},{\"decl\":\"Fn:query\",\"digest\":\"7b33b5470e75c6138186d12bbb8d201f61f5d1b7be251e5e428fce41629f700b\"},{\"decl\":\"Fn:scan_lookup\",\"digest\":\"1308e9c02fa97b133a967b167c5d4d6d03f88c923f9eb223f5e01d56ba21d738\"},{\"decl\":\"Fn:value\",\"digest\":\"faa14e6866ebda272ccbf7a52cbd0e621919c4afc7d3b5339f9724e5beb58247\"},{\"decl\":\"Fn:zero_64\",\"digest\":\"4be24a724c948bdea3393eca6ba163655af5de2673f27e618d3e8c40cbb003b4\"},{\"decl\":\"Fn:zero_65\",\"digest\":\"1234166ea26ed0af3613cb19c5db5b3ef52da1c252c3b727dcac17970257e41b\"},{\"decl\":\"Space:indexing\",\"digest\":\"672ea921187bcffe603f9693d8a42cfeeb1da5be5710d144617646659d2d2b9c\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"index_operations\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"structural_index_lookup.es\"},\"lineage\":{\"key\":\"e19a9b4fbea1a6bd1ae3d5c5ad4bfb286663b3dd196655e069fb6ed814987229\",\"self\":\"Eigenstate:#15\",\"decl\":\"a0e32aa38c9bf9d3d57f899be5886c3f345287269207d1d3a0dea0261e9eada3\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:complete\",\"digest\":\"f6dd52694a4c66750e936855aef917880c705e78dd77c446a4e24fca0b89b2c6\"},{\"decl\":\"Constraint:exact\",\"digest\":\"706bdbb7af46f38d33ce14a08be8fda60cd4fe1d72510dcb47c255aee805e974\"},{\"decl\":\"Cost:ops\",\"digest\":\"d14cef9cbb39908df33a40c9e5acfd3961570b621692215f3c4529d1638cd464\"},{\"decl\":\"Eigenstate:#15\",\"digest\":\"a0e32aa38c9bf9d3d57f899be5886c3f345287269207d1d3a0dea0261e9eada3\"},{\"decl\":\"Fn:bucket_count\",\"digest\":\"0409d45a310eca02b9493744207680f70e89858cb1b663e50c6e490f0a110f61\"},{\"decl\":\"Fn:entries\",\"digest\":\"337219b481311cce8e58da1aeabab1f41edcb97fb214377a0755c0784a1a3eeb\"},{\"decl\":\"Fn:indexed_lookup\",\"digest\":\"3f3ea021475a34aa231064bda50d987101099f6e5285922dfc561ddfa0d97b38\"},{\"decl\":\"Fn:key\",\"digest\":\"4f65035ce576420c71f640694a57d74db782ea0a86b2935361b20b86737f6663\"},{\"decl\":\"Fn:queries\",\"digest\":\"7d1e80c5447c4777997bfa6899f4edcccda410332d3521e1fc5dd1a03850ee83\"},{\"decl\":\"Fn:query\",\"digest\":\"7b33b5470e75c6138186d12bbb8d201f61f5d1b7be251e5e428fce41629f700b\"},{\"decl\":\"Fn:scan_lookup\",\"digest\":\"1308e9c02fa97b133a967b167c5d4d6d03f88c923f9eb223f5e01d56ba21d738\"},{\"decl\":\"Fn:value\",\"digest\":\"faa14e6866ebda272ccbf7a52cbd0e621919c4afc7d3b5339f9724e5beb58247\"},{\"decl\":\"Fn:zero_64\",\"digest\":\"4be24a724c948bdea3393eca6ba163655af5de2673f27e618d3e8c40cbb003b4\"},{\"decl\":\"Fn:zero_65\",\"digest\":\"1234166ea26ed0af3613cb19c5db5b3ef52da1c252c3b727dcac17970257e41b\"},{\"decl\":\"Space:indexing\",\"digest\":\"672ea921187bcffe603f9693d8a42cfeeb1da5be5710d144617646659d2d2b9c\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

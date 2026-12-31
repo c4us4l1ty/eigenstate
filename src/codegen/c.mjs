@@ -518,6 +518,28 @@ export function compileC(ast, options = {}) {
         out.push(chargeLine(pad, node, 'element'));
         return;
       }
+      case 'pathassign': {
+        // A field write, or a path with more than one subscript. The same
+        // temporaries-before-writes rule as `indexassign`: neither an index nor
+        // the value may be reordered after a write, so all of them are computed
+        // first and the place is then assembled left to right.
+        const id = stmtUniq++;
+        const vt = cTypeOfFull(node.e.t, 'assigned value');
+        const pre = [];
+        let place = localCName(ctx, node.name, 'path-assignment target');
+        node.path.forEach((step, i) => {
+          if (step.k === 'idx') {
+            pre.push(`int64_t __es_i_${id}_${i} = ${emitExpr(step.e, ctx)};`);
+            place = `${place}.v[__es_i_${id}_${i}]`;
+          } else {
+            place = `${place}.${escIdent(step.name)}`;
+          }
+        });
+        const last = node.path[node.path.length - 1];
+        out.push(`${pad}{ ${pre.join(' ')} ${vt} __es_v_${id} = ${emitExpr(node.e, ctx)}; ${place} = __es_v_${id}; }`);
+        out.push(chargeLine(pad, node, last && last.k === 'f' ? 'field' : 'element'));
+        return;
+      }
       case 'expr': {
         out.push(`${pad}${emitExpr(node.e, ctx)};`);
         return;
@@ -809,15 +831,20 @@ export function compileC(ast, options = {}) {
     'static unsigned long long eig_thermo_rebind_sites = 0;',
     'static unsigned long long eig_thermo_element_bits = 0;',
     'static unsigned long long eig_thermo_element_sites = 0;',
+    // A field write (`r.f = e`, `cs[i].f = e`) destroys the field's storage, not
+    // an element's, so it is its own site here and in src/runtime.mjs.
+    'static unsigned long long eig_thermo_field_bits = 0;',
+    'static unsigned long long eig_thermo_field_sites = 0;',
     'static unsigned long long eig_thermo_loop_let_bits = 0;',
     'static unsigned long long eig_thermo_loop_let_sites = 0;',
     'static unsigned long long eig_thermo_unaccounted = 0;',
     'static void eig_print_thermo_stats(void) {',
     '    printf("{\\"thermo\\":{\\"bits_erased\\":%llu,\\"rebind\\":%llu,'
-      + '\\"element\\":%llu,\\"loop_let\\":%llu,\\"unaccounted\\":%llu}}\\n",',
-    '        eig_thermo_rebind_bits + eig_thermo_element_bits + eig_thermo_loop_let_bits,',
-    '        eig_thermo_rebind_sites, eig_thermo_element_sites, eig_thermo_loop_let_sites,',
-    '        eig_thermo_unaccounted);',
+      + '\\"element\\":%llu,\\"field\\":%llu,\\"loop_let\\":%llu,\\"unaccounted\\":%llu}}\\n",',
+    '        eig_thermo_rebind_bits + eig_thermo_element_bits + eig_thermo_field_bits'
+      + ' + eig_thermo_loop_let_bits,',
+    '        eig_thermo_rebind_sites, eig_thermo_element_sites, eig_thermo_field_sites,',
+    '        eig_thermo_loop_let_sites, eig_thermo_unaccounted);',
     '}',
     '',
   ];

@@ -192,11 +192,31 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
       // number cannot be an interpreter-only opinion.
       case 'Assign':
         return { k: 'assign', name: node.name, e: expr(node.expr), wt: typeToEsir(node._erasureType ?? node._type) };
-      case 'IndexAssign':
+      case 'PathAssign': {
+        // A path of exactly one index keeps the v0.2 encoding (`indexassign`,
+        // documented in ESIR §2.6 and asserted by tests/arrays.test.mjs): every
+        // program that existed before field assignment was expressible gets the
+        // same IR, digest and lineage key it had. A longer path, or one that
+        // names a field, is `pathassign` with the steps in order.
+        if (node.steps.length === 1 && node.steps[0].k === 'index') {
+          return {
+            k: 'indexassign', name: node.name, idx: expr(node.steps[0].expr), e: expr(node.expr),
+            wt: typeToEsir(node._erasureType),
+          };
+        }
         return {
-          k: 'indexassign', name: node.name, idx: expr(node.index), e: expr(node.expr),
+          k: 'pathassign',
+          name: node.name,
+          // `idx` names the index step; `f` names the field step. Both carry
+          // the storage width the write destroys (`wt`), so the two native
+          // backends charge the same bits the interpreter charges.
+          path: node.steps.map((step) => (step.k === 'index'
+            ? { k: 'idx', e: expr(step.expr) }
+            : { k: 'f', name: step.name })),
+          e: expr(node.expr),
           wt: typeToEsir(node._erasureType),
         };
+      }
       case 'ExprStmt':
         return { k: 'expr', e: expr(node.expr) };
       case 'PrintStmt':

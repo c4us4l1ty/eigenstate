@@ -79,7 +79,7 @@ const STATEMENT_EFFECT = Object.freeze({
 
 /** Statement kinds with no effect of their own. */
 export const PURE_STATEMENTS = Object.freeze([
-  'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'Return', 'If', 'While', 'For',
+  'Let', 'Assign', 'PathAssign', 'ExprStmt', 'Return', 'If', 'While', 'For',
   // Declarations may appear as statements inside a `scope` block. Declaring is
   // not an effect; the `Scope` statement around them is (`scope`).
   'Space', 'Constraint', 'Contract', 'Service', 'Eigenstate',

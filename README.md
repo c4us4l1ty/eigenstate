@@ -81,6 +81,13 @@ element unit; without one the program is refused with the fix. See
 [`examples/sample_table.es`](examples/sample_table.es) and §3 of
 [`docs/SYNTAX-v0.2.md`](docs/SYNTAX-v0.2.md).
 
+A write can reach inside a value: `a[i] = e`, `r.f = e`, `cs[i].f = e` and
+`m[i][j] = e` all write into a place, every index is evaluated before the value,
+and a write into a copy stays in the copy (a parameter's field write cannot reach
+its caller). See [`examples/field_sweep.es`](examples/field_sweep.es) — four
+relaxation sweeps written one field at a time, printing the same digits in all
+three engines and erasing the same 4096 bits.
+
 A space can search a realization layout with the closed `layout { aos, soa }`
 dimension (`examples/layout_grid.es`). The native backend keeps independent
 AoS and SoA paths and checks their rows against one another; the C backend
@@ -127,7 +134,7 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, constraint reuse, node memo, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (761 tests)
+npm test             # checker, interpreter, native parity, constraint reuse, node memo, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, path assignment, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (769 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~30 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents

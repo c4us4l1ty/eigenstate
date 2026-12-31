@@ -81,7 +81,7 @@ test('arrays: the type annotation and the literal parse into the shapes the chec
 
 test('arrays: an element write is a statement, and `a[i] == x` is not one', () => {
   const write = parse('fn main { let xs: [int; 2] = [1, 2] xs[0] = 7 }').decls[0].body[1];
-  assert.equal(write.kind, 'IndexAssign');
+  assert.equal(write.kind, 'PathAssign');
   assert.equal(write.name, 'xs');
 
   const compare = parse('fn main { let xs: [int; 2] = [1, 2] if xs[0] == 7 { print 1 } }').decls[0].body[1];

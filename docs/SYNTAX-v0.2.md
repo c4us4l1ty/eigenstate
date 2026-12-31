@@ -79,8 +79,8 @@ return OrbitState { x: x, y: y, vx: vx, vy: vy }
   literal unambiguous next to blocks.
 - A literal must name every field exactly once; field expressions are
   checked against the declared field types.
-- Record variables support field access (`s.x`), assignment, parameters,
-  and returns. In the native backend a record argument is cloned at the
+- Record variables support field access (`s.x`), field assignment
+  (`s.x = e`), parameters, and returns. In the native backend a record argument is cloned at the
   call site, preserving Eigenstate's value semantics (the caller's
   variable remains usable).
 
@@ -144,6 +144,17 @@ dv[2] = 0.35 km/s            // element write
 print dv[1]                  // element read
 ```
 
+An element is a value like any other, so a write can reach inside it::
+
+```
+record Sample { v: real, k: int }
+let cs: [Sample; 2] = [Sample { v: 1.0, k: 1 }, Sample { v: 2.0, k: 2 }]
+cs[1].v = 2.5                // a field of an element
+cs[1].k = cs[0].k + 1        // the index and the value may read the array
+let grid: [[int; 2]; 2] = [[1, 2], [3, 4]]
+grid[0][1] = 7               // an element of a nested array
+```
+
 Rules, all enforced in `src/check.mjs`:
 
 - **The length is part of the type.** `N` must be a positive integer literal
@@ -177,8 +188,15 @@ Rules, all enforced in `src/check.mjs`:
   holds for an element that is itself a record, a string or another array (the
   interpreter copies at those three points; the native backend clones a read of a
   non-`Copy` place, which is what made aggregate element types possible).
-- **Writes are statements.** `a[i] = e` is the only mutation form; there is no
-  compound assignment, no slice, no `push`.
+- **Writes are statements.** A target is a name followed by any number of
+  `.field` and `[index]` steps, and the value is written into the final place:
+  `x = e`, `a[i] = e`, `r.f = e`, `cs[i].f = e`, `m[i][j] = e`. All indices are
+  evaluated before the value, and before the write, so `a[i] = a[i] + 1` and
+  `f(a, a[0])` mean what they read. There is no compound assignment, no slice,
+  no `push`.
+- **A write through a path is still a value write.** `r.f = e` writes into `r`;
+  if `r` is a copy (a parameter, an assignment target, a returned value), the
+  write stops at the copy.
 
 What is deliberately absent: printing an array (no formatting contract is
 agreed between the engines — the checker says "print its elements with a
@@ -1012,10 +1030,11 @@ Limits, stated plainly:
   a compile-time constant (`((a) * 1000.0f64)`), identical to the interpreter's,
   so converted values agree bit for bit;
 - records, field access, record parameters (cloned at call sites);
-- fixed arrays `[T; N]` of `int`/`real`/`bool`/enum, array literals, reads and
-  element writes, with bounds checks whose panic message matches the
-  interpreter's (§3); the two `eig_index_*` helpers appear in the prelude only
-  for programs that index;
+- fixed arrays `[T; N]` of `int`/`real`/`bool`/enum (and, since the aggregate
+  slice, of `string`, records and arrays), array literals, reads, element writes
+  and writes through a path (`cs[i].f = e`, `m[i][j] = e`), with bounds checks
+  whose panic message matches the interpreter's (§3); the `eig_index_*` helpers
+  appear in the prelude only for programs that index;
 - `@derive Memo` pure-function memoization (per-function caches, printed
   hit/miss evidence, §4.1);
 - the full design-space core of §4: space structs, samplers, constraint

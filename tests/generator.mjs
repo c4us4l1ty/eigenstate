@@ -34,6 +34,9 @@ export const SHAPES = [
   // generated program names the shape it actually produced, and `--fuzz` moves
   // past the re-mapping.
   'arrays_records', 'arrays_strings', 'arrays_nested', 'copies',
+  // Path assignment: writes into a field of an element, into a nested array, and
+  // through a callee's copy of an array of records.
+  'path_writes',
 ];
 
 /** Generate one program from a seed. */
@@ -61,6 +64,7 @@ export function generate(seed) {
     case 'arrays_strings': return generateArrayStrings(rnd, pick, int, seed);
     case 'arrays_nested': return generateArrayNested(rnd, pick, int, seed);
     case 'copies': return generateCopies(rnd, pick, int, seed);
+    case 'path_writes': return generatePathWrites(rnd, pick, int, seed);
     case 'store': return generateStore(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -234,6 +238,43 @@ fn main {
     print text
     print echo
     print shift(a, 0.5).y
+}
+`,
+  };
+}
+
+function generatePathWrites(rnd, pick, int, seed) {
+  const a = int(1, 9);
+  const b = int(1, 9);
+  const c = int(1, 9);
+  const k = int(1, 9);
+  const n = int(1, 9);
+  return {
+    shape: 'path_writes',
+    expect: null,
+    src: `${header(seed, 'path_writes')}record Cell { q: int, r: real }
+
+fn bump(cs: [Cell; 3], i: int) -> int {
+    cs[i].q = cs[i].q + ${k}
+    return cs[i].q
+}
+
+fn main {
+    let cs: [Cell; 3] = [Cell { q: ${a}, r: ${a}.5 }, Cell { q: ${b}, r: ${b}.5 }, Cell { q: ${c}, r: ${c}.5 }]
+    let copy: [Cell; 3] = cs
+    copy[0].q = 100
+    cs[1].q = cs[0].q + ${k}
+    cs[2].r = cs[2].r + 0.25
+    let m: [[int; 2]; 2] = [[${a}, ${b}], [${c}, ${n}]]
+    m[1][1] = m[1][0] + ${k}
+    print cs[0].q
+    print copy[0].q
+    print cs[1].q
+    print cs[2].r
+    print bump(cs, 2)
+    print cs[2].q
+    print m[1][1]
+    print m[1][0]
 }
 `,
   };

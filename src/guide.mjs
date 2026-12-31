@@ -100,20 +100,22 @@ A search is a declaration, not a statement: \`fn go() { eigenstate { ... } }\` i
 refused (no engine runs a search statement, and it has no value an expression
 could read), so the search goes at top level.
 
-Statements: let (optionally annotated) · assignment · element assignment
-(\`a[i] = e\`) · if/else · while · for x in lo..hi (inclusive) · return ·
-print · expression statements, plus the interpreter-only
-admit/refuse/observe/fit/replay/provide/race/par.
+Statements: let (optionally annotated) · assignment · path assignment —
+\`x = e\`, \`a[i] = e\`, \`r.f = e\`, \`cs[i].f = e\`, \`m[i][j] = e\` (every
+index is evaluated before the value, and a write into a copy stays in the copy) ·
+if/else · while · for x in lo..hi (inclusive) · return · print · expression
+statements, plus the interpreter-only admit/refuse/observe/fit/replay/provide/race/par.
 
 Expressions: literals, identifiers, field access, record literals, array
 literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,
 binary || && == != < > <= >= + - * / %. PI is a builtin constant.
 
 Fixed arrays: type \`[T; N]\` with a literal length, elements int/real/bool/
-enum. Length mismatch, an empty literal, a constant out-of-range index and a
+enum/string/record/array. Length mismatch, an empty literal, a constant out-of-range index and a
 non-int index are all refused at check time; a computed out-of-range index is
 the same error sentence in both engines. An array is a value: assignment,
-argument passing and return copy it. Printing an array, \`for x in xs\`, len and
+argument passing and return copy it, deeply — a record inside an array inside a
+parameter is still a copy. Printing an array, \`for x in xs\`, len and
 push do not exist — the refusals name the alternative.
 
 Builtins: abs min max floor ceil round sqrt pow sin cos exp log print

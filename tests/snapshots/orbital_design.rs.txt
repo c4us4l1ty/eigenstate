@@ -524,13 +524,13 @@ struct OrbitState { x: f64, y: f64, vx: f64, vy: f64 }
 struct KeplerResult { ecc_anom: f64, iterations: i64 }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -540,8 +540,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -596,11 +596,11 @@ fn kepler_solve__es_body(a: f64, e: f64, mu: f64, t: f64) -> KeplerResult {
     let mut done: bool = false;
     while !(done) {
         let mut f: f64 = ((ecc_anom - (e * eig_fdlibm::sin(ecc_anom))) - mean_anom);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut fp: f64 = (1.0f64 - (e * eig_fdlibm::cos(ecc_anom)));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut delta: f64 = (f / fp);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         ecc_anom = (ecc_anom - delta);
         eig_thermo_charge(0, 64u64);
         iterations = (iterations + 1i64);
@@ -665,65 +665,65 @@ fn rk4_state__es_body(a: f64, e: f64, mu: f64, t: f64, steps: i64) -> OrbitState
     let mut i: i64 = 0i64;
     while (i < steps) {
         let mut r1: f64 = (((x * x) + (y * y))).sqrt();
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut c1: f64 = (mu / ((r1 * r1) * r1));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k1x: f64 = vx;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k1y: f64 = vy;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k1vx: f64 = (-(c1) * x);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k1vy: f64 = (-(c1) * y);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut x2: f64 = (x + ((0.5f64 * dt) * k1x));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut y2: f64 = (y + ((0.5f64 * dt) * k1y));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut r2: f64 = (((x2 * x2) + (y2 * y2))).sqrt();
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut c2: f64 = (mu / ((r2 * r2) * r2));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k2x: f64 = (vx + ((0.5f64 * dt) * k1vx));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k2y: f64 = (vy + ((0.5f64 * dt) * k1vy));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k2vx: f64 = (-(c2) * x2);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k2vy: f64 = (-(c2) * y2);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut x3: f64 = (x + ((0.5f64 * dt) * k2x));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut y3: f64 = (y + ((0.5f64 * dt) * k2y));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut r3: f64 = (((x3 * x3) + (y3 * y3))).sqrt();
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut c3: f64 = (mu / ((r3 * r3) * r3));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k3x: f64 = (vx + ((0.5f64 * dt) * k2vx));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k3y: f64 = (vy + ((0.5f64 * dt) * k2vy));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k3vx: f64 = (-(c3) * x3);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k3vy: f64 = (-(c3) * y3);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut x4: f64 = (x + (dt * k3x));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut y4: f64 = (y + (dt * k3y));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut r4: f64 = (((x4 * x4) + (y4 * y4))).sqrt();
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut c4: f64 = (mu / ((r4 * r4) * r4));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k4x: f64 = (vx + (dt * k3vx));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k4y: f64 = (vy + (dt * k3vy));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k4vx: f64 = (-(c4) * x4);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut k4vy: f64 = (-(c4) * y4);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         x = (x + ((dt * (((k1x + (2.0f64 * k2x)) + (2.0f64 * k3x)) + k4x)) / 6.0f64));
         eig_thermo_charge(0, 64u64);
         y = (y + ((dt * (((k1y + (2.0f64 * k2y)) + (2.0f64 * k3y)) + k4y)) / 6.0f64));

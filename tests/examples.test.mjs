@@ -110,6 +110,12 @@ const EXPECTED = {
   // rewrites one row, and leaves the caller's table as measured. Lowers in both
   // backends and prints identically in all three engines.
   'sample_table.es': { ok: true, lowers: true },
+  // Path assignment as a workload rather than a test: four relaxation sweeps
+  // write one field of each interior cell in place, and the same sweeps run by
+  // a callee land in the callee's copy. Prints the same digits in all three
+  // engines and erases 4096 bits — 32 rebinds, 24 field writes, 8 loop-local
+  // `let`s, counted identically by the interpreter and both binaries.
+  'field_sweep.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

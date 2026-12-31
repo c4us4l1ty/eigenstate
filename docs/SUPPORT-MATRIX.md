@@ -76,7 +76,7 @@ profile reads and the transcendentals are refused per reason by
 |---|---|
 | `Let` | lowers |
 | `Assign` | lowers |
-| `IndexAssign` | lowers |
+| `PathAssign` | lowers |
 | `ExprStmt` | lowers |
 | `PrintStmt` | lowers |
 | `Return` | lowers |
@@ -186,7 +186,7 @@ by `certifyNativeBlockers`, before any toolchain runs.
 |---|---|
 | `Let` | lowers |
 | `Assign` | lowers |
-| `IndexAssign` | lowers |
+| `PathAssign` | lowers |
 | `ExprStmt` | lowers |
 | `PrintStmt` | lowers |
 | `Return` | lowers |
