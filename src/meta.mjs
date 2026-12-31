@@ -32,10 +32,13 @@
 //     amendment, and is refused (`meta-amended`) — a new version is a new run,
 //     so every contract change is traceable to a document that existed before
 //     the change it licensed.
-//   * **Orderings are shipped code, named by data.** A proposal names a kind
-//     from `ORDERINGS`; the digest covers the name and its parameters. A kind
-//     that is not in the table cannot be executed and is refused
-//     (`meta-unknown-ordering`) rather than reinterpreted.
+//   * **Orderings and objectives are shipped code, named by data.** A proposal
+//     names a kind from `ORDERINGS`, or an objective from `OBJECTIVES`; the
+//     digest covers the name and its parameters. A name that is not in a table
+//     cannot be executed and is refused (`meta-unknown-ordering`,
+//     `meta-unknown-objective`) rather than reinterpreted — and that refusal is
+//     above the meta-constraint, so no document can license a vocabulary the
+//     gate does not ship.
 //   * **Invariants are shipped checks, named by data.** A meta-constraint names
 //     the checks a change must pass and the bounds it must stay inside. The
 //     checks run on measurements, not on the proposal's own arithmetic: the
@@ -71,6 +74,23 @@ function refuse(code, message) {
 }
 
 const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+
+// ---------------------------------------------------------------------------
+// Objectives: the closed set a proposal may name
+//
+// An objective is the quantity a loop minimises. The gate does not evaluate it
+// (a loop does that, and prints what it measured); it decides whether the
+// *name* is one this repository ships, with a stated unit, so that a proposal
+// cannot smuggle in a quantity nobody defined. One objective is shipped,
+// because one is what every loop here actually computes.
+// ---------------------------------------------------------------------------
+
+export const OBJECTIVES = Object.freeze({
+  counted_work: Object.freeze({
+    unit: 'counted_operations',
+    describe: 'operations the realization executes, counted by the workload model',
+  }),
+});
 
 // ---------------------------------------------------------------------------
 // Orderings: the closed set a proposal may name
@@ -328,6 +348,16 @@ export function guardContractChange({ meta, opened, contract, proposal, rows = [
     refuse('meta-amended',
       `meta-constraint '${handle.name}' was amended mid-run (opened v${opened.version} ${opened.digest.slice(0, 12)}…, presented v${handle.version} ${handle.digest.slice(0, 12)}…); a new version is a new run`);
   }
+  // Vocabulary is the gate's own limit and is checked before the document's
+  // permission: a meta-constraint may widen what the search is allowed to ask
+  // for, never what the gate is able to mean.
+  if (field === 'objective') {
+    if (typeof proposal.to !== 'string' || !Object.hasOwn(OBJECTIVES, proposal.to)) {
+      refuse('meta-unknown-objective',
+        `objective '${proposal.to}' is not shipped; the gate knows only ${Object.keys(OBJECTIVES).join(', ')} (implementation: ${Object.values(OBJECTIVES).map((o) => o.describe).join('; ')})`);
+    }
+  }
+
   if (!handle.permits.includes(field)) {
     refuse('meta-not-permitted',
       `meta-constraint '${handle.name}' v${handle.version} does not permit changing '${field}' (it permits: ${handle.permits.join(', ')})`);
