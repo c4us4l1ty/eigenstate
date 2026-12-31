@@ -127,7 +127,7 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, constraint reuse, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (531 tests)
+npm test             # checker, interpreter, native parity, constraint reuse, node memo, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (761 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~30 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents

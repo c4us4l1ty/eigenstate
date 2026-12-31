@@ -6,6 +6,7 @@
 import { contractMessage } from './contract.mjs';
 import { bitsForType } from './thermo.mjs';
 import { headAsInt } from './store.mjs';
+import { NodeMemo } from './node-memo.mjs';
 
 // ---------------------------------------------------------------------------
 // Printed form of a value
@@ -116,7 +117,27 @@ export function truthy(v) {
 // Expression evaluator (async — function calls return Promises)
 // ---------------------------------------------------------------------------
 
+/**
+ * I2 slice 2: the node-level memo sits in front of the evaluator, not inside it.
+ *
+ * A hit returns before the node counter below, which is exactly the semantics
+ * the counter documents — a hit is work that did not happen. The memo is inert
+ * outside a search (`rt.nodeMemo.active` is false), so ordinary evaluation pays
+ * one boolean read per node and nothing else.
+ */
 export async function evalExpr(node, env, services, rt) {
+  const memo = rt && rt.nodeMemo;
+  if (memo && memo.active && env && env.cfg && node && node.kind && memo.tracking(node)) {
+    const cached = memo.get(node, env.cfg);
+    if (cached !== undefined) return cached;
+    const value = await evalExprNode(node, env, services, rt);
+    memo.set(node, env.cfg, value);
+    return value;
+  }
+  return evalExprNode(node, env, services, rt);
+}
+
+async function evalExprNode(node, env, services, rt) {
   // Optional I2 measurement hook. This is deliberately a counter, not a
   // second evaluator: every actual expression evaluation is observed exactly
   // once, including nested subexpressions and calls. Cache hits never reach
@@ -677,6 +698,11 @@ export class Runtime {
     // observed set is a measurement.
     this.effectTrace = null;       // Map<transform, Set<effect>> or null (off)
     this.transformStack = [];      // innermost transform name, for attribution
+    // I2 slice 2 (src/node-memo.mjs): per-search cache of pure, scalar
+    // subexpression values, keyed by the configuration fields the subtree reads.
+    // Inert unless a search begins it, and consulted only for an environment
+    // that carries `cfg`, so `main` never sees it.
+    this.nodeMemo = new NodeMemo();
     // thermodynamic accounting accumulators
     this.thermo = {
       ops: 0, bitsErased: 0, minHeat: 0, measured: 0, T: 300,

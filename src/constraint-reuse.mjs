@@ -196,11 +196,15 @@ function directFacts(body, userFns, services, scope) {
 }
 
 /**
- * Return a map keyed by constraint name. Each value has sorted read sets and
- * a `pure` bit for the transitive call closure. `pure` is false for unknown
- * calls, service calls, mutation, output, replay, and unsupported syntax.
+ * Per-function direct facts and their transitive purity fixed point.
+ *
+ * Split out of `analyzeProgramReuse` so the node-level memo
+ * (`src/node-memo.mjs`) can ask the same question the constraint cache asks:
+ * may this call be evaluated twice with one result? The fixed point is the
+ * least one — a function is impure if it is *directly* impure or calls anything
+ * impure, including through a cycle.
  */
-export function analyzeProgramReuse(decls) {
+export function analyzeFunctionFacts(decls) {
   const declarations = Array.isArray(decls) ? decls : (decls?.decls || []);
   const functions = declarations.filter((d) => d && (d.kind === 'Fn' || d.kind === 'Task'));
   const userFns = new Set(functions.map((d) => d.name));
@@ -242,11 +246,39 @@ export function analyzeProgramReuse(decls) {
       }
     }
   }
+  return { byName, userFns, services, globals, declarations };
+}
+
+/**
+ * Return a map keyed by function name: `{ pure, cfgReads, profileReads }`.
+ * Used by the node-level memo, which may only cache a call site when the callee
+ * cannot do anything observable.
+ */
+export function analyzeFunctionPurity(decls) {
+  const { byName } = analyzeFunctionFacts(decls);
+  const purity = new Map();
+  for (const [name, direct] of byName) {
+    purity.set(name, {
+      pure: !direct.impure,
+      cfgReads: [...direct.cfgReads].sort(),
+      profileReads: [...direct.profileReads].sort(),
+    });
+  }
+  return purity;
+}
+
+/**
+ * Return a map keyed by constraint name. Each value has sorted read sets and
+ * a `pure` bit for the transitive call closure. `pure` is false for unknown
+ * calls, service calls, mutation, output, replay, and unsupported syntax.
+ */
+export function analyzeProgramReuse(decls) {
+  const { byName, userFns, services, globals, declarations } = analyzeFunctionFacts(decls);
 
   // Reads also flow through the call graph. Arguments are visited at the
   // caller, so a helper reading a parameter does not need to invent a global
   // cfg/profile dependency; a helper that directly names cfg/profile does.
-  changed = true;
+  let changed = true;
   while (changed) {
     changed = false;
     for (const direct of byName.values()) {

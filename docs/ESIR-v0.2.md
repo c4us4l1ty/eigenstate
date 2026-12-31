@@ -110,6 +110,24 @@ constraint records carry
 the transitive `reuse.cfgReads`, `reuse.profileReads`, and fail-closed `pure`
 analysis used by both native backends.
 
+A search record also carries `nodeReuse`, a second and independent counter
+block: `enabled`, `eligible` (how many subexpressions the plan chose), `hits`,
+`misses`, `evaluations` (equal to `misses`: a miss *is* an evaluation) and the
+plan's `minSize`. This describes node-level memoization (`src/node-memo.mjs`):
+a pure scalar subexpression whose free `cfg` reads are a proper subset of the
+space's dimensions has one value per assignment of *those* dimensions, so it is
+evaluated once per key and reused by every configuration that agrees on them;
+the same expression appearing in two objectives is reused within one
+configuration as well. `hits` is work that did not happen — a hit never reaches
+`evalExpr`, so it contributes zero to the `evaluation` block. The block is
+**interpreter-only**, like `narrowing`: the compiled backends evaluate each node
+once by construction, so they have nothing to report and `compile` refuses
+`--no-node-memo` rather than imply a native mechanism. Reuse is refused for
+effectful subtrees (`print`, `push`, service methods, `replay`, unknown
+callees — the same fail-closed purity used by constraint reuse) and for object
+values, which are never stored because two configurations must not share a
+record or array.
+
 ### 1.5 Cost-model typing (spec §9 C-3)
 
 New surface syntax:
@@ -1194,10 +1212,13 @@ holds them there: a lowered budget must miss the cache and fail honestly.
 stores each search's result under the digest of *(its closure, the resolution, the
 tool identity)* and reuses it only on equality — there is no time-based staleness
 and no "probably unchanged" path, because each of those is a way to return a
-number that was true of a different program. Constraint-reuse execution mode is a
-separate physical-cache namespace: `--no-constraint-reuse` appends
-`-constraint-reuse-disabled` to the storage key, while `lineage.key` remains the
-source-lineage digest. When the key does not match, the
+number that was true of a different program. Constraint-reuse and node-level-memo execution modes are
+separate physical-cache namespaces: `--no-constraint-reuse` appends
+`-constraint-reuse-disabled` to the storage key and `--no-node-memo` appends
+`-node-memo-disabled`, while `lineage.key` remains the
+source-lineage digest. An entry written before either counter block existed is
+recomputed rather than reused, so a report never omits a counter it claims to
+have measured. When the key does not match, the
 stored entry still carries the per-declaration digests it was computed from, so
 the report names the cause in the author's vocabulary:
 
@@ -1390,10 +1411,11 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 753 tests, native parity included
+npm test                                  # 761 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
+npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 32 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -1409,7 +1431,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **753/753 tests**, 200 fuzz
+Measured on this machine at the time of writing: **761/761 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate
