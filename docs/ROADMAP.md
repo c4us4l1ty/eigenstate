@@ -70,7 +70,7 @@ flowchart LR
 | **M3 — Universal incremental** (“compute only what changed”) | ≥10× fewer recomputed nodes on a *real* workload (target); reuse counters in evidence | **Partial, framing demoted:** I2 slice 1 (constraint pruning) shipped experimentally — 32× nodes on a derived workload, **1.0× on canonical orbital; the pre-registered <2× falsifier fired** (ARCH §8). Slice 3 (demand-driven causal recomputation) unbuilt | Node-level memo (slice 2); slice 3 only when Experiments B/C show real locality; cross-workload harness via F1 |
 | **M4 — Laws & obligations** | `quantity`/`budget`/`law` enforced; one invariant drives a search; contracts discharge beyond runtime checks | **Partial:** quantity/budget/law shipped; budget and contract runtime-checked in **all three engines** — the C backend lowered the contract clauses and then the budget counter on 2026-12-30 (same sentence from `src/contract.mjs` / `src/budget.mjs`, exit 1, wrapper outermost over the memo wrapper; the counter is one program-wide static, and `certify` is now the only strategy the C backend refuses *around* it), closing its last named M4 refusals; interval discharge fragment shipped for branched arithmetic (`src/discharge.mjs`) | **F6 effect totality**; path-sensitive/call-graph discharge only behind a workload the fragment cannot decide (§10 Q3) |
 | **M5 — Representation evolution** | One *structural* realization beats every hand-written candidate on the declared objective, carrying a witness | **Exit test MET (2026-12-30), with its caveat stated in the same breath.** Three distinct structural workloads pass I4 (`src/structural.mjs`, `npm run structural:gate`, `tests/structural_gate.test.mjs`), each recomputed independently in JS, reproduced by interpreter *and* C, and each required to reject a declared mutation of its own winning realization: **cell partition** 446 vs hand-written 666/672 (differential 3.6e-15 at 1e-9; widen the kernel and the winner moves 3 → 4); **hash-bucket index** 352 vs 384/496/2080 (answers identical over all 64 queries; truncate the bucket scan and the winner retreats to the perfect hash); **tolerance-bounded series prefix** 19 vs 65, with the author's round 16 *refused* by the analytic tail bound 7.6e-6 ≤ 1e-5 (tighten the tolerance and the winner moves 18 → 32). The caveat: each structural *family* is author-declared — the search supplies the member no author wrote (interior optimum at 32 buckets; depth 18 where authors write 16 or 64). **Journal recording closed (2026-12-30)**: `src/structural-witness.mjs` + the `structural-workload` verifier make each structural witness promotable — domain, differential and analytic bound recomputed, payload executed to reproduce the claimed member (`tests/structural_witness.test.mjs`) | **F3 fidelity morphism with ε**; a fourth structural workload only if it is structurally different in kind |
-| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation). **L2 landed in two slices (2026-12-30) and its exit test is MET** (`bench/evolution_operators.mjs`): the policy is over three roles (`shrink`, `grow`, `swap`) that two L1 landscapes bind to their own typed operators. Orbital (boundary optimum): credit → `shrink`, adapted `[6, 1, 1]` reaches rk4@500 in 14 evaluations vs 18; structural bucket index (interior optimum, 352 operations at b32): credit → `grow`, adapted `[1, 6, 1]` reaches b32 in 24 evaluations vs 28. Distinct dominant roles, so the driver reports `exit_test_met: true` — and the earlier same-profile negative is recorded in its history rather than papered over. Starving the grow role leaves the structural loop short of the optimum (tested) | L3 only under versioned invariant meta-constraints; knowledge-base fields at the second admitted discovery; a third landscape only if it differs in geometry, not in constants |
+| **M6 — Adaptive systems** | A workload improves its realization across runs, offline, with admission records | **Partial — first evidence (F4 L1 landed):** finite loop improved the incumbent rk4@4000 → rk4@1000 across generations, offline, with journal admission records; gate remains open (one finite run, one workload — not yet adaptive operation). **L2 landed in two slices (2026-12-30) and its exit test is MET** (`bench/evolution_operators.mjs`): the policy is over three roles (`shrink`, `grow`, `swap`) that two L1 landscapes bind to their own typed operators. Orbital (boundary optimum): credit → `shrink`, adapted `[6, 1, 1]` reaches rk4@500 in 14 evaluations vs 18; structural bucket index (interior optimum, 352 operations at b32): credit → `grow`, adapted `[1, 6, 1]` reaches b32 in 24 evaluations vs 28. Distinct dominant roles, so the driver reports `exit_test_met: true` — and the earlier same-profile negative is recorded in its history rather than papered over. Starving the grow role leaves the structural loop short of the optimum (tested). **L3's gate landed 2026-12-30** (`src/meta.mjs`, `bench/evolution_l3.mjs`, `tests/meta.test.mjs`): frozen admissible set/admission rule/seeds, gated objective/fitness ordering, digest-pinned meta-constraint, shipped orderings and invariants — one ordering change admitted (b32 352 → b8 496 work, 1.409×), eleven refusals exercised, admissible set unchanged; **exit test not met** | L3 only under versioned invariant meta-constraints (gate landed 2026-12-30; exit test open); knowledge-base fields at the second admitted discovery; a third landscape only if it differs in geometry, not in constants |
 | **M7 — Open-ended evolution** | Sustained novelty under fixed rules (heredity, variation, selection, isolation, novelty measure) | **Not started; no completion date promised** | Capability-isolated organism execution + novelty measure; L2–L4 only behind L1 evidence (FRONTIER App. A.1) |
 
 ### Live falsifiers (pre-registered; if triggered, the claim is withdrawn, not reworded — ARCH §16)
@@ -355,6 +355,44 @@ flowchart LR
    operation; and a second landscape was **built** to supply the second
    direction — the honest reading is "the adaptation rule generalises across two
    landscapes of different optimum geometry", not "L2 works anywhere".
+   **L3's gate landed 2026-12-30 — the layer can now be entered, its exit test is
+   not met** (`src/meta.mjs`, `bench/evolution_l3.mjs`, `npm run evolution:l3`,
+   `tests/meta.test.mjs` in the full suite): the rule the architecture wrote
+   before L3 was code — an evolving objective with no invariant above it is
+   Goodhart's law — is now enforcement instead of prose. Three contract fields
+   are frozen above every version (the admissible set, the admission rule, the
+   seeds; no meta-constraint may permit them, so the rule that admits a change
+   can never be the rule under change), two are gated (the objective, the
+   fitness ordering) and change only under a meta-constraint whose **digest the
+   run recorded when it opened** — a document arriving mid-run with a different
+   digest is an amendment and is refused, and a new version is a new run.
+   Orderings and invariants are shipped code named by data, so a proposal can
+   name only an ordering somebody reviewed and the predicate it must satisfy is
+   a check in the table, not a claim in the document. Measured on the M5
+   landscape: the contract `bench/evolution_structural.mjs` actually runs under
+   (imported, digest and all) changes its fitness ordering from "lowest counted
+   work" to "work within 1.5× of the best, then the smallest index"; the winner
+   moves **b32 (352 work) → b8 (496 work, 1.409×)**, inside the bound the
+   document declared (1.5×, ceiling 528). Both winners are executed as real
+   programs, so the recorded work is printed by the language, and the admissible
+   set is unchanged: the change **re-ranks** candidates it does not re-admit.
+   Eleven refusals are exercised in the same run — no document at all; frozen
+   seeds; frozen admission rule; a field the document does not permit; an
+   ordering nobody shipped; a document widened at open time; an unknown
+   invariant; a factor beyond the declared bound; a broken ceiling (the scan at
+   2080 work, 5.91× the best); an amendment mid-run; a run that opened nothing —
+   and the counterfactual is tested: with the same permission but no invariant,
+   the gate admits the scan. *Caveats, in the same breath:* one admitted change
+   under one author-written document is the gate working, not L3's exit test met
+   and not adaptive contract evolution; a meta-constraint is a person's document
+   and the gate makes the chain auditable, not the author honest; the 1.5×
+   factor is a declared deployment preference, not a measurement; the landscape,
+   its seeds and its count-based cost model remain author-declared and
+   uncalibrated (`calibration: "none"`).
+   *L3's exit test, stated so that "not met" is checkable:* the loop generates
+   the contract proposal from its own credit — the author hands the gate nothing
+   — and the gate admits one proposal and refuses another that the loop actually
+   made. Neither half has happened; the proposal in this run is authored.
    Knowledge-base validity/failure fields still await their trigger.
 
 **Substrate strategy (settled 2026-12-30, assessment final decision):
