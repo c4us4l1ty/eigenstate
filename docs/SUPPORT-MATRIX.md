@@ -140,7 +140,6 @@ bound is not implemented in this backend.
 | Name | Sentence a compile prints |
 |---|---|
 | `certify` | search strategy 'certify' (branch and bound, not yet in the C backend) |
-| `subsample` | search strategy 'subsample' (the C backend enumerates the grid) |
 
 ### C: refused statement contexts
 

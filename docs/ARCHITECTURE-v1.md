@@ -313,10 +313,11 @@ comes after I3; `store`/`scope` need the persistence and isolation layers.
   it: the counter is one file-scope `static` because the bound is program-wide,
   the crossing prints the Rust backend's record byte for byte and exits 1, and
   `evidence: none` still stops the run while saying nothing. What the C backend
-  still refuses around it is the *strategy*, not the bound — `subsample` and
-  `certify` — so `examples/budgeted_search.es` remains an interpreter/Rust
-  program while `examples/degraded_modes.es` (three profile rungs, 1071
-  configurations under one 1200 bound) now lowers to C.
+  refuses around it is the *strategy*, not the bound, and only `certify` is
+  left: `subsample` joined the same day (its own entry below), so both
+  `examples/degraded_modes.es` (three profile rungs, 1071 configurations under
+  one 1200 bound) and `examples/budgeted_search.es` (48 drawn points of 289)
+  now lower to C.
 - `contract C for f { requires <bool>, ensures <bool> }` is enforced at the
   function: both engines check `requires` at every call and `ensures` on every
   returned value, quoting one shared sentence, with a `proof` obligation
@@ -906,9 +907,9 @@ C `small` within the evidence budget on **13 of 13** cases at
 `small` 398,072 B at 4.01 ms (nominally above within spawn noise, as
 before); Rust `small` over budget on all 13 at 336,544–398,072 B. No C
 refusal remains on the corpus; the C subset's open items are now tasks,
-stores, services, `scope`, `race`/`par` and the `subsample`/`certify`
-strategies — budgets and contracts both left the C refusal list on
-2026-12-30 (ARCH §12, M4 row).
+stores, services, `scope`, `race`/`par` and the `certify` strategy — budgets
+and contracts left the C refusal list on 2026-12-30 (ARCH §12, M4 row), and
+`subsample` the same day (its own entry above).
 
 ## 13. Crucible v2
 
