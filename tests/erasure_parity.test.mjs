@@ -81,6 +81,35 @@ const CORPUS = [
     sites: { rebind: 0, element: 1, loop_let: 0, unaccounted: 0 },
   },
   {
+    name: 'element_record',
+    // An element write destroys the *element*, and an element that is a record is
+    // worth the sum of its fields (int 64 + real 64), not the array, and not one
+    // pointer. Array slice 2 made record elements legal; this is the row that
+    // says the accounting followed them.
+    src: `record P { x: int, y: real }
+fn main {
+  let a: [P; 2] = [P { x: 1, y: 2.0 }, P { x: 3, y: 4.0 }]
+  a[1] = P { x: 5, y: 6.0 }
+  print a[1].x
+}`,
+    bits: 128,
+    sites: { rebind: 0, element: 1, loop_let: 0, unaccounted: 0 },
+  },
+  {
+    name: 'string_rebind',
+    // A string has no declared width in this model, so a rebinding is *counted as
+    // unaccounted* rather than guessed at 0 bits or at a pointer width. The C and
+    // Rust emitters agree site for site — a gap that is reported is not a gap
+    // that is hidden.
+    src: `fn main {
+  let s: string = "aa"
+  s = "bbb"
+  print s
+}`,
+    bits: 0,
+    sites: { rebind: 0, element: 0, loop_let: 0, unaccounted: 1 },
+  },
+  {
     name: 'bool',
     src: `fn main {
   let b: bool = true

@@ -68,13 +68,17 @@ propagation vs. fixed-step RK4 in a declared design space, with fidelity
 constraints and a least-work objective.
 
 The first container landed with the numeric kernels in mind: **fixed arrays**
-`[T; N]` — literal length in the type, `int`/`real`/`bool`/enum elements,
-`xs[i]` reads and `xs[i] = v` writes, bounds checked with the same sentence in
-both engines, and value semantics (assignment, calls and returns copy, so a
-callee never changes the caller's array). Mixed units inside a literal are
-converted only when the declaration names the element unit; without one the
-program is refused with the fix. See
-[`examples/burn_schedule.es`](examples/burn_schedule.es) and §3 of
+`[T; N]` — literal length in the type, `xs[i]` reads and `xs[i] = v` writes,
+bounds checked with the same sentence in both engines, and value semantics
+(assignment, calls and returns copy, so a callee never changes the caller's
+array). An element is any value type all three engines store — `int`, `real`,
+`bool`, an enum variant, a **record**, a `string`, or another array; records and
+strings used to be refused with a reason, and the reason was true until the
+native backend learned to clone a non-`Copy` read (docs/ESIR-v0.2.md §1.16).
+Mixed units inside a literal are converted only when the declaration names the
+element unit; without one the program is refused with the fix. See
+[`examples/burn_schedule.es`](examples/burn_schedule.es),
+[`examples/sample_table.es`](examples/sample_table.es) and §3 of
 [`docs/SYNTAX-v0.2.md`](docs/SYNTAX-v0.2.md).
 
 A space can search a realization layout with the closed `layout { aos, soa }`

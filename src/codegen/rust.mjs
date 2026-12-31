@@ -318,7 +318,7 @@ export function compileRust(ast, options = {}) {
   // variant, `const` a named constant, `call` a user function, `builtin` one of
   // the language's primitives. The AST's `Ident` (four meanings) and `Call`
   // (two) are resolved once, at IR construction, so no backend has to redo it.
-  function expr(node) {
+  function exprNode(node) {
     switch (node.k) {
       case 'num': {
         if (node.t?.base === 'real') return f64lit(node.v);
@@ -342,7 +342,9 @@ export function compileRust(ast, options = {}) {
         if (node.op === '%') return `eig_mod(${expr(node.l)}, ${expr(node.r)})`;
         return `(${expr(node.l)} ${node.op} ${expr(node.r)})`;
       }
-      case 'field': return `${expr(node.obj)}.${escIdent(node.name)}`;
+      // A field read addresses a place; the *value* rule (clone when the field
+      // itself is not `Copy`) is applied by `expr`, not here.
+      case 'field': return place(node);
       case 'recordlit': {
         const fs = node.fields.map((f) => `${escIdent(f.name)}: ${expr(f.e)}`).join(', ');
         return `${escIdent(node.name)} { ${fs} }`;
@@ -352,7 +354,7 @@ export function compileRust(ast, options = {}) {
       // Reads go through a checked helper so an out-of-range index is the same
       // error in both engines (the interpreter throws; this panics with the
       // identical message) rather than a Rust panic with its own wording.
-      case 'index': return `eig_index_get(&${expr(node.obj)}, ${expr(node.idx)})`;
+      case 'index': return place(node);
       // `replay log` as a value: the chain head as an int (docs/ESIR-v0.2.md §1.23).
       case 'replay': return `eig_store_replay("${escString(node.store)}")`;
       // These lower into the IR (the language has them) but this backend does
@@ -363,6 +365,32 @@ export function compileRust(ast, options = {}) {
       default:
         throw new Error(`codegen: cannot lower expression kind '${node.k}'`);
     }
+  }
+
+  // A *place* path: identifiers and field reads that name storage rather than a
+  // value. Addressing a place must not clone it — `&(a).clone()` would borrow a
+  // temporary, and `p.x` must not copy `p` to read one scalar out of it. An
+  // element read is already a clone (the checked helper returns one), so it is
+  // placed here rather than in the value rule below.
+  function place(node) {
+    if (node.k === 'ident') return escIdent(node.name);
+    if (node.k === 'field') return `${place(node.obj)}.${escIdent(node.name)}`;
+    if (node.k === 'index') return `eig_index_get(&${place(node.obj)}, ${expr(node.idx)})`;
+    return exprNode(node);
+  }
+
+  // Eigenstate values are reusable: `let b = a` leaves `a` usable, `print a` twice
+  // prints twice, and a call does not consume its argument. Rust moves a non-Copy
+  // value out of a place, so a *read* of a place whose type is not `Copy` clones
+  // it. That covers records, strings and arrays of either — one rule at the one
+  // point every consumer goes through, instead of a clone at each call site.
+  const isCopyTy = (t) => !t
+    || t.base === 'int' || t.base === 'real' || t.base === 'bool' || t.base === 'enum' || t.base === 'void'
+    || (t.base === 'array' && isCopyTy(t.elem));
+  function expr(node) {
+    const text = exprNode(node);
+    if (node && (node.k === 'ident' || node.k === 'field') && !isCopyTy(node.t)) return `(${text}).clone()`;
+    return text;
   }
 
   /** A constant-folded numeric argument, for `pow`'s integer fast path. */
@@ -391,9 +419,9 @@ export function compileRust(ast, options = {}) {
   function callExpr(node) {
     const name = node.name;
     if (node.k === 'call') {
-      // Record arguments are cloned at the call site: Eigenstate values are
-      // reusable after a call (value semantics), Rust moves by default.
-      return `${escIdent(name)}(${node.args.map((a, i) => (node.argTypes[i]?.base === 'record' ? `(${expr(a)}).clone()` : expr(a))).join(', ')})`;
+      // Arguments are spliced through `expr`, which clones a non-Copy place:
+      // Eigenstate values are reusable after a call, Rust moves by default.
+      return `${escIdent(name)}(${node.args.map((a) => expr(a)).join(', ')})`;
     }
     const args = node.args.map(expr);
     switch (name) {
@@ -948,11 +976,11 @@ export function compileRust(ast, options = {}) {
   });
   const needsIndex = transforms.some((t) => stmtUsesArray(t.body));
   if (needsIndex) {
-    lines.push('fn eig_index_get<T: Copy>(a: &[T], i: i64) -> T {');
+    lines.push('fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {');
     lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
-    lines.push('    a[i as usize]');
+    lines.push('    a[i as usize].clone()');
     lines.push('}');
-    lines.push('fn eig_index_set<T: Copy>(a: &mut [T], i: i64, v: T) {');
+    lines.push('fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {');
     lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
     lines.push('    a[i as usize] = v;');
     lines.push('}');

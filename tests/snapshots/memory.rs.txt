@@ -260,11 +260,11 @@ fn eig_grid_at_locality(g: &EigGrid_locality, mut i: usize) -> EigSpace_locality
 }
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
-fn eig_index_get<T: Copy>(a: &[T], i: i64) -> T {
+fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
-    a[i as usize]
+    a[i as usize].clone()
 }
-fn eig_index_set<T: Copy>(a: &mut [T], i: i64, v: T) {
+fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
 }

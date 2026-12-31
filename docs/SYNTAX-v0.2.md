@@ -150,10 +150,14 @@ Rules, all enforced in `src/check.mjs`:
   (`[int; n]` is a parse error, `[int; 0]` and `[int; 1000001]` are `ES0306`).
   A literal whose length disagrees with its annotation is refused, and no
   literal may be empty: there is no "empty, fill later" array.
-- **Element types are `int`, `real` (any dimension), `bool`, or an enum.** A
-  record, string, or nested array element is refused with the reason: those
-  have clone semantics the native backend does not implement element-wise, and
-  guessing at them is how a container acquires a cost model nobody chose.
+- **Element types are any value type the engines represent:** `int`, `real` (any
+  dimension), `bool`, `string`, an enum variant, a record, or an array of one of
+  those. Records, strings and nested arrays were refused until 2026-12-31 by a
+  rule that said why (`clone semantics the native backend does not implement
+  element-wise yet`) — the rule was true, and the backend learned to clone a
+  non-`Copy` read rather than the language keeping a hole in its container
+  (docs/ESIR-v0.2.md §1.16). An element type neither engine can store is still
+  refused.
 - **Elements unify the way scalars do.** All elements must share a dimension;
   `int` widens to `real` when the literal mixes the two (`[1, 2.5]` is
   `[real; 2]`, one `Cast` per integer element).
@@ -169,8 +173,10 @@ Rules, all enforced in `src/check.mjs`:
   is checked at run time, and the error is the same sentence in both engines:
   `index 5 is out of bounds for an array of length 2`.
 - **An array is a value, not a reference.** Assignment, argument passing and
-  `return` copy it (Rust's `[T; N]` is `Copy`; the interpreter copies to match),
-  so a callee cannot change its caller's array.
+  `return` copy it, so a callee cannot change its caller's array — and that
+  holds for an element that is itself a record, a string or another array (the
+  interpreter copies at those three points; the native backend clones a read of a
+  non-`Copy` place, which is what made aggregate element types possible).
 - **Writes are statements.** `a[i] = e` is the only mutation form; there is no
   compound assignment, no slice, no `push`.
 
