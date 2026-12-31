@@ -321,7 +321,10 @@ export const GRAMMAR_KINDS = Object.freeze({
 export const BACKEND_SUPPORT = Object.freeze({
   c: Object.freeze({
     label: 'C',
-    certifyOverIntervals: false,
+    // `'algebraic'`: the emitted binary certifies the unconstrained algebraic
+    // fragment (see certifyCBlockers). `'full'` is the native backend's column;
+    // `false` would mean the strategy is refused outright, which it no longer is.
+    certifyOverIntervals: 'algebraic',
     layoutGrid: false,
     lowersKinds: Object.freeze([
       'Fn', 'Contract', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
@@ -378,11 +381,15 @@ export const BACKEND_SUPPORT = Object.freeze({
       round: "builtin 'round' (the C backend lowers floor and ceil only)",
     }),
     refusedStrategies: Object.freeze({
-      certify: "search strategy 'certify' (branch and bound, not yet in the C backend)",
       // `subsample` left this row on 2026-12-30: the C backend draws the same
       // k positions (Floyd over the same splitmix64 stream, from
       // src/codegen/sampling.mjs's rule) and decodes them, so the draw is
       // O(k) and the space is never materialised (tests/subsample.test.mjs).
+      // `certify` left it on 2026-12-30 with `src/codegen/c_certify.mjs`: the
+      // emitted C runs the reference's branch and bound — same enclosures, same
+      // samples, same heap, same stopping rule — over the algebraic fragment,
+      // and refuses the rest per reason in `certifyCBlockers`
+      // (tests/certify_c.test.mjs compares the records).
     }),
     refusedStatements: Object.freeze({
       Eigenstate: "'eigenstate' inside a function body (no engine runs a search statement)",
@@ -390,7 +397,7 @@ export const BACKEND_SUPPORT = Object.freeze({
   }),
   native: Object.freeze({
     label: 'native (Rust)',
-    certifyOverIntervals: true,
+    certifyOverIntervals: 'full',
     layoutGrid: true,
     lowersKinds: Object.freeze([
       'Fn', 'Task', 'Record', 'Space', 'Constraint', 'Law', 'Budget',
@@ -571,6 +578,61 @@ function certifyNativeBlockers(ast, node) {
   return found;
 }
 
+/**
+ * The C backend's `certify` subset (`src/codegen/c_certify.mjs`).
+ *
+ * Everything the native backend already refuses is refused here too — the two
+ * walkers share the sentence list, so a construct that has no enclosure cannot
+ * become legal by changing backend. On top of that, two things are refused that
+ * the Rust emission *can* carry and this one cannot, and both are refusals of
+ * evidence rather than of convenience:
+ *
+ *   * **constraints** — the reference narrows a box with bisection and HC4
+ *     inverse propagation before sampling it. Neither pass is emitted in C yet,
+ *     and a C search that skipped them would split a different box order and
+ *     report a different certificate under the same name. Until the passes are
+ *     emitted, refusing is the only honest option.
+ *   * **transcendentals** — the reference's `exp`, `log`, `sin` and `cos`
+ *     enclosures end at fdlibm endpoints (the Rust backend embeds that scalar
+ *     implementation, exactly as the interpreter's engine does). C's libm is a
+ *     different implementation, so the same expression would enclose a
+ *     different interval, and two engines that prove different bounds and both
+ *     call them proven are worse than one that proves anything.
+ *
+ * `profile` reads are refused for the same reason as constraints are: the
+ * emitted enclosure closes over space coordinates only.
+ */
+function certifyCBlockers(ast, node) {
+  const found = [...certifyNativeBlockers(ast, node)];
+  const push = (reason) => {
+    const message = `search strategy 'certify': ${reason}`;
+    if (!found.includes(message)) found.push(message);
+  };
+  if ((node.subjectTo || []).length > 0) {
+    push('constraints (the C backend certifies the unconstrained fragment: bisection narrowing and HC4 inverse propagation are not emitted yet)');
+  }
+  if (node.profile) {
+    push(`profile '${node.profile}' (the C backend's enclosure closes over space dimensions only)`);
+  }
+  const transcendentals = new Set(['exp', 'log', 'sin', 'cos']);
+  const seen = new Set();
+  const walk = (e) => {
+    if (!e || typeof e !== 'object' || !e.kind) return;
+    if (e.kind === 'Call') {
+      const callee = e.callee && e.callee.kind === 'Ident' ? e.callee.name : null;
+      if (callee && transcendentals.has(callee) && !seen.has(callee)) {
+        seen.add(callee);
+        push(`builtin '${callee}' in the objective (the C backend certifies algebraic enclosures; ${[...transcendentals].join(', ')} need the reference engine's fdlibm endpoints)`);
+      }
+      for (const a of e.args || []) walk(a);
+      return;
+    }
+    for (const key of ['left', 'right', 'operand', 'expr', 'obj']) walk(e[key]);
+  };
+  for (const o of node.objectives || []) walk(o.expr);
+  return found;
+}
+
 // The second backend's subset (`src/codegen/c.mjs`). C lowers spaces,
 // constraints, laws, profiles, functions, records, memoized functions and
 // `grid` searches; tasks and everything else is refused with its own name,
@@ -666,8 +728,11 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
       if (name && Object.hasOwn(spec.refusedStrategies || {}, name)) {
         found.push(spec.refusedStrategies[name]);
       }
-      if (name === 'certify' && spec.certifyOverIntervals) {
+      if (name === 'certify' && spec.certifyOverIntervals === 'full') {
         found.push(...certifyNativeBlockers(ast, node));
+      }
+      if (name === 'certify' && spec.certifyOverIntervals === 'algebraic') {
+        found.push(...certifyCBlockers(ast, node));
       }
     }
     for (const v of childrenOf(node)) {

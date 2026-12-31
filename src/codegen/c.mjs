@@ -24,7 +24,13 @@
 //     `contract C for f` keeps the body under `__es_inner` behind a checking
 //     wrapper — both as in the Rust backend.
 //
-// It does not lower: tasks, stores, services, race/par, scope and `certify`.
+//   * `certify` searches — interval branch and bound, emitted by
+//     `src/codegen/c_certify.mjs` — over the algebraic, unconstrained fragment
+//     (see that module's header): the emitted binary reports the interpreter's
+//     certificate field for field, and refuses constraints, profile reads and
+//     the transcendentals by name instead of proving a different bound.
+//
+// It does not lower: tasks, stores, services, race/par and scope.
 // Each of those is a refusal with its name, not a silently different program.
 //
 // The numbers must match the interpreter, and the *sampling rule* is the thing
@@ -39,6 +45,7 @@ import { dimSamples } from './sampling.mjs';
 import { contractMessage } from '../contract.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget, budgetMessage } from '../budget.mjs';
+import { certifyPrelude, emitCertifySearch, ivExpr } from './c_certify.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
@@ -654,6 +661,14 @@ export function compileC(ast, options = {}) {
   lines.push('}');
   lines.push('');
 
+  // ---- certified search prelude (src/certify.mjs, src/interval.mjs) ----
+  // Emitted once, before any search, exactly as the Rust backend emits it once:
+  // interval arithmetic, box coordinates, splitting and the proof queue.
+  if (searches.some((d) => d.strategy === 'certify')) {
+    for (const line of certifyPrelude()) lines.push(line);
+    lines.push('');
+  }
+
   // ---- profiles ----
   for (const prof of m.profiles) {
     const tname = `EigProfile_${escIdent(prof.name)}`;
@@ -1059,6 +1074,74 @@ export function compileC(ast, options = {}) {
     const profCall = decl.profile ? ', profile' : '';
     const meta = jsonHead(decl, idx);
     const cachePlan = activeCReusePlan(decl, space);
+
+    // ---- `certify`: branch and bound over interval enclosures ----
+    // The only strategy whose record is not a selection over evaluated points,
+    // so it does not share the enumeration below: the source of truth is
+    // `src/certify.mjs`, and `src/codegen/c_certify.mjs` is this backend's
+    // spelling of it. The fragment is algebraic and unconstrained; the rest is
+    // refused by name in `src/esir.mjs` before codegen runs.
+    if (decl.strategy === 'certify') {
+      const irSearch = m.searches[idx];
+      const certifyDims = space.dimensions.map((d, i) => ({
+        name: d.name,
+        ident: escIdent(d.name),
+        kind: d.kind,
+        bounds: d.bounds,
+        index: i,
+      }));
+      const dimIndex = new Map(certifyDims.map((d) => [d.name, d.index]));
+      const costModel = irSearch.objectives.length > 0 && irSearch.objectives[0].costModel
+        ? {
+          name: irSearch.objectives[0].costModel,
+          unit: irSearch.objectives[0].unit,
+          calibration: irSearch.objectives[0].calibration,
+          ...(irSearch.objectives[0].calibration !== 'none' ? {
+            measuredOn: irSearch.objectives[0].measuredOn,
+            method: irSearch.objectives[0].method,
+            samples: irSearch.objectives[0].samples,
+            uncertainty: irSearch.objectives[0].uncertainty,
+          } : {}),
+        }
+        : null;
+      // Everything in the record that does not depend on the run; the strategy,
+      // guarantee and sample block is assembled from the certificate, because a
+      // budget-limited run proves a gap rather than optimality.
+      const metaTail = JSON.stringify({
+        cost_model: costModel,
+        provenance: {
+          backend: 'c',
+          esir: ESIR_VERSION,
+          resolution,
+          profile: decl.profile || null,
+          source: options.source || null,
+        },
+        lineage: evidenceLineage(decl.lineage, { resolution }),
+      }).slice(1, -1);
+      const objectiveExpr = irSearch.objectives[0].expr;
+      lines.push(...emitCertifySearch({
+        idx,
+        decl,
+        structName,
+        dims: certifyDims,
+        objectiveName: objectives[0].name,
+        direction: irSearch.objectives[0].direction,
+        tolerance: irSearch.tolerance,
+        budget: irSearch.boxBudget ?? 20000,
+        limit: decl.limit ?? null,
+        resolution,
+        mode: decl.mode,
+        spaceName: decl.space,
+        profile: decl.profile || null,
+        metaTail,
+        cString,
+        escIdent,
+        cDouble,
+        ivOf: (node) => ivExpr(node, { dimIndex, dims: certifyDims, cDouble, where: `space '${decl.space}'` }),
+        objectiveExpr,
+      }));
+      return;
+    }
 
     if (cachePlan) {
       for (let ci = 0; ci < cachePlan.length; ci++) {

@@ -107,10 +107,15 @@ export function renderSupportMatrix({
   for (const [name, spec] of Object.entries(backendSupport)) {
     out.push(`## Backend: ${spec.label} (\`${name}\`)`);
     out.push('');
-    if (spec.certifyOverIntervals) {
+    if (spec.certifyOverIntervals === 'full') {
       out.push('`certify` searches are enclosed in the emitted binary (interval branch');
       out.push('and bound); whatever the enclosure cannot carry is refused per reason,');
       out.push('by `certifyNativeBlockers`, before any toolchain runs.');
+    } else if (spec.certifyOverIntervals === 'algebraic') {
+      out.push('`certify` searches are enclosed in the emitted binary (interval branch');
+      out.push('and bound) over the **algebraic, unconstrained fragment**; constraints,');
+      out.push('profile reads and the transcendentals are refused per reason by');
+      out.push('`certifyCBlockers`, before any toolchain runs.');
     } else {
       out.push('Certified (`certify`) searches are refused as a strategy: branch and');
       out.push('bound is not implemented in this backend.');
@@ -123,8 +128,15 @@ export function renderSupportMatrix({
     out.push(...kindTable(`${spec.label}: structural forms`, grammarKinds.structural, spec));
     out.push(...sentenceTable(`${spec.label}: refused builtins`, spec.refusedBuiltins,
       'None: every builtin call this grammar has is lowered (or refused inside an expression by the printer, by name).'));
+    // The fallback names the walker that owns `certify`'s per-reason refusals in
+    // this backend: both backends lower the strategy and refuse the constructs
+    // their enclosure cannot carry, but they carry different constructs.
+    const certifyWalker = spec.certifyOverIntervals === 'algebraic' ? 'certifyCBlockers'
+      : spec.certifyOverIntervals === 'full' ? 'certifyNativeBlockers' : null;
     out.push(...sentenceTable(`${spec.label}: refused search strategies`, spec.refusedStrategies,
-      'None: every strategy the grammar names is lowered (the `certify` enclosure refusals are per-reason, reported by `certifyNativeBlockers`).'));
+      certifyWalker
+        ? `None: every strategy the grammar names is lowered (the \`certify\` enclosure refusals are per-reason, reported by \`${certifyWalker}\`).`
+        : 'None: every strategy the grammar names is lowered.'));
     out.push(...sentenceTable(`${spec.label}: refused statement contexts`, spec.refusedStatements,
       'None: no statement form carries a context-specific refusal.'));
   }
