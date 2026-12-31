@@ -24,8 +24,8 @@
 //     `contract C for f` keeps the body under `__es_inner` behind a checking
 //     wrapper — both as in the Rust backend.
 //
-// It does not lower: tasks, budgets, stores, services,
-// race/par, scope, `subsample` and `certify`.
+// It does not lower: tasks, stores, services, race/par, scope, `subsample`
+// and `certify`.
 // Each of those is a refusal with its name, not a silently different program.
 //
 // The numbers must match the interpreter, and the *sampling rule* is the thing
@@ -39,6 +39,7 @@ import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 import { contractMessage } from '../contract.mjs';
 import { bitsForType } from '../thermo.mjs';
+import { effectiveBudget, budgetMessage } from '../budget.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
@@ -703,6 +704,21 @@ export function compileC(ast, options = {}) {
       .join(', ');
     return { retC, params: params || 'void' };
   };
+  // ---- budgets (src/budget.mjs, invariant I1's second kind) ----
+  // A `budget name = N` bounds how many configurations this *program* may
+  // evaluate. Both engines count in the same loop order, increment before the
+  // configuration is read, and stop with the same sentence; the selection rule
+  // and the sentence live in src/budget.mjs so the two cannot drift.
+  //
+  // The counter is one static for the whole program, because the bound is
+  // program-wide: two searches of the same space spend it twice. Emitted only
+  // when the program declares a budget, so every other prelude is unchanged.
+  const budget = effectiveBudget(m.budgets);
+  if (budget) {
+    lines.push('static unsigned long long eig_budget_used = 0;');
+    lines.push('');
+  }
+
   // ---- erasure accounting (src/thermo.mjs, I5) ----
   // The interpreter charges the declared storage width at every destructive
   // write; the binary charges the same sites, from the type the IR carries on
@@ -1019,6 +1035,34 @@ export function compileC(ast, options = {}) {
       }
     }
 
+    // A crossed budget stops the run, so the record for this search is the
+    // error record and nothing else — the same shape the Rust backend prints,
+    // and the same `EIGENSTATE_EVIDENCE` treatment of it (a mode that compiles
+    // evidence out still stops, it just says nothing).
+    if (budget) {
+      // The sentence comes from src/budget.mjs, with `%llu` standing in for
+      // the configuration number so the count is formatted by printf. Any other
+      // `%` is escaped: a budget name is an identifier, but the format string is
+      // not the place to rely on that.
+      const message = budgetMessage(budget.name, budget.limit, '%llu').replace(/%(?!llu)/g, '%%');
+      const record = `printf("{\\"space\\":\\"${cString(decl.space)}\\",\\"profile\\":`
+        + `${decl.profile ? `\\"${cString(decl.profile)}\\"` : 'null'},\\"mode\\":`
+        + `\\"${cString(decl.mode)}\\",\\"resolution\\":${resolution},`
+        + `\\"error\\":\\"${message}\\"}\\n", used);`;
+      lines.push(`static void eig_budget_error_${idx}(unsigned long long used) {`);
+      if (evidenceMode === 'full') {
+        lines.push(`    ${record}`);
+      } else if (evidenceMode === 'on-request') {
+        lines.push('    if (getenv("EIGENSTATE_EVIDENCE") != NULL) {');
+        lines.push(`        ${record}`);
+        lines.push('    } else { (void)used; }');
+      } else {
+        lines.push('    (void)used;');
+      }
+      lines.push('    exit(1);');
+      lines.push('}');
+      lines.push('');
+    }
     lines.push(`static void eig_search_${idx}(void) {`);
     if (decl.profile) lines.push(`    EigProfile_${escIdent(decl.profile)} profile = eig_profile_${escIdent(decl.profile)}();`);
     // total: product of the sample lists, refused rather than wrapped on
@@ -1062,6 +1106,12 @@ export function compileC(ast, options = {}) {
       const indent = '    ' + '    '.repeat(d);
       if (d === dims.length) {
         lines.push(`${indent}{`);
+        if (budget) {
+          // Before the configuration is read, exactly where the interpreter
+          // counts: a limit of N evaluates N and names the (N+1)-th.
+          lines.push(`${indent}    unsigned long long __es_used = ++eig_budget_used;`);
+          lines.push(`${indent}    if (__es_used > ${budget.limit}ull) eig_budget_error_${idx}(__es_used);`);
+        }
         const idxExpr = dims.map((dim, k) => `i_${dim.ident} * ${dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1'}`).join(' + ');
         lines.push(`${indent}    size_t cfgi = ${idxExpr};`);
         lines.push(`${indent}    ${structName} cfg = { ${dims.map((dim) => `.${dim.ident} = ${dim.arr}[i_${dim.ident}]`).join(', ')} };`);
