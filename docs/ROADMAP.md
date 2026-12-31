@@ -423,7 +423,15 @@ flowchart LR
    gate makes the chain auditable rather than the author honest; two finite runs
    that end in a proposal are the exit test's two halves, **not** adaptive
    contract evolution; and the landscape, seeds and count-based cost model remain
-   author-declared and uncalibrated. L4 (ontology) stays research-frontier.
+   author-declared and uncalibrated. L4 (ontology) stays research-frontier, with
+   its **interface landed 2026-12-31** (`src/ontology.mjs`,
+   `docs/ONTOLOGY-v0.1.md`): a closed, versioned vocabulary — four declaration
+   kinds, five attribute types — with a validating loader that refuses anything
+   else by code, and a capability table whose every entry is `false`. Nothing in
+   this repository reads an ontology (the layering test enforces the absence of
+   the import edge), a candidate and a meta-constraint may not carry one, and the
+   exit criterion for the first real L4 slice is written down rather than
+   implied. Interface only is the whole claim.
    Knowledge-base validity/failure fields still await their trigger.
 
 **Substrate strategy (settled 2026-12-30, assessment final decision):

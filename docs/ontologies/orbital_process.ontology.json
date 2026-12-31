@@ -1,0 +1,37 @@
+{
+  "format": "eigenstate-ontology-v1",
+  "version": 1,
+  "name": "orbital_process",
+  "description": "An example document for the L4 ontology interface: what an orbital propagation workload is made of. It exists so `eigenstate ontology <file>` and tests/ontology.test.mjs have a valid document to accept; nothing in this repository reads its content, and no search, candidate or meta-constraint may carry it (docs/ONTOLOGY-v0.1.md).",
+  "entities": [
+    {
+      "name": "orbit",
+      "attributes": [
+        { "name": "semi_major_axis", "type": "real" },
+        { "name": "eccentricity", "type": "real" },
+        { "name": "inclination", "type": "real" }
+      ]
+    },
+    {
+      "name": "state",
+      "attributes": [
+        { "name": "step_count", "type": "int" },
+        { "name": "energy", "type": "real" },
+        { "name": "admissible", "type": "bool" }
+      ]
+    },
+    {
+      "name": "integrator",
+      "attributes": [
+        { "name": "scheme", "type": "string" }
+      ]
+    }
+  ],
+  "relations": [
+    { "name": "propagates_to", "from": "orbit", "to": "state" },
+    { "name": "realized_by", "from": "state", "to": "integrator" }
+  ],
+  "processes": [
+    { "name": "propagate", "consumes": ["orbit", "integrator"], "produces": ["state"] }
+  ]
+}

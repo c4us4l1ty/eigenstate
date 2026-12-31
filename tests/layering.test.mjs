@@ -120,6 +120,24 @@ test('layering: foundation modules import nothing from src/', () => {
   }
 });
 
+test('layering: the ontology interface is a leaf nothing in src/ imports (L4)', () => {
+  // "An ontology cannot change the objective, the admissible set, the fitness
+  // ordering or the seeds" is a structural fact, not a promise: there is no edge
+  // from any engine to src/ontology.mjs. The CLI may import it (it prints the
+  // interface), and the module may import the digest helper from promotion.mjs,
+  // exactly as the L3 gate does — but no checker, IR, search, journal or code
+  // generator may.
+  assert.ok(FILES.has('src/ontology.mjs'), 'src/ontology.mjs not scanned');
+  const importers = [...FILES.entries()]
+    .filter(([rel, { edges }]) => rel !== 'src/ontology.mjs' && edges.some((e) => e.target === 'src/ontology.mjs'))
+    .map(([rel]) => rel);
+  assert.deepEqual(importers, ['bin/eigenstate.mjs'],
+    `only the CLI may import the ontology interface (imported by ${importers.join(', ') || 'nothing'})`);
+  const inner = importsOf('src/ontology.mjs').filter((t) => t.startsWith('src/'));
+  assert.deepEqual(inner, ['src/promotion.mjs'],
+    'the interface imports the digest helper and nothing else — a leaf with one dependency, like src/meta.mjs');
+});
+
 test('layering: nothing under src/ imports the CLI', () => {
   for (const rel of FILES.keys()) {
     if (!rel.startsWith('src/')) continue;
