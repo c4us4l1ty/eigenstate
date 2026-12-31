@@ -215,7 +215,9 @@ test('I5: `minimize energy` is refused by name, with the fix', () => {
   const message = typeof result.errors[0] === 'string' ? result.errors[0] : result.errors[0].message;
   assert.match(message, /objective 'energy' has no calibrated model/);
   assert.match(message, /measured, not declared/);
-  assert.match(message, /no energy measurement profile/);
+  assert.match(message, /measured per run/, 'the refusal says why energy cannot be an objective');
+  assert.match(message, /measure <file> --energy|measure `--energy`/,
+    'the refusal names the command that does measure energy');
   assert.match(message, /ARCH §8 I5/, 'the refusal must name the decision it enforces');
   assert.match(message, /logical-work cost/, 'the refusal must say what to do instead');
   assert.equal(codeFor(message), 'ES0409');

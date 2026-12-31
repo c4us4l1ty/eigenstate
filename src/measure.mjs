@@ -226,9 +226,10 @@ function strippedCopy(binary, options = {}) {
  * `runtimeFiles`, `staticFiles`, and `deploymentFiles` are explicit manifests;
  * an omitted manifest is unavailable, while an explicitly empty array declares
  * that there are no files. If runtimeFiles is omitted on Linux, ldd supplies a
- * best-effort manifest and the method says so. No energy value is emitted:
- * energy needs a separate measurement profile and is deliberately outside this
- * slice.
+ * best-effort manifest and the method says so. No energy value is emitted here:
+ * energy is a counter reading, not a timer reading, and it lives in
+ * `src/energy.mjs` (reached with `measure --energy`), which refuses rather than
+ * estimates when no counter is readable.
  */
 export async function measureBinary(binary, options = {}) {
   const path = resolve(binary);

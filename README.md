@@ -142,6 +142,7 @@ node bin/eigenstate.mjs compile --support examples/orbital_design.es   # what wo
 node bin/eigenstate.mjs compile examples/orbital_design.es --out orbital_bin
 ./orbital_bin         # runs main, then prints the search evidence as JSON
 npm run measure -- examples/orbital_design.es --profile small --runs 5 --json
+node bin/eigenstate.mjs measure examples/portable_search.es --runs 5 --energy --json   # measured joules, or the counter paths it probed
 npm run crucible      # interpreter vs Eigenstate binary vs hand-written Rust counterpart
 npm run fuzz          # 200 seeded random programs (14 shapes), interpreter vs native
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
@@ -162,8 +163,25 @@ build metadata, and an ordinary-versus-instrumented parity assertion. It does
 not change `examples/orbital_design.es` or its `calibration: "none"` declaration;
 the probe is an untruncated `mode all` variant with `limit 1` removed, and memo
 hit/miss counts are intentionally excluded from instrumented parity comparisons.
-It makes no energy or portability claim. Generated reports are ignored because
-they are machine-specific.
+It makes no portability claim, and no energy claim: joules come from a counter,
+never from a timer. Generated reports are ignored because they are
+machine-specific.
+
+`measure --energy` is the one place energy enters. It reads the kernel's RAPL
+package counter (`/sys/class/powercap/*/energy_uj`, with `max_energy_range_uj` so
+a wrap can be undone) around each execution, measures the idle baseline over a
+window of the same length, subtracts it, and reports the median with its median
+absolute deviation. Three things it refuses to do, each tested
+(`tests/energy.test.mjs`): convert a `hwmon` **power** sensor into joules (that is
+an integration with a sampling error the tool does not model, so the sensor is
+reported as `power-only`); report `0 J` when the counter did not move (that is
+*below the counter's resolution*, and the joules are `null`); and print joules at
+all when no counter is readable — the command exits 1 naming every path it
+probed. This sandbox has no counter, so the honest result here is that refusal.
+An energy **objective** is still refused (`ES0409`), and now for the reason that
+survives the measurement: energy is a property of one run on one host, not a
+function of a configuration, so a search that evaluated configurations it never
+ran as processes has no counter reading for them.
 
 A search names its algorithm (`strategy grid`, the default, or `strategy
 subsample 64`) and the guarantee it reports follows from the name:

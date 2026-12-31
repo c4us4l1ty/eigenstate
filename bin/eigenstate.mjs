@@ -8,6 +8,7 @@
 //   eigenstate compile <file.es> [--backend rust|c] [--out <binary>]
 //                             [--resolution N] [--emit-rust <path.rs>] [--constraint-reuse|--no-constraint-reuse]
 //   eigenstate measure <file.es> [--backend rust|c] [--runs N] [--out <dir>]
+//                             [--energy [--idle-ms N]]
 //                             [--constraint-reuse|--no-constraint-reuse]
 //
 // `check`, `run`, `solve`, and `compile` all enforce the static checker
@@ -31,7 +32,8 @@ import { renderSupportMatrix } from '../src/support-matrix.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
 import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
 import { guide, guideIndex } from '../src/guide.mjs';
-import { measureCompiled } from '../src/measure.mjs';
+import { measureCompiled, runMeasured } from '../src/measure.mjs';
+import { measureEnergy, probeEnergyCounter, ENERGY_ROOT_ENV } from '../src/energy.mjs';
 import { openPromotion, PromotionError, candidateDigest, verifyCandidateBehavior } from '../src/promotion.mjs';
 import { witnessVerifierByName } from '../src/representation.mjs';
 
@@ -90,10 +92,16 @@ Usage:
      Compile to a standalone native binary via the selected backend.
      --support prints what this backend lowers, treats as inert, and refuses
      by name for the given program (the same decision the compiler acts on).
-  eigenstate measure <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--runs N] [--out <dir>] [--json] [--constraint-reuse|--no-constraint-reuse]
+  eigenstate measure <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--runs N] [--out <dir>] [--json] [--energy [--idle-ms N]] [--constraint-reuse|--no-constraint-reuse]
      Compile, run repeatedly, and record median wall time, observed peak RSS,
      and the four footprint definitions. Reuse flags are forwarded to the
-     selected backend. No energy or portability claim is made.
+     selected backend. No portability claim is made.
+     --energy additionally reads a measured energy counter around each run
+     (RAPL package energy_uj) and reports joules minus a measured idle
+     baseline, with the paths probed when no counter is readable; a delta of
+     zero is reported as below the counter's resolution, never as 0 J. Energy
+     is measured per run, not per configuration, so it is not a search
+     objective (ES0409). No energy claim is made unless --energy is passed.
   eigenstate lineage <file.es> [--json]
      Print the dependency graph and content digest of every declaration, and
      the key each search's result is stored under (docs/ESIR-v0.2.md §1.15).
@@ -149,6 +157,8 @@ function parseFlags(args) {
     const a = args[i];
     if (a === '--resolution') { flags.resolution = Number(args[++i]); }
     else if (a === '--runs') { flags.runs = Number(args[++i]); }
+    else if (a === '--energy') { flags.energy = true; }
+    else if (a === '--idle-ms') { flags.idleMs = Number(args[++i]); }
     else if (a === '--profile') { flags.profile = args[++i]; }
     else if (a === '--json') { flags.json = true; }
     else if (a === '--quiet') { flags.quiet = true; }
@@ -733,6 +743,35 @@ async function measureCmd(args) {
       rustSrc, cSrc, backend, profile, workDir, runs, resolution,
       captureOutput: true,
     });
+    // ---- energy: a counter or a refusal, never an estimate ----------------
+    // `--energy` is a separate pass over the same binary because the counter
+    // has to be read immediately around each execution; `measureCompiled` has
+    // already run and reported the timing pass. An unreadable counter is a
+    // refusal with the paths that were probed (exit 1) rather than a record
+    // with `null` joules that a reader could mistake for "zero energy".
+    if (flags.energy) {
+      const probe = probeEnergyCounter();
+      result.energy = await measureEnergy({
+        probe,
+        runs,
+        idleWindowMs: flags.idleMs ?? 1000,
+        runOne: async () => {
+          const run = await runMeasured(result.binary, {});
+          if (run.status !== 0) {
+            throw new Error(`energy measurement run failed with status ${run.status}: ${run.stderr || run.stdout}`);
+          }
+          return { durationMs: run.durationMs };
+        },
+      });
+      if (!result.energy.available) {
+        if (flags.json) console.log(JSON.stringify(result, null, 2));
+        const reasons = probe.probed.map((entry) => `${entry.path}: ${entry.status}${entry.reason ? ` (${entry.reason})` : ''}`);
+        console.error('ENERGY UNMEASURABLE: no readable energy counter on this host, so no joules are reported. '
+          + 'Probed: ' + reasons.join('; ')
+          + `. Point ${ENERGY_ROOT_ENV} at a counter tree to read a different root (the record then says provenance "injected-root").`);
+        process.exit(1);
+      }
+    }
     if (flags.json) {
       console.log(JSON.stringify(result, null, 2));
     } else {
@@ -741,6 +780,13 @@ async function measureCmd(args) {
       console.log(`  peak RSS: ${result.memory.peak_rss_bytes === null ? 'unavailable' : `${result.memory.peak_rss_bytes} bytes`}`);
       for (const def of result.footprint.definitions) {
         console.log(`  ${def.definition}: ${def.bytes === null ? 'unavailable' : `${def.bytes} bytes`} (${def.status})`);
+      }
+      if (result.energy) {
+        const e = result.energy;
+        console.log(e.status === 'measured' || e.status === 'partially_measured'
+          ? `  energy: median ${e.joules_median.toExponential(3)} J +/- ${e.joules_uncertainty.toExponential(2)} J (${e.measured_runs}/${e.runs} runs above the counter and idle noise; sensor ${e.sensor.kind} ${e.sensor.name || e.sensor.zone} at ${e.sensor.path})`
+          : `  energy: ${e.status} — the counter did not move beyond its resolution/idle noise, so no joules are reported (${e.runs} run(s), sensor ${e.sensor.kind} at ${e.sensor.path})`);
+        console.log(`  energy provenance: ${e.provenance}${e.root ? ` (root ${e.root})` : ''}; ${e.non_claim}`);
       }
       console.log(`  workspace: ${workDir}`);
     }
@@ -876,6 +922,20 @@ async function doctorCmd(args) {
       refuses: [...Object.values(cBackend.refusedKinds), ...Object.values(cBackend.refusedBuiltins),
         ...Object.values(cBackend.refusedStrategies)].sort(),
     },
+    // Energy is reported here for the same reason the toolchains are: whether a
+    // measurement is possible on this host is a property of the host, and a user
+    // asking for joules deserves to know before running anything.
+    energy: (() => {
+      const probe = probeEnergyCounter();
+      return {
+        available: probe.available,
+        sensor: probe.sensor
+          ? { kind: probe.sensor.kind, zone: probe.sensor.zone ?? null, name: probe.sensor.name ?? null, path: probe.sensor.path }
+          : null,
+        probed: probe.probed,
+        command: 'node bin/eigenstate.mjs measure <file.es> --energy',
+      };
+    })(),
     loops: {
       check: 'node bin/eigenstate.mjs check <file.es> --json',
       solve: 'node bin/eigenstate.mjs solve <file.es>',
@@ -897,6 +957,9 @@ async function doctorCmd(args) {
     : `  rustc:           not found — native compile unavailable (npm ci, or install Rust)`);
   console.log(`  native backend:  ${toolchain ? 'ready' : 'unavailable'} (rust)`);
   console.log(`  c backend:       ${cc ? `ready (${cc.cc})` : 'unavailable — install cc, gcc or clang'}`);
+  console.log(payload.energy.available
+    ? `  energy:          counter readable (${payload.energy.sensor.kind} ${payload.energy.sensor.name || payload.energy.sensor.zone} at ${payload.energy.sensor.path})`
+    : '  energy:          unmeasurable here — no readable energy counter (measure --energy prints the paths it probes)');
   console.log(`  lowers:          ${payload.native.lowers.join(', ')}`);
   console.log(`  refuses by name: ${payload.native.refuses.join(', ')}`);
   console.log(`  fast loop:       npm run test:fast`);

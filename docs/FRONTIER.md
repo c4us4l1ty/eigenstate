@@ -370,7 +370,11 @@ substrate property we build toward, never a result we report.
   reports nothing. Report the
   Landauer-equivalent next to measured energy with the floor label, and let
   the search minimise erasures **only** under a calibrated model (I5:
-  `minimize energy` is refused by name with its fix — `ES0409`, 2026-12-30 — because energy is measured and no energy measurement profile exists).
+  `minimize energy` is refused by name with its fix — `ES0409` — because energy
+  is measured per *run* (`measure --energy`, `src/energy.mjs`, 2026-12-31: a RAPL
+  counter delta minus an idle baseline, or an exit-1 refusal naming the probed
+  paths) and never per configuration, so no counter reading exists for the
+  configurations a search did not execute).
   Reversible lowering stays deferred behind its trigger (erasure shown to
   dominate a real workload’s cost).
 
