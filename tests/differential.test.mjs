@@ -18,6 +18,12 @@
 //   recursion  bounded factorial / fibonacci / gcd
 //   dims       quantity-typed functions: km, s, km/s, km^2, dimension agreement
 //   arrays     fixed arrays: literal, dynamic element write, indexed reads
+//   arrays_records / arrays_strings / arrays_nested
+//              arrays whose element is a record, a string or another array —
+//              the element types slice 2 made legal, compared for copies and
+//              whole-element writes across every engine
+//   copies     a record and a string copied into a second binding and then both
+//              used (this did not compile natively before slice 2)
 //   search     design-space searches (constraints, objectives, modes, limits)
 //
 // plus a deliberate-refusal shape:
@@ -62,7 +68,10 @@ function nativeAvailable() {
 
 const fuzzIdx = process.argv.indexOf('--fuzz');
 const fuzzSeeds = fuzzIdx > 0 ? Number(process.argv[fuzzIdx + 1] || 200) : 0;
-const defaultSeeds = Array.from({ length: 16 }, (_, i) => i + 1);
+// One seed per shape at least: with `seed % SHAPES.length` the mapping is
+// position-based, so a default run that used a fixed count silently stopped
+// covering the newest shapes as the list grew (array slice 2 added four).
+const defaultSeeds = Array.from({ length: SHAPES.length + 2 }, (_, i) => i + 1);
 const seeds = fuzzSeeds > 0
   ? Array.from({ length: fuzzSeeds }, (_, i) => i + 1)
   : defaultSeeds;

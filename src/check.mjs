@@ -95,17 +95,29 @@ function arrayType(elem, size) {
   return { base: 'array', elem, size };
 }
 
-// Slice 1 of arrays: element types the native backend can copy without a
-// heap allocation. Records and strings are value types with clone semantics
-// that the generated Rust does not implement element-wise yet, so they are
-// refused with the reason rather than accepted and refused later at compile.
+// Slice 1 of arrays restricted element types to the scalars the native backend
+// could copy without a heap allocation, and said so: "records and strings have
+// clone semantics the native backend does not implement element-wise yet". That
+// gap was real — `let b: Point = a` did not compile natively at all, because a
+// read of a non-`Copy` place moves it in Rust and Eigenstate values are
+// reusable — so slice 2 closed it in the emitter instead of keeping the
+// restriction (docs/ESIR-v0.2.md §1.16). What is still refused is an element
+// type with no storage in either engine: `void`, or a type the checker could not
+// resolve.
 function allowedArrayElem(t) {
-  return Boolean(t) && (t.base === 'int' || t.base === 'real' || t.base === 'bool' || t.base === 'enum');
+  if (!t) return false;
+  switch (t.base) {
+    case 'int': case 'real': case 'bool': case 'string': return true;
+    case 'enum': case 'enumlit': return true;
+    case 'record': return true;
+    case 'array': return allowedArrayElem(t.elem);
+    default: return false;
+  }
 }
 
 const ARRAY_ELEM_REASON =
-  'array elements must be int, real, bool or an enum variant; records and strings '
-  + 'have clone semantics the native backend does not implement element-wise yet';
+  'array elements must be a value type both engines represent: int, real, bool, '
+  + 'string, an enum variant, a record, or an array of one of those';
 function isLiteralish(node) {
   if (!node) return null;
   if (node.kind === 'Number') return node;

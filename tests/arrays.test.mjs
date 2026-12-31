@@ -20,12 +20,14 @@ import { buildEsir } from '../src/esir.mjs';
 import { makeLowering, typeToEsir } from '../src/esir-expr.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
-import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+import { compileC, compileNative, detectCc, detectRustc } from '../src/codegen/native.mjs';
+import { compileC as emitC } from '../src/codegen/c.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
 const work = mkdtempSync(join(tmpdir(), 'es-arrays-'));
 const toolchain = detectRustc();
+const cc = detectCc();
 
 function check(src) {
   const ast = parse(src);
@@ -141,11 +143,19 @@ test('arrays: an index must be an int, and says so once', () => {
   refused('fn main { let xs: [int; 2] = [1, 2] let i: real = 1.0 print xs[i] }', 'ES0306', /must be an integer/);
 });
 
-test('arrays: element types the native backend cannot copy are refused with a reason', () => {
-  const rec = refused('record P { x: int } fn main { let xs: [P; 1] = [P { x: 1 }] }', 'ES0306', /records and strings/);
-  assert.ok(rec.length >= 1);
-  refused('fn main { let ss: [string; 1] = ["a"] }', 'ES0306', /records and strings/);
-  refused('fn main { let xs: [[int; 2]; 2] = [[1, 2], [3, 4]] }', 'ES0306', /records and strings/);
+test('arrays: record, string and nested array elements are element types now', () => {
+  // Slice 1 refused these with a reason — "records and strings have clone
+  // semantics the native backend does not implement element-wise yet" — and the
+  // reason was true: `let b: Point = a` did not compile natively, because a read
+  // of a non-`Copy` place moves it in Rust while an Eigenstate value stays
+  // usable. Slice 2 fixed the emitter, so the refusal is gone rather than
+  // reworded (docs/ESIR-v0.2.md §1.16). What the checker still refuses is an
+  // element type neither engine has storage for.
+  accepted('record P { x: int } fn main { let xs: [P; 1] = [P { x: 1 }] print xs[0].x }');
+  accepted('fn main { let ss: [string; 1] = ["a"] print ss[0] }');
+  accepted('fn main { let xs: [[int; 2]; 2] = [[1, 2], [3, 4]] print xs[1][0] }');
+  // The length rule is unchanged, and it is what still bounds the type.
+  refused('fn main { let e: [[int; 2]; 0] = [] }', 'ES0306');
 });
 
 test('arrays: the operations the language does not have are refused, with the alternative', () => {
@@ -177,6 +187,14 @@ test('arrays: ESIR carries the length in the type and the new node kinds', () =>
   assert.deepEqual(body[0].t, { base: 'array', elem: { base: 'real', dimension: '1' }, size: 2 });
   assert.equal(body[1].idx.k, 'num');
   assert.deepEqual(ir.support.native.refused, [], 'arrays and indexing lower');
+});
+
+test('arrays: an array of records carries its element type through the IR', () => {
+  const src = 'record P { x: int, y: real } fn main { let xs: [P; 2] = [P { x: 1, y: 2.0 }, P { x: 3, y: 4.0 }] print xs[0].x }';
+  const ir = buildEsir(accepted(src), { checked: true });
+  const body = ir.module.transforms[0].body;
+  assert.deepEqual(body[0].t, { base: 'array', elem: { base: 'record', name: 'P' }, size: 2 });
+  assert.deepEqual(ir.support.native.refused, [], 'an array of records lowers; only its clone did not exist');
 });
 
 test('arrays: the lowering is total — arrayliterals and index assigns do not throw', () => {
@@ -253,6 +271,65 @@ fn main {
 });
 
 // ---------------------------------------------------------------------------
+// Aggregate elements (slice 2): value semantics at every boundary
+// ---------------------------------------------------------------------------
+
+test('arrays: an aggregate element is copied on bind, call and return', async () => {
+  const { lines } = await capture(`
+record P { x: int, y: real }
+
+fn touch(xs: [P; 2]) -> P {
+    xs[0] = P { x: 99, y: 9.0 }
+    return xs[0]
+}
+
+fn main {
+    let a: [P; 2] = [P { x: 1, y: 1.0 }, P { x: 2, y: 2.0 }]
+    let b: [P; 2] = a
+    b[0] = P { x: 7, y: 7.0 }
+    let got: P = touch(a)
+    print a[0].x
+    print b[0].x
+    print got.x
+    print a[0].x
+}
+`);
+  // The bind copies (a is untouched by b), the call copies (a is untouched by
+  // the element write inside `touch`), and the returned record is the callee's
+  // copy — the same three points a scalar array agrees on.
+  assert.deepEqual(lines, ['1', '7', '99', '1']);
+});
+
+test('arrays: a string element is a value too', async () => {
+  const { lines } = await capture(`
+fn main {
+    let s: [string; 2] = ["alpha", "beta"]
+    let t: [string; 2] = s
+    t[0] = "omega"
+    s[1] = s[0]
+    print s[0]
+    print s[1]
+    print t[0]
+}
+`);
+  assert.deepEqual(lines, ['alpha', 'alpha', 'omega']);
+});
+
+test('arrays: a nested array is copied as a whole', async () => {
+  const { lines } = await capture(`
+fn main {
+    let g: [[int; 2]; 2] = [[1, 2], [3, 4]]
+    let h: [[int; 2]; 2] = g
+    h[0] = [9, 8]
+    print g[0][0]
+    print h[0][0]
+    print g[1][1]
+}
+`);
+  assert.deepEqual(lines, ['1', '9', '4']);
+});
+
+// ---------------------------------------------------------------------------
 // Native parity
 // ---------------------------------------------------------------------------
 
@@ -289,6 +366,93 @@ test('arrays: assigning to a parameter compiles (it used to be interpreter-only)
     { source: 'param_mut' });
   const { binary } = compileNative(rust, { out: join(work, 'param_mut') });
   assert.equal(execFileSync(binary, { encoding: 'utf8' }).trim(), '2');
+});
+
+test('arrays: both backends reproduce the aggregate corpus', () => {
+  // The corpus a backend has to agree on, one program per aggregate element kind
+  // and one per copy boundary. `run` is the reference; each backend is compiled
+  // and compared byte for byte, which is the obligation
+  // tests/backend_conformance.test.mjs states for every backend in one place.
+  const corpus = {
+    'record elements': `record Cell { v: real, hits: int }
+fn total(cs: [Cell; 3]) -> real {
+    let s: real = 0.0
+    let i: int = 0
+    while i < 3 { s = s + cs[i].v i = i + 1 }
+    return s
+}
+fn main {
+    let cs: [Cell; 3] = [Cell { v: 1.5, hits: 2 }, Cell { v: 2.5, hits: 0 }, Cell { v: 3.0, hits: 7 }]
+    cs[1] = Cell { v: cs[0].v + 0.25, hits: cs[2].hits }
+    print total(cs)
+    print cs[1].v
+    print cs[1].hits
+}`,
+    'string elements': `fn main {
+    let s: [string; 3] = ["alpha", "beta", "gamma"]
+    s[1] = s[0]
+    print s[1]
+    print s[2]
+    let t: [string; 3] = s
+    t[0] = "omega"
+    print s[0]
+    print t[0]
+}`,
+    'nested arrays': `fn main {
+    let g: [[int; 2]; 3] = [[1, 2], [3, 4], [5, 6]]
+    print g[1][0]
+    let h: [[int; 2]; 3] = g
+    h[0] = [9, 8]
+    print g[0][0]
+    print h[0][0]
+}`,
+    'a record holding an array': `record Bag { xs: [real; 3], tag: int }
+fn bump(b: Bag) -> real { return b.xs[0] + b.xs[2] }
+fn main {
+    let g: Bag = Bag { xs: [1.0, 2.0, 3.0], tag: 4 }
+    let h: Bag = g
+    h = Bag { xs: [9.0, 8.0, 7.0], tag: 5 }
+    print g.xs[0]
+    print h.xs[0]
+    print bump(g)
+}`,
+    'a record copied and reused': `record Point { x: real, y: real }
+fn shift(p: Point) -> Point { return Point { x: p.x + 98.0, y: p.y } }
+fn main {
+    let a: Point = Point { x: 1.0, y: 2.0 }
+    let b: Point = a
+    print a.x
+    print b.x
+    print shift(a).x
+    print a.x
+}`,
+    'a string copied and reused': `fn main {
+    let a: string = "hello"
+    let b: string = a
+    print a
+    print b
+    print a
+}`,
+  };
+  let index = 0;
+  for (const [what, src] of Object.entries(corpus)) {
+    const file = join(work, `agg${index}.es`);
+    writeFileSync(file, src);
+    const interp = spawnSync(process.execPath, [CLI, 'run', file, '--quiet'], { encoding: 'utf8' });
+    assert.equal(interp.status, 0, `${what}: the interpreter refused it: ${interp.stderr}`);
+    const want = interp.stdout;
+    if (toolchain) {
+      const rust = compileRust(parse(src), { source: `agg${index}` });
+      const { binary } = compileNative(rust, { out: join(work, `agg${index}_rust`) });
+      assert.equal(execFileSync(binary, { encoding: 'utf8' }), want, `${what}: native`);
+    }
+    if (cc) {
+      const c = emitC(parse(src), { source: `agg${index}.es` });
+      const { binary } = compileC(c, { out: join(work, `agg${index}_c`) });
+      assert.equal(execFileSync(binary, { encoding: 'utf8' }), want, `${what}: c`);
+    }
+    index += 1;
+  }
 });
 
 test('arrays: cleanup', () => {

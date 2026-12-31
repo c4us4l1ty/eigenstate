@@ -105,6 +105,11 @@ const EXPECTED = {
   // lower in C as well, memoized record-returning functions included.
   'structural_index_lookup.es': { ok: true, lowers: true },
   'structural_truncation.es': { ok: true, lowers: true },
+  // Array slice 2 (2026-12-31): an array whose element is a record, and the
+  // value semantics that make it usable — `rescaled` takes the table by value,
+  // rewrites one row, and leaves the caller's table as measured. Lowers in both
+  // backends and prints identically in all three engines.
+  'sample_table.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

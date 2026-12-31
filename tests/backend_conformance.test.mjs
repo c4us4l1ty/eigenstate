@@ -118,6 +118,110 @@ const PROGRAMS = {
     eigenstate { space s subject to [margin] minimize (cfg.x - 0.5) * (cfg.x - 0.5) as err strategy grid mode one }`,
 };
 
+// Array slice 2: value semantics for aggregates is an obligation every backend
+// shares. A record or a string copied into a second binding must stay usable,
+// and an array whose element is a record, a string or another array must be
+// copied at the same three boundaries the interpreter copies it at (bind, call,
+// return). These are *non-search* programs, so the obligation is stdout equality
+// rather than the evidence record the kit compares above — the same standard,
+// applied to the part of the language the search kit does not reach.
+const VALUE_PROGRAMS = {
+  'a record copied and then both used': `
+    record Point { x: real, y: real }
+    fn shift(p: Point, d: real) -> Point { return Point { x: p.x + d, y: p.y } }
+    fn main {
+        let a: Point = Point { x: 1.0, y: 2.5 }
+        let b: Point = a
+        print a.x
+        print b.y
+        print shift(b, 3.0).x
+        print a.x
+    }`,
+  'a string copied and then both used': `
+    fn main {
+        let a: string = "hello"
+        let b: string = a
+        print a
+        print b
+        print a
+    }`,
+  'an array of records through a call': `
+    record Cell { v: real, hits: int }
+    fn total(cs: [Cell; 3]) -> real {
+        let s: real = 0.0
+        let i: int = 0
+        while i < 3 { s = s + cs[i].v i = i + 1 }
+        return s
+    }
+    fn main {
+        let cs: [Cell; 3] = [Cell { v: 1.5, hits: 2 }, Cell { v: 2.5, hits: 0 }, Cell { v: 3.0, hits: 7 }]
+        let copy: [Cell; 3] = cs
+        copy[1] = Cell { v: 42.5, hits: 99 }
+        cs[2] = Cell { v: cs[0].v + 0.25, hits: cs[1].hits }
+        print total(cs)
+        print total(copy)
+        print cs[2].v
+        print copy[1].v
+    }`,
+  'an array of strings, written and copied': `
+    fn main {
+        let s: [string; 3] = ["alpha", "beta", "gamma"]
+        s[1] = s[0]
+        print s[1]
+        print s[2]
+        let t: [string; 3] = s
+        t[0] = "omega"
+        print s[0]
+        print t[0]
+    }`,
+  'a nested array copied and rewritten by row': `
+    fn main {
+        let g: [[int; 2]; 3] = [[1, 2], [3, 4], [5, 6]]
+        print g[1][0]
+        let h: [[int; 2]; 3] = g
+        h[0] = [9, 8]
+        print g[0][0]
+        print h[0][0]
+        print g[2][1]
+    }`,
+  'a record holding an array': `
+    record Bag { xs: [real; 3], tag: int }
+    fn bump(b: Bag) -> real { return b.xs[0] + b.xs[2] }
+    fn main {
+        let g: Bag = Bag { xs: [1.0, 2.0, 3.0], tag: 4 }
+        let h: Bag = g
+        h = Bag { xs: [9.0, 8.0, 7.0], tag: 5 }
+        print g.xs[0]
+        print h.xs[0]
+        print bump(g)
+    }`,
+};
+
+/** What the interpreter prints, captured rather than spawned. */
+async function interpreterOutput(src) {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.map(String).join(' '));
+  try {
+    const report = await evaluateProgram(parse(src), { resolution: 8 });
+    assert.deepEqual(report.errors, [], `the interpreter must accept it: ${report.errors.join(' | ')}`);
+    return `${lines.join('\n')}\n`;
+  } finally {
+    console.log = original;
+  }
+}
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): aggregate values are copied where the interpreter copies them`, async () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    for (const [what, src] of Object.entries(VALUE_PROGRAMS)) {
+      const want = await interpreterOutput(src);
+      const got = buildRecord(backend, src);
+      assert.equal(got, want, `${what} (${backend.name})`);
+    }
+  });
+}
+
 for (const backend of BACKENDS) {
   test(`conformance (${backend.name}): a grid search reproduces the interpreter's record`, async () => {
     assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);

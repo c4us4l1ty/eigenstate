@@ -668,7 +668,7 @@ fn rk4_state(s0: State, t: f64, steps: i64) -> State {
 }
 
 fn eig_user_main() {
-    let mut f: State = rk4_state((initial_state(case_a(), case_e(), case_omega(), case_m0())).clone(), case_time_s(), case_steps());
+    let mut f: State = rk4_state(initial_state(case_a(), case_e(), case_omega(), case_m0()), case_time_s(), case_steps());
     println!("{}", f.x);
     println!("{}", f.y);
 }

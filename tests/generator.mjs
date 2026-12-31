@@ -6,7 +6,11 @@
 //   node -e "import('./tests/generator.mjs').then(m => console.log(m.generate(6).src))"
 //
 // Shapes: arith, control, records, strings, recursion, dims, units, memo,
-// search, strategy, enum_search, effects, refused, arrays.
+// search, strategy, enum_search, effects, refused, arrays, store, and the
+// aggregate shapes (`arrays_records`, `arrays_strings`, `arrays_nested`,
+// `copies`) that arrived with array slice 2: an array whose element is not a
+// scalar, and a record or string copied and then reused. Those four are the
+// boundaries the native backend used to fail to *build*, not to compute.
 
 function mulberry32(a) {
   return function () {
@@ -22,7 +26,15 @@ function mulberry32(a) {
 // 'store'), not for an asymmetric refusal.
 export const EFFECT_VARIANTS = ['admit', 'observe', 'fit', 'service', 'all'];
 
-export const SHAPES = ['arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo', 'search', 'strategy', 'enum_search', 'effects', 'refused', 'arrays', 'store'];
+export const SHAPES = [
+  'arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo',
+  'search', 'strategy', 'enum_search', 'effects', 'refused', 'arrays', 'store',
+  // Array slice 2 (aggregate element types and value semantics). The seed->shape
+  // mapping is `seed % SHAPES.length`, so appending shapes re-maps seeds; each
+  // generated program names the shape it actually produced, and `--fuzz` moves
+  // past the re-mapping.
+  'arrays_records', 'arrays_strings', 'arrays_nested', 'copies',
+];
 
 /** Generate one program from a seed. */
 export function generate(seed) {
@@ -45,6 +57,10 @@ export function generate(seed) {
     case 'effects': return generateEffects(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
     case 'arrays': return generateArrays(rnd, pick, int, seed);
+    case 'arrays_records': return generateArrayRecords(rnd, pick, int, seed);
+    case 'arrays_strings': return generateArrayStrings(rnd, pick, int, seed);
+    case 'arrays_nested': return generateArrayNested(rnd, pick, int, seed);
+    case 'copies': return generateCopies(rnd, pick, int, seed);
     case 'store': return generateStore(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -83,6 +99,141 @@ fn main {
     print sum(a)
     print a[k]
     print a[${other}]
+}
+`,
+  };
+}
+
+// An array whose elements are records: the element type the checker used to
+// refuse by name. The interesting part is not the arithmetic, it is that every
+// engine copies the record at the same three boundaries (bind, call, return) and
+// that a whole-record element write is a value write, not a reference one.
+function generateArrayRecords(rnd, pick, int, seed) {
+  const n = int(2, 4);
+  const cells = Array.from({ length: n }, (_, i) => `Cell { v: ${int(1, 9)}.${int(0, 9)}, hits: ${i * int(1, 3)} }`);
+  const k = int(0, n - 1);
+  const total = `fn total(cs: [Cell; ${n}]) -> real {
+    let s: real = 0.0
+    let i: int = 0
+    while i < ${n} {
+        s = s + cs[i].v
+        i = i + 1
+    }
+    return s
+}`;
+  return {
+    shape: 'arrays_records',
+    expect: null,
+    src: `${header(seed, 'arrays_records')}record Cell { v: real, hits: int }
+
+${total}
+
+fn main {
+    let cs: [Cell; ${n}] = [${cells.join(', ')}]
+    let copy: [Cell; ${n}] = cs
+    copy[${k}] = Cell { v: 42.5, hits: 99 }
+    cs[${k}] = Cell { v: cs[0].v + 0.25, hits: cs[${n - 1}].hits }
+    print total(cs)
+    print total(copy)
+    print cs[${k}].v
+    print copy[${k}].v
+}
+`,
+  };
+}
+
+// String elements: `[string; N]` was refused with the same reason as records. A
+// string is immutable in this language, so the only thing to agree on is which
+// value each slot holds after a copy and a write.
+function generateArrayStrings(rnd, pick, int, seed) {
+  const n = int(2, 4);
+  const words = ['"alpha"', '"beta"', '"gamma"', '"delta"', '"epsilon"'];
+  const elems = Array.from({ length: n }, (_, i) => words[(seed + i) % words.length]);
+  const k = int(1, n - 1);
+  return {
+    shape: 'arrays_strings',
+    expect: null,
+    src: `${header(seed, 'arrays_strings')}fn first(xs: [string; ${n}]) -> string {
+    return xs[0]
+}
+
+fn main {
+    let s: [string; ${n}] = [${elems.join(', ')}]
+    let t: [string; ${n}] = s
+    t[${k}] = "written"
+    s[0] = first(t)
+    print s[0]
+    print s[${k}]
+    print t[${k}]
+    print first(s)
+}
+`,
+  };
+}
+
+// Nested arrays: the element is itself an array, so a copy is a copy of the
+// whole container and an element write replaces a row.
+function generateArrayNested(rnd, pick, int, seed) {
+  const rows = int(2, 3);
+  const cols = int(2, 3);
+  const grid = Array.from({ length: rows }, () =>
+    `[${Array.from({ length: cols }, () => String(int(1, 9))).join(', ')}]`);
+  const r = int(0, rows - 1);
+  const c = int(0, cols - 1);
+  return {
+    shape: 'arrays_nested',
+    expect: null,
+    src: `${header(seed, 'arrays_nested')}fn trace(g: [[int; ${cols}]; ${rows}]) -> int {
+    let s: int = 0
+    let i: int = 0
+    while i < ${rows} {
+        s = s + g[i][0]
+        i = i + 1
+    }
+    return s
+}
+
+fn main {
+    let g: [[int; ${cols}]; ${rows}] = [${grid.join(', ')}]
+    let h: [[int; ${cols}]; ${rows}] = g
+    h[${r}] = [${Array.from({ length: cols }, () => String(int(10, 19))).join(', ')}]
+    print g[${r}][${c}]
+    print h[${r}][${c}]
+    print trace(g)
+    print trace(h)
+}
+`,
+  };
+}
+
+// Records and strings copied into a second binding and then both used. This is
+// the shape that did not compile natively at all before array slice 2: a read of
+// a non-`Copy` place moves it in Rust, while an Eigenstate value stays usable.
+function generateCopies(rnd, pick, int, seed) {
+  const x = int(1, 9);
+  const y = int(1, 9);
+  const k = int(1, 5);
+  return {
+    shape: 'copies',
+    expect: null,
+    src: `${header(seed, 'copies')}record Point { x: real, y: real }
+
+fn shift(p: Point, d: real) -> Point {
+    return Point { x: p.x + d, y: p.y }
+}
+
+fn main {
+    let a: Point = Point { x: ${x}.0, y: ${y}.5 }
+    let b: Point = a
+    let text: string = "seed ${seed}"
+    let echo: string = text
+    print a.x
+    print b.y
+    print shift(b, ${k}.0).x
+    print a.x
+    print text
+    print echo
+    print shift(a, 0.5).y
 }
 `,
   };

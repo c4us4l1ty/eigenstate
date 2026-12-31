@@ -847,11 +847,10 @@ Fixed arrays arrived with three new facts and one deletion:
   `{k:'indexassign', name, idx, e}`. Reads were already `index`; the difference
   is that `index` now has a lowering instead of a refusal.
 - **`index` left the refusal table, and nothing replaced it.** The native
-  backend lowers both node kinds; what it cannot lower is an *element type*, and
-  that decision is made in the checker, where the message can name the type
-  (`records and strings have clone semantics…`). A backend refusal that says
-  "indexing" when the real problem is "an array of records" was the wrong layer
-  to report it from.
+  backend lowers both node kinds. Slice 1 then refused *element types* at check
+  time (`records and strings have clone semantics the native backend does not
+  implement element-wise yet`) rather than letting a backend fail later at
+  compile — and slice 2 removed that refusal by fixing what it named, below.
 
 Lowering `index` also settled two behaviours the IR had to state, because both
 engines must agree:
@@ -876,6 +875,54 @@ engines must agree:
    The bytes are identical. That is the check that could not have passed before
    this section existed: it fails if any part of codegen still reaches into the
    AST, no matter how indirectly.
+
+**Slice 2 (2026-12-31): the element-type refusal was true, and removing it was
+the smaller fix.** The refusal above named a real gap, so the gap was closed
+instead of the message kept. What was actually broken had nothing to do with
+arrays: `let b: Point = a` did not compile natively at all, because a read of a
+non-`Copy` place moves it in Rust while an Eigenstate value stays usable — and
+the same was true of `let b: string = a`. Two more failures sat behind the
+element-type rule: an array of records could not be passed to a transform that
+reused its argument (`borrow of moved value`), and element reads went through
+`eig_index_get<T: Copy>`, which no array of records satisfies.
+
+The fix is one rule at one place. A place (`ident`, `field`) whose IR type is
+not `Copy` — a record, a string, or an array of either — emits `.clone()` in the
+Rust backend when it is read in a *value* position, and the array helpers are
+bounded by `Clone` instead of `Copy` (`src/codegen/rust.mjs`). Every value
+consumer goes through that one expression emitter, so `let`, `assign`, call
+arguments, record fields, array elements and `print` all get the value semantics
+the interpreter already implemented, and no call site needs its own clone flag.
+Addressing a place does not clone it: `p.x` reads one field out of `p` rather
+than copying the record, and an element read returns the clone the bounds check
+already produced. That distinction is also why the emitted corpus got *smaller*:
+the old call-site rule cloned any record-typed argument, including a call result
+that was already a temporary. The checker then
+allows `int`, `real`, `bool`, `string`, an enum variant, a record, and nested
+arrays as element types — everything both engines have storage for.
+
+What that bought, measured on the three engines rather than promised:
+`tests/arrays.test.mjs` runs a six-program aggregate corpus (record elements,
+string elements, nested arrays, a record holding an array, a record copied and
+reused, a string copied and reused) through the interpreter and both compiled
+backends and compares stdout byte for byte; `tests/backend_conformance.test.mjs`
+states the same six as an obligation every backend owes; `tests/generator.mjs`
+gained four seeded shapes (`arrays_records`, `arrays_strings`, `arrays_nested`,
+`copies`) and the differential suite's default seed count is now derived from
+`SHAPES.length`: a fixed sixteen had quietly stopped covering the newest shapes
+as the list grew, and the suite's "every shape is actually generated" test did
+not catch it because that test samples `SHAPES.length * 2` seeds rather than the
+seeds the comparison half uses; and `tests/erasure_parity.test.mjs` gained the two rows
+the accounting needed — a record element write (128 bits: the element's fields,
+not the array) and a string rebinding (0 bits, `unaccounted: 1`, counted the same
+way by both emitters rather than guessed at a pointer width).
+
+Two limits stay stated. Records are compared structurally but there is no record
+element *field write* syntax (`cs[0].v = 1.0` is a parse error, as it always
+was), so the aggregate element surface is: whole-element writes, reads through
+field access, and copies at the three boundaries. And the clone is a value
+semantic, not a performance claim: an array of records copied into a loop body
+copies, exactly as the interpreter does, and no escape analysis was attempted.
 
 Writing the totality test also revealed three things the language does *not*
 have, which the tests had to be rewritten around: `as` exists only in
@@ -1311,7 +1358,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence, including measured provenance: a calibrated declaration must carry `measured_on`/`method`/`samples`/`uncertainty` (`ES0408`), and the four fields travel in ESIR, the interpreter's `cost_model` and native evidence (`tests/cost_calibration.test.mjs`). The flagship's `work_model` is calibrated against measured wall time (`calibration: "affine-held-out"` with provenance) from `bench/orbital_calibration.mjs`, a benchmark-local affine timing calibration with held-out evidence; no canonical objective is calibrated against energy, and the label travels with its machine/method provenance rather than implying a portable time model. The Crucible (`bench/crucible_orbital.mjs --out <file>`) writes machine-readable JSON with T/B/V/P reported as separate dimensions and M/E explicitly `null` (not measured by that driver; RSS comes from `eigenstate measure`). |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. `exp`/`log`/`sin`/`cos` are enclosed in both engines through the embedded V8 fdlibm scalar translation and the same outward-rounding rules (§1.13). Constraints now *narrow* boxes as well as prune them in both engines: forward box consistency is reported as `narrowed`, and the supported arithmetic HC4-style inverse pass is reported as `revised` (§1.13). `floor`/`ceil` enclosures and any gradient-based strategy remain absent. |
-| 6. Differential testing | **Done** across fifteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
+| 6. Differential testing | **Done** across nineteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores, and — with array slice 2 — arrays of records, arrays of strings, nested arrays, and record/string copies): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
 sense — parent candidate, transformation history, promotion state inside the
@@ -1343,12 +1390,12 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 745 tests, native parity included
+npm test                                  # 753 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 14 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 32 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md   # regenerate; CI asserts equality
 node bin/eigenstate.mjs esir --effects            # the F6 classification table (no program needed)
@@ -1362,7 +1409,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **745/745 tests**, 200 fuzz
+Measured on this machine at the time of writing: **753/753 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

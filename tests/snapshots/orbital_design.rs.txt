@@ -774,8 +774,8 @@ fn final_state(solver: &'static str, steps: i64) -> OrbitState {
 }
 
 fn energy_drift_relative__es_body(solver: &'static str, steps: i64) -> f64 {
-    let mut e0: f64 = energy((initial_state(case_a(), case_e(), mu_earth())).clone());
-    let mut e1: f64 = energy((final_state(solver, steps)).clone());
+    let mut e0: f64 = energy(initial_state(case_a(), case_e(), mu_earth()));
+    let mut e1: f64 = energy(final_state(solver, steps));
     return (((e1 - e0)).abs() / (e0).abs());
 }
 fn energy_drift_relative(solver: &'static str, steps: i64) -> f64 {

@@ -334,9 +334,10 @@ Refused by name, never silently dropped: admit, refuse, observe, fit, provide,
 race, par, service, len, push, non-range for iterables, and the certified-search
 subset above (a discrete dimension, a second objective, an unenclosable
 expression).
-Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower; what the checker
-refuses is an element type the backend cannot copy element-wise (records,
-strings).
+Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower, with any element
+type both engines store: int, real, bool, string, an enum variant, a record, or
+another array. Copying a record, a string or an array is a value copy in all
+three engines.
 
 Ask before you write: \`compile <file> --support\` (add --json) answers "would
 this lower, and what would be refused" from the IR, with no Rust toolchain. Pass
