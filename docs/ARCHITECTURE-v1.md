@@ -596,9 +596,35 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   energy measurement profile" — with the machine-readable fix naming the
   logical-work `cost` declaration to write instead, rather than surfacing as a
   bare `unbound identifier 'energy'` (which reads like a typo and teaches
-  nothing). The refusal is deliberately unconditional: the day an energy
-  measurement profile exists, this check is where it gets its calibration, so
-  there is exactly one place to change.
+  nothing).
+- **(2026-12-31) The measurement now exists, and the refusal survives it for a
+  sharper reason.** `src/energy.mjs` + `measure --energy` read a real energy
+  counter — the RAPL package zone's `energy_uj` under `/sys/class/powercap`,
+  with `max_energy_range_uj` so a wrap is undone by declared arithmetic rather
+  than assumed — around each execution of an already-built binary, and report
+  joules minus a measured idle baseline (median, plus median absolute deviation
+  as the uncertainty). Three refusals keep the number honest, and each is acted
+  out in `tests/energy.test.mjs` rather than asserted: a `hwmon` **power** sensor
+  is `power-only` because integrating microwatts over a run is a different
+  measurement with a sampling error this module does not model; a counter delta
+  of zero is `below_counter_resolution` with `null` joules, because `0 J` is the
+  most dangerous number a missing measurement could wear; and no readable counter
+  is an exit-1 refusal that prints every path probed (this sandbox is that case —
+  `/sys/class/powercap` does not exist here, so no joule figure is reported by
+  this repository on this machine). `EIGENSTATE_ENERGY_ROOT` points the probe at
+  another tree for the tests, and the record then says `provenance:
+  "injected-root"` with the root, so a reading from somewhere other than the
+  running host is visible in the evidence.
+  **`minimize energy` stays refused (`ES0409`), and the reason is no longer "no
+  profile exists":** energy is a property of one *run* on one host — a counter
+  delta corrected by an idle baseline — not a function of a configuration. A
+  search evaluates configurations it never ran as processes; there is no counter
+  reading for them, and a model that invented one would be a declared number
+  wearing a measured unit. What remains open in I5 is the calibrated
+  joules-per-work model, which needs multi-candidate runs on a
+  counter-bearing host (the wall-time version of that experiment is
+  `bench/orbital_calibration.mjs`), and it would inform a `cost` model, not an
+  energy objective.
 - **(2026-12-30) Erasure accounting now runs under a declared calibration.**
   It used to be close to a fiction: `admit`/`refuse` charged one bit each, no
   other destructive write charged anything, and the single width function

@@ -128,6 +128,15 @@ test('agent: doctor --json answers the environment question in one shot', () => 
   // it cannot enclose, and the doctor output names that part rather than the
   // strategy (docs/ESIR-v0.2.md §1.13).
   assert.ok(!doc.native.refuses.some((r) => /strategy 'certify'/.test(r)), 'certify lowers now');
+  // Whether joules can be measured on this host is part of "what can this
+  // checkout do", and it is answered by the same probe `measure --energy` uses:
+  // available, or the paths that were tried (src/energy.mjs).
+  assert.equal(typeof doc.energy.available, 'boolean');
+  assert.ok(Array.isArray(doc.energy.probed) && doc.energy.probed.length >= 1);
+  assert.match(doc.energy.command, /measure .*--energy/);
+  if (!doc.energy.available) {
+    assert.ok(doc.energy.probed.every((entry) => typeof entry.status === 'string'));
+  }
   assert.ok(doc.loops.fast.includes('test:fast'));
   assert.ok(doc.examples.includes('orbital_design.es'));
 });

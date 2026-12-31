@@ -46,7 +46,7 @@ export const CODES = Object.freeze({
   ES0405: { category: 'contracts', summary: 'a contract names no function, an unknown one, or a second contract for the same function' },
   ES0407: { category: 'store', summary: 'a store record holds a value the chain cannot encode (only int, bool, string)' },
   ES0408: { category: 'costs', summary: 'a cost model claims a calibration without its measurement provenance, or declares provenance beside calibration "none"' },
-  ES0409: { category: 'costs', summary: 'an objective named `energy` has no calibrated model: energy is measured, never declared' },
+  ES0409: { category: 'costs', summary: 'an objective named `energy` has no calibrated model: energy is measured per run, never declared per configuration' },
   // proofs (a warning, not a refusal: the analysis covers a fragment, and the
   // runtime check still enforces the clause)
   ES0406: { category: 'proofs', summary: 'a clause or invariant is false for every input in the analysed domain' },

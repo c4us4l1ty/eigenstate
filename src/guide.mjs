@@ -405,6 +405,13 @@ write, in a README, comment, commit message or report:
   * "optimal" for a sampled search (say which strategy and which guarantee);
   * a calibrated cost model where nothing was measured — every cost model
     carries \`calibration\`, and "none" is a claim of honesty;
+  * an energy figure the counter did not produce. Joules come from a measured
+    counter delta minus a measured idle baseline (\`measure --energy\`); a
+    delta of zero is \`below_counter_resolution\` and prints no joules, a
+    \`hwmon\` power sensor is not an energy counter, and no readable counter is
+    a refusal listing the paths probed — never an estimate. \`minimize
+    energy\` stays refused (\`ES0409\`): energy is measured per run, and a
+    search has no counter reading for the configurations it never executed;
   * a runtime observation as a proof (constraint outcomes are
     \`constraint_results\`, not \`proofs\`);
   * a \`budget\` described as a timeout, a deadline or a partial answer — it is a

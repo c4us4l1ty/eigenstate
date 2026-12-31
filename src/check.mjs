@@ -1842,18 +1842,24 @@ export function checkProgram(ast) {
       }
     }
     let objectives = decl.objectives || (decl.objective ? [decl.objective] : []);
-    // `energy` is measured, never declared (ARCH §8 I5). No energy
-    // measurement profile exists in v0.2, so an objective named `energy` can
-    // only be an author asking the search to optimise a quantity the tool
-    // cannot observe — refused by name, with the fix, rather than left to
-    // surface as a bare "unbound identifier".
+    // `energy` is measured, never declared (ARCH §8 I5). The measurement now
+    // exists — `eigenstate measure --energy` reads a RAPL package counter around
+    // each execution (src/energy.mjs) — and the refusal survives it for a
+    // sharper reason than "no profile exists": energy is a property of a *run*
+    // on this host (a counter delta minus a measured idle baseline), not a
+    // function of a configuration, so it cannot be an objective. A search
+    // evaluates configurations it never ran as processes; there is no counter
+    // reading for them, and a model that invented one would be a declared
+    // number wearing a measured unit. Refused by name, with the fix, rather
+    // than left to surface as a bare "unbound identifier".
     const energyObjective = objectives.find(
       (o) => o.expr && o.expr.kind === 'Ident' && o.expr.name === 'energy');
     if (energyObjective) {
-      err("objective 'energy' has no calibrated model: energy is measured, not declared — v0.2 ships "
-        + 'no energy measurement profile, so `minimize energy` is refused by name (ARCH §8 I5). '
+      err("objective 'energy' has no calibrated model: energy is measured, not declared — and it is "
+        + 'measured per run (a counter delta around one execution, minus an idle baseline), not per '
+        + 'configuration, so `minimize energy` is refused by name (ARCH §8 I5). '
         + "Minimise a declared logical-work cost instead, e.g. 'cost ops { unit: \"abstract_ops\" calibration: \"none\" }', "
-        + 'and report measured energy beside it in evidence');
+        + 'and report measured energy beside the record with `eigenstate measure <file> --energy`');
       objectives = objectives.filter((o) => o !== energyObjective);
     }
     const env = cfgEnv(space ? decl.space : null, decl.profile || null, outerEnv);
