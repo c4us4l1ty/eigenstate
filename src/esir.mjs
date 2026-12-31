@@ -379,7 +379,10 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     refusedStrategies: Object.freeze({
       certify: "search strategy 'certify' (branch and bound, not yet in the C backend)",
-      subsample: "search strategy 'subsample' (the C backend enumerates the grid)",
+      // `subsample` left this row on 2026-12-30: the C backend draws the same
+      // k positions (Floyd over the same splitmix64 stream, from
+      // src/codegen/sampling.mjs's rule) and decodes them, so the draw is
+      // O(k) and the space is never materialised (tests/subsample.test.mjs).
     }),
     refusedStatements: Object.freeze({
       Eigenstate: "'eigenstate' inside a function body (no engine runs a search statement)",

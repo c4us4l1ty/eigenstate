@@ -24,8 +24,7 @@
 //     `contract C for f` keeps the body under `__es_inner` behind a checking
 //     wrapper — both as in the Rust backend.
 //
-// It does not lower: tasks, stores, services, race/par, scope, `subsample`
-// and `certify`.
+// It does not lower: tasks, stores, services, race/par, scope and `certify`.
 // Each of those is a refusal with its name, not a silently different program.
 //
 // The numbers must match the interpreter, and the *sampling rule* is the thing
@@ -704,6 +703,53 @@ export function compileC(ast, options = {}) {
       .join(', ');
     return { retC, params: params || 'void' };
   };
+  // ---- subsample (src/codegen/sampling.mjs, the one sampling rule) ----
+  // `strategy subsample k` evaluates k drawn positions instead of the whole
+  // space. The draw has to be the *same* draw as the interpreter's and the
+  // Rust backend's, so it is Floyd's algorithm over the same splitmix64
+  // stream, and the positions come out ascending — the order both other
+  // engines evaluate in. The space is decoded from a position, never
+  // materialised: a 17^8 space is evaluated at k positions, and an array of
+  // the whole space is what would make that impossible in every engine.
+  //
+  // Emitted only for a program that subsamples, so every other prelude is
+  // unchanged.
+  if (searches.some((d) => d.strategy === 'subsample')) {
+    lines.push('static uint64_t eig_splitmix64(uint64_t *state) {');
+    lines.push('    *state += 0x9E3779B97F4A7C15ull;');
+    lines.push('    uint64_t z = *state;');
+    lines.push('    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;');
+    lines.push('    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;');
+    lines.push('    return z ^ (z >> 31);');
+    lines.push('}');
+    // Floyd's algorithm: for j in [total-k, total), draw t < j+1 and take it
+    // unless it is already taken, in which case take j (which cannot be). The
+    // array is kept sorted by insertion, so the draw is returned ascending;
+    // k is a declared sample count, and the insertion sort is O(k^2) on a
+    // number the author wrote down, not on the space.
+    lines.push('static size_t eig_subsample_indices(size_t total, size_t k, size_t *out) {');
+    lines.push('    if (k == 0 || k >= total) {');
+    lines.push('        for (size_t i = 0; i < total; i++) out[i] = i;');
+    lines.push('        return total;');
+    lines.push('    }');
+    lines.push('    uint64_t state = 0x9E3779B97F4A7C15ull;');
+    lines.push('    size_t n = 0;');
+    lines.push('    for (size_t j = total - k; j < total; j++) {');
+    lines.push('        size_t t = (size_t)(eig_splitmix64(&state) % (uint64_t)(j + 1));');
+    lines.push('        size_t pos = 0;');
+    lines.push('        while (pos < n && out[pos] < t) pos++;');
+    lines.push('        size_t v = (pos < n && out[pos] == t) ? j : t;');
+    lines.push('        size_t at = 0;');
+    lines.push('        while (at < n && out[at] < v) at++;');
+    lines.push('        for (size_t m = n; m > at; m--) out[m] = out[m - 1];');
+    lines.push('        out[at] = v;');
+    lines.push('        n++;');
+    lines.push('    }');
+    lines.push('    return n;');
+    lines.push('}');
+    lines.push('');
+  }
+
   // ---- budgets (src/budget.mjs, invariant I1's second kind) ----
   // A `budget name = N` bounds how many configurations this *program* may
   // evaluate. Both engines count in the same loop order, increment before the
@@ -974,7 +1020,9 @@ export function compileC(ast, options = {}) {
     const meta = {
       strategy: irSearch.strategy,
       guarantee: irSearch.guarantee,
-      sample: null,
+      // `subsample k` reports the draw size, as the Rust backend and the
+      // interpreter do (`{"k":n}`); a grid search reports null.
+      sample: irSearch.strategy === 'subsample' ? { k: irSearch.sampleBudget } : null,
       cost_model: irSearch.objectives.length > 0 && irSearch.objectives[0].costModel
         ? {
           name: irSearch.objectives[0].costModel,
@@ -1073,9 +1121,23 @@ export function compileC(ast, options = {}) {
       lines.push(`    if (${d.arr}_len != 0 && total > SIZE_MAX / ${d.arr}_len) { fprintf(stderr, "eigenstate: enumerated space exceeds usize\\n"); exit(2); }`);
       lines.push(`    total *= ${d.arr}_len;`);
     });
-    lines.push('    size_t considered = total;');
-    lines.push(`    ${structName} *rows = malloc(sizeof(${structName}) * (total ? total : 1));`);
-    lines.push(`    double *vals = malloc(sizeof(double) * ${Math.max(1, N)} * (total ? total : 1));`);
+    const sub = decl.strategy === 'subsample' ? decl.sampleBudget : null;
+    if (sub !== null) {
+      // The draw, not the space: `cap` is min(k, total) because a draw larger
+      // than the space means every position (sampling.mjs's rule), and the
+      // decoder below reads the positions it drew.
+      lines.push(`    size_t cap = (size_t)${sub} < total ? (size_t)${sub} : total;`);
+      lines.push('    size_t *draw = malloc(sizeof(size_t) * (cap ? cap : 1));');
+      lines.push('    if (!draw) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
+      lines.push(`    size_t considered = eig_subsample_indices(total, (size_t)${sub}, draw);`);
+    } else {
+      lines.push('    size_t considered = total;');
+    }
+    // Rows and evidence are per *evaluated* configuration, not per space
+    // position: a subsample of k points allocates k, which is what makes the
+    // strategy O(k) rather than O(total).
+    lines.push(`    ${structName} *rows = malloc(sizeof(${structName}) * (considered ? considered : 1));`);
+    lines.push(`    double *vals = malloc(sizeof(double) * ${Math.max(1, N)} * (considered ? considered : 1));`);
     lines.push('    if (!rows || !vals) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
     // Evidence belongs to each subjectTo occurrence, including repeated
     // declarations; cache storage below belongs to unique declarations.
@@ -1087,24 +1149,33 @@ export function compileC(ast, options = {}) {
       for (let ci = 0; ci < cachePlan.length; ci++) {
         if (!cachePlan[ci].cacheable) continue;
         const stride = Math.max(1, cachePlan[ci].constraint.predicates.length);
-        lines.push(`    unsigned char *eig_cache_valid_${idx}_${ci} = calloc(total ? total : 1, 1);`);
-        lines.push(`    unsigned char *eig_cache_all_${idx}_${ci} = calloc(total ? total : 1, 1);`);
-        lines.push(`    unsigned char *eig_cache_checks_${idx}_${ci} = calloc(total ? total : 1, ${stride});`);
+        // The projection's key space, exactly: a key is below the product of
+        // the read dimensions' sample counts, so sizing by the space (or by
+        // the draw) would be either wasteful or wrong.
+        const keySpace = cachePlan[ci].readDims.length === 0
+          ? 1
+          : cachePlan[ci].readDims.reduce((acc, d) => acc * dims[d].len, 1);
+        lines.push(`    unsigned char *eig_cache_valid_${idx}_${ci} = calloc(${keySpace}, 1);`);
+        lines.push(`    unsigned char *eig_cache_all_${idx}_${ci} = calloc(${keySpace}, 1);`);
+        lines.push(`    unsigned char *eig_cache_checks_${idx}_${ci} = calloc(${keySpace}, ${stride});`);
         lines.push(`    size_t eig_reuse_hits_${idx}_${ci} = 0;`);
         lines.push(`    size_t eig_reuse_misses_${idx}_${ci} = 0;`);
         lines.push(`    if (!eig_cache_valid_${idx}_${ci} || !eig_cache_all_${idx}_${ci} || !eig_cache_checks_${idx}_${ci}) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }`);
       }
-      lines.push(`    unsigned char *eig_evidence_checks_${idx} = calloc(total ? total : 1, ${Math.max(1, checkCount)});`);
-      lines.push(`    unsigned char *eig_evidence_reused_${idx} = calloc(total ? total : 1, ${Math.max(1, constraintCount)});`);
-      lines.push(`    unsigned char *eig_evidence_all_${idx} = calloc(total ? total : 1, ${Math.max(1, constraintCount)});`);
+      lines.push(`    unsigned char *eig_evidence_checks_${idx} = calloc(considered ? considered : 1, ${Math.max(1, checkCount)});`);
+      lines.push(`    unsigned char *eig_evidence_reused_${idx} = calloc(considered ? considered : 1, ${Math.max(1, constraintCount)});`);
+      lines.push(`    unsigned char *eig_evidence_all_${idx} = calloc(considered ? considered : 1, ${Math.max(1, constraintCount)});`);
       lines.push(`    if (!eig_evidence_checks_${idx} || !eig_evidence_reused_${idx} || !eig_evidence_all_${idx}) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }`);
     }
     lines.push('    size_t admissible = 0;');
-    // Nested enumeration, first dimension outermost, last innermost: the last
-    // dimension varies fastest, exactly the order the Rust grid decodes.
-    const loop = (d) => {
-      const indent = '    ' + '    '.repeat(d);
-      if (d === dims.length) {
+    // One configuration, evaluated. The caller supplies the `cfgi`/`cfg`
+    // bindings and the block's indentation: a grid search reaches this from
+    // nested loops, a subsample from the positions it drew, and the *body* —
+    // constraints, evidence, objectives, the budget charge — must be the same
+    // code in both, or the two strategies would diverge in everything but the
+    // sample set.
+    const configBlock = (indent, emitBindings) => {
+      {
         lines.push(`${indent}{`);
         if (budget) {
           // Before the configuration is read, exactly where the interpreter
@@ -1112,9 +1183,10 @@ export function compileC(ast, options = {}) {
           lines.push(`${indent}    unsigned long long __es_used = ++eig_budget_used;`);
           lines.push(`${indent}    if (__es_used > ${budget.limit}ull) eig_budget_error_${idx}(__es_used);`);
         }
-        const idxExpr = dims.map((dim, k) => `i_${dim.ident} * ${dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1'}`).join(' + ');
-        lines.push(`${indent}    size_t cfgi = ${idxExpr};`);
-        lines.push(`${indent}    ${structName} cfg = { ${dims.map((dim) => `.${dim.ident} = ${dim.arr}[i_${dim.ident}]`).join(', ')} };`);
+        // `cfgi` (the position in the enumerated space) and `cfg` (the
+        // configuration) are the caller's: nested loops know them from their
+        // counters, a subsample from the decoded position.
+        emitBindings(`${indent}    `);
         if (cachePlan) {
           let checkOffset = 0;
           decl.constraints.forEach((cname, occurrence) => {
@@ -1183,15 +1255,45 @@ export function compileC(ast, options = {}) {
         lines.push(`${indent}    admissible++;`);
         lines.push(`${indent}    eig_next_${idx}:;`);
         lines.push(`${indent}}`);
-        return;
       }
-      const dim = dims[d];
-      lines.push(`${indent}for (size_t i_${dim.ident} = 0; i_${dim.ident} < ${dim.arr}_len; i_${dim.ident}++) {`);
-      loop(d + 1);
-      lines.push(`${indent}}`);
     };
+
     if (dims.length === 0) throw new Error(`codegen: the C backend needs a space with at least one dimension`);
-    loop(0);
+    if (sub !== null) {
+      // Decode a drawn position back into a configuration, last dimension
+      // varying fastest, exactly as the grid's nested loops enumerate and as
+      // the Rust backend decodes. No array of the space is built.
+      lines.push('    for (size_t __es_p = 0; __es_p < considered; __es_p++) {');
+      configBlock('        ', (pad) => {
+        lines.push(`${pad}size_t cfgi = draw[__es_p];`);
+        const fields = dims.map((dim, k) => {
+          const following = dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1';
+          return `.${dim.ident} = ${dim.arr}[(cfgi / (${following})) % ${dim.arr}_len]`;
+        });
+        lines.push(`${pad}${structName} cfg = { ${fields.join(', ')} };`);
+      });
+      lines.push('    }');
+      lines.push('    free(draw);');
+    } else {
+      // Nested enumeration, first dimension outermost, last innermost: the last
+      // dimension varies fastest, exactly the order the Rust grid decodes.
+      const loop = (d) => {
+        const indent = '    ' + '    '.repeat(d);
+        if (d === dims.length) {
+          configBlock(indent, (pad) => {
+            const idxExpr = dims.map((dim, k) => `i_${dim.ident} * ${dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1'}`).join(' + ');
+            lines.push(`${pad}size_t cfgi = ${idxExpr};`);
+            lines.push(`${pad}${structName} cfg = { ${dims.map((dim) => `.${dim.ident} = ${dim.arr}[i_${dim.ident}]`).join(', ')} };`);
+          });
+          return;
+        }
+        const dim = dims[d];
+        lines.push(`${indent}for (size_t i_${dim.ident} = 0; i_${dim.ident} < ${dim.arr}_len; i_${dim.ident}++) {`);
+        loop(d + 1);
+        lines.push(`${indent}}`);
+      };
+      loop(0);
+    }
 
     // Reduction. `one` picks the best under the same comparator chain the
     // interpreter sorts with (a stable sort's first element), `pareto` filters

@@ -298,6 +298,22 @@ refuses an unknown name or a non-integer count, and says so; whether a caller
 checked the program may change *whether* a search runs, never *which strategy*
 it uses.
 
+**The C backend joined on 2026-12-30**, and with it the last refusal whose
+reason was the strategy rather than the language: `strategy subsample k` used
+to be refused by name ("the C backend enumerates the grid"), which made
+`examples/budgeted_search.es` an interpreter/Rust program. It now emits the
+same draw — Floyd's algorithm over the same splitmix64 stream from
+`src/codegen/sampling.mjs`, positions ascending — and decodes each drawn
+position instead of walking the grid, so the same O(k) claim holds in all three
+engines: rows and evidence are sized by the number of configurations evaluated,
+and a reuse cache by the projection's key space (the product of the read
+dimensions' sample counts), never by `total`. `tests/subsample.test.mjs` holds
+the C draw to the interpreter's on twelve `(space, k)` pairs including `k = 1`,
+`k` above the space and the 17^8 case with two constraints; the compiled C
+binary evaluates the 6,975,757,441-configuration space in 3 ms, with the same
+`considered`, `admissible`, reuse counters and winner as the interpreter.
+`certify` remains refused (branch and bound is not implemented in C).
+
 What this is **not**: the search is still defined over the enumerated positions
 of a grid. Decoding makes the space addressable rather than free of
 enumeration; a strategy whose guarantee does not come from sampling the grid
@@ -768,11 +784,10 @@ before the configuration is read, and on the crossing it prints this backend's
 error record — the same bytes the Rust backend prints, from the same sentence —
 and exits 1. `evidence: none` still stops the run and prints nothing;
 `evidence: on-request` keeps the sentence behind `EIGENSTATE_EVIDENCE`. What the
-C backend still refuses around the bound is the strategy (`subsample`,
-`certify`), so `examples/budgeted_search.es` keeps needing the interpreter or
-the Rust backend while `examples/degraded_modes.es` — three profile rungs,
-1071 configurations under one 1200 bound — now compiles and runs in C
-(`tests/budgets.test.mjs`).
+C backend refuses around the bound is now only the `certify` strategy, so
+`examples/degraded_modes.es` (three profile rungs, 1071 configurations under one
+1200 bound) and, since the subsample slice below, `examples/budgeted_search.es`
+both compile and run in C (`tests/budgets.test.mjs`, `tests/subsample.test.mjs`).
 
 Two refinements fell out of writing it down. An exhausted budget ends the run
 in every engine (the interpreter reports the crossing once and stops, matching
@@ -1218,7 +1233,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | §13 gate | Status |
 |---|---|
 | 1. ESIR construction | **Done.** Construction is total (every construct lowers or throws by name), and the Rust backend consumes ESIR alone: expressions and statements are IR nodes (§1.12), as are the support contract, objective names, strategy, sample budget, guarantee, cost model, dimension bounds and type information. Exit condition met twice over: byte-identical output against the last AST-walking generator on five programs, and byte-identical output when compiling from the IR while the AST's declarations are emptied. Five golden snapshots pin it. |
-| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, functions (statements, calls, fixed-size arrays and records as value structs, `@derive Memo` wrapper caches, user `main`), `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c` (tasks, stores, services, `admit`/`refuse`/`observe`/`fit`/`provide`, `scope`, `race`/`par`, `subsample`, `certify`; budgets and contracts left that list on 2026-12-30). It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
+| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, functions (statements, calls, fixed-size arrays and records as value structs, `@derive Memo` wrapper caches, user `main`), `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c` (tasks, stores, services, `admit`/`refuse`/`observe`/`fit`/`provide`, `scope`, `race`/`par`, `certify`; budgets and contracts left that list on 2026-12-30, and `subsample` the same day). It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
 | 2. Status lattice | **Done** for printing, and done twice over for refusal-by-name. The refusals are derived from positive capability records (`BACKEND_SUPPORT.lowersKinds`/`inertKinds`/`unreachedKinds`/`expressionKinds`/`structuralKinds`/`refusedKinds`), not a private negative list: a kind with no recorded disposition is **fail-closed-refused** with a default sentence and fails `tests/support_matrix.test.mjs` until classified. Membership in `GRAMMAR_KINDS.expressions` or `.structural` is not itself a pass; synthetic future expression and structural kinds prove that both the walk and matrix stay unclassified until each backend records a decision. The probation rule reads the S1 status lattice entry: a backend does not emit a declaration whose status is `registered` (inert kinds exempt — registering intent is their declared role). `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, and CI asserts the committed file equals the regeneration (M0 slice c). The dead-key test found two rows that had never fired: `Derive` (a `@derive` is a declaration property, never a node kind) and the capitalized `Race`/`Par` keys — the parser produces lowercase kinds, so a checker-admitted race/par statement crashed IR construction ("no mapping for statement kind 'race'") instead of being refused by name. Both fixed: the IR maps race/par (`src/esir-expr.mjs` — the IR describes the whole language), both backends refuse them by name, and the reference interpreter now executes what it admits (`evalStmt` gained the lowercase cases; `runRace`/`runPar` existed all along). |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence, including measured provenance: a calibrated declaration must carry `measured_on`/`method`/`samples`/`uncertainty` (`ES0408`), and the four fields travel in ESIR, the interpreter's `cost_model` and native evidence (`tests/cost_calibration.test.mjs`). The flagship's `work_model` is calibrated against measured wall time (`calibration: "affine-held-out"` with provenance) from `bench/orbital_calibration.mjs`, a benchmark-local affine timing calibration with held-out evidence; no canonical objective is calibrated against energy, and the label travels with its machine/method provenance rather than implying a portable time model. The Crucible (`bench/crucible_orbital.mjs --out <file>`) writes machine-readable JSON with T/B/V/P reported as separate dimensions and M/E explicitly `null` (not measured by that driver; RSS comes from `eigenstate measure`). |

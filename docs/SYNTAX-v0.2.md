@@ -639,14 +639,17 @@ eigenstate {
 | `certify tol [budget]` | boxes of the *whole* space, enclosed by outward-rounded interval arithmetic; a box is discarded only when its enclosure proves nothing in it can beat the best point found | `certified_optimal_within_tolerance`, `certified_gap`, `proven_infeasible_over_the_whole_space`, or `no_feasible_point_found` |
 
 `subsample` uses Floyd's algorithm over a splitmix64 stream with a fixed seed,
-so the chosen points are a deterministic function of `(total, k)` and the two
-engines examine **the same** k configurations. The draw is over the enumerated
+so the chosen points are a deterministic function of `(total, k)` and every
+engine — interpreter, Rust binary, C binary — examines **the same** k
+configurations. The draw is over the enumerated
 space, so `subsample` changes *which* points are looked at, not how a point is
 sampled: a real dimension still has `resolution + 1` values.
 
 The space is addressed, not built: a point is decoded from its position in the
 enumeration, so a sampled search costs O(k) memory rather than O(total) and a
-space too large to enumerate can still be sampled. (A `grid` search still
+space too large to enumerate can still be sampled. (All three engines do this;
+the C backend joined on 2026-12-30, after which `budgeted_search.es` runs on
+every backend.) (A `grid` search still
 evaluates every position, by definition.) Spaces above 2^53 configurations are
 refused, because positions stop being exactly representable.
 
