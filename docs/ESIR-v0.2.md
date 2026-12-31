@@ -784,10 +784,14 @@ before the configuration is read, and on the crossing it prints this backend's
 error record — the same bytes the Rust backend prints, from the same sentence —
 and exits 1. `evidence: none` still stops the run and prints nothing;
 `evidence: on-request` keeps the sentence behind `EIGENSTATE_EVIDENCE`. What the
-C backend refuses around the bound is now only the `certify` strategy, so
-`examples/degraded_modes.es` (three profile rungs, 1071 configurations under one
-1200 bound) and, since the subsample slice below, `examples/budgeted_search.es`
-both compile and run in C (`tests/budgets.test.mjs`, `tests/subsample.test.mjs`).
+C backend refused around the bound was the `certify` strategy; `subsample` joined
+on the same day and `certify` itself lowered on 2026-12-31 (algebraic,
+unconstrained fragment — `src/codegen/c_certify.mjs`, `tests/certify_c.test.mjs`;
+constraints, profile reads and the transcendentals are still refused per reason
+inside a certified search), so `examples/degraded_modes.es` (three profile rungs,
+1071 configurations under one 1200 bound) and `examples/budgeted_search.es` (48
+drawn points of 289) both compile and run in C (`tests/budgets.test.mjs`,
+`tests/subsample.test.mjs`).
 
 Two refinements fell out of writing it down. An exhausted budget ends the run
 in every engine (the interpreter reports the crossing once and stops, matching

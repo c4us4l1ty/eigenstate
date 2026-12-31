@@ -20,17 +20,28 @@
 // that pushes w down to its floor of 0.02 and then h to the point where
 // h^3 * 0.02 = 2e-4, i.e. h = 0.01^(1/3) = 0.215443... The analytic answer is
 // 0.0043088...; the search reports a point just above it together with a proven
-// gap of at most 1e-5, in ~100 boxes and ~330 exact evaluations, none of which
+// gap of at most 1e-5, in ~55 boxes and ~173 exact evaluations, none of which
 // is a sample of a grid the search was restricted to.
 //
 // Run it with `eigenstate solve examples/certified_beam.es`, or compile it:
 // `eigenstate compile examples/certified_beam.es` emits the same branch and
 // bound in Rust — its own outward-rounded interval arithmetic, the same box
 // splitting and the same stopping rule — and the binary reports the same
-// certificate, down to the last digit of the gap (109 boxes, 335 evaluations,
-// gap 9.76562500000066e-6). `tests/certified_parity.test.mjs` compares the two
-// field by field, because two engines that prove different bounds and both call
-// them proven would be worse than one engine that proves anything.
+// certificate, down to the last digit of the gap (55 boxes, 173 evaluations,
+// gap 9.114583333334064e-6 — the numbers moved when constraint narrowing
+// landed: 13 boxes are revised by the HC4 inverse pass before they are
+// sampled). `tests/certified_parity.test.mjs` compares the two field by field,
+// because two engines that prove different bounds and both call them proven
+// would be worse than one engine that proves anything.
+//
+// The C backend certifies the algebraic, unconstrained fragment, so it refuses
+// *this* program by name — because of `subject to [stiff_enough]`: the reference
+// narrows boxes with bisection and HC4 inverse propagation before sampling, and
+// those passes are not emitted in C yet, so a C search would walk a different box
+// order and report a different certificate under the same name. Drop the
+// constraint and C proves the same bound the other two do;
+// `tests/certify_c.test.mjs` pins that parity field for field, boxes and gap
+// included.
 
 space beam {
     // Section dimensions, in metres.

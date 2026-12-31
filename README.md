@@ -216,6 +216,19 @@ space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
 an honest `certified_gap` when its budget runs out, instead of ranking a sample
 and calling it optimal. Example: `examples/certified_beam.es`.
 
+That certificate is a property of the program, not of one engine: the interpreter
+and the emitted Rust binary report the same boxes, the same evaluation count and
+the same proven gap, and since 2026-12-31 so does the emitted C — for the
+**algebraic, unconstrained fragment** (numbers, `+ - * /`, `abs`/`min`/`max`/
+`sqrt`, `pow` with an integer exponent, real and int dimensions). Constraints
+are refused there by name, because the reference narrows a box with bisection and
+HC4 inverse propagation before sampling it and those passes are not emitted in C
+yet; so are `exp`/`log`/`sin`/`cos`, whose reference enclosures end at fdlibm
+endpoints C's libm does not reproduce. A third engine that proved a *different*
+bound under the same name would be worse than one that proves none, so the
+comparison is field for field (`tests/certify_c.test.mjs`). No new search power
+is claimed: the boxes, the gap and the claim sentence are the interpreter's.
+
 Constraints narrow a box before anything is sampled in it. A forward pass bisects
 a dimension and drops a half the constraints have already refuted; a separate
 HC4-style inverse pass revises the supported arithmetic comparison predicates in

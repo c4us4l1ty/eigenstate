@@ -38,8 +38,10 @@ grammar gains cannot reach generated code unclassified.
 
 ## Backend: C (`c`)
 
-Certified (`certify`) searches are refused as a strategy: branch and
-bound is not implemented in this backend.
+`certify` searches are enclosed in the emitted binary (interval branch
+and bound) over the **algebraic, unconstrained fragment**; constraints,
+profile reads and the transcendentals are refused per reason by
+`certifyCBlockers`, before any toolchain runs.
 
 ### C: dimension types
 
@@ -137,9 +139,7 @@ bound is not implemented in this backend.
 
 ### C: refused search strategies
 
-| Name | Sentence a compile prints |
-|---|---|
-| `certify` | search strategy 'certify' (branch and bound, not yet in the C backend) |
+None: every strategy the grammar names is lowered (the `certify` enclosure refusals are per-reason, reported by `certifyCBlockers`).
 
 ### C: refused statement contexts
 
