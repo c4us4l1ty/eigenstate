@@ -5,6 +5,28 @@
 #[derive(Debug, Clone)]
 struct EigSpace_tiling { tile: &'static str }
 
+thread_local! {
+    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+}
+fn eig_thermo_charge(site: usize, bits: u64) {
+    EIG_THERMO.with(|c| {
+        let mut v = c.get();
+        if site == 6 { v[6] += 1; } else {
+            v[site] += bits; v[site + 3] += 1;
+        }
+        c.set(v);
+    });
+}
+fn eig_print_thermo_stats() {
+    EIG_THERMO.with(|c| {
+        let v = c.get();
+        let b = "{";
+        let e = "}";
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+    });
+}
+
 fn tile_size(tile: &'static str) -> i64 {
     if (tile == "single") {
         return 1i64;
@@ -22,15 +44,21 @@ fn matmul_naive() -> [i64; 16] {
     let mut i: i64 = 0i64;
     while (i < 4i64) {
         let mut j: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (j < 4i64) {
             let mut k: i64 = 0i64;
+            eig_thermo_charge(2, 64u64);
             while (k < 4i64) {
                 { let __es_i = ((i * 4i64) + j); let __es_v = (eig_index_get(&c, ((i * 4i64) + j)) + (eig_index_get(&a, ((i * 4i64) + k)) * eig_index_get(&b, ((k * 4i64) + j)))); eig_index_set(&mut c, __es_i, __es_v); }
+                eig_thermo_charge(1, 64u64);
                 k = (k + 1i64);
+                eig_thermo_charge(0, 64u64);
             }
             j = (j + 1i64);
+            eig_thermo_charge(0, 64u64);
         }
         i = (i + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return c;
 }
@@ -43,27 +71,39 @@ fn matmul_tiled(tile: &'static str) -> [i64; 16] {
     let mut ii: i64 = 0i64;
     while (ii < 4i64) {
         let mut jj: i64 = 0i64;
+        eig_thermo_charge(2, 64u64);
         while (jj < 4i64) {
             let mut kk: i64 = 0i64;
+            eig_thermo_charge(2, 64u64);
             while (kk < 4i64) {
                 let mut i: i64 = ii;
+                eig_thermo_charge(2, 64u64);
                 while (i < (ii + ts)) {
                     let mut k: i64 = kk;
+                    eig_thermo_charge(2, 64u64);
                     while (k < (kk + ts)) {
                         let mut j: i64 = jj;
+                        eig_thermo_charge(2, 64u64);
                         while (j < (jj + ts)) {
                             { let __es_i = ((i * 4i64) + j); let __es_v = (eig_index_get(&c, ((i * 4i64) + j)) + (eig_index_get(&a, ((i * 4i64) + k)) * eig_index_get(&b, ((k * 4i64) + j)))); eig_index_set(&mut c, __es_i, __es_v); }
+                            eig_thermo_charge(1, 64u64);
                             j = (j + 1i64);
+                            eig_thermo_charge(0, 64u64);
                         }
                         k = (k + 1i64);
+                        eig_thermo_charge(0, 64u64);
                     }
                     i = (i + 1i64);
+                    eig_thermo_charge(0, 64u64);
                 }
                 kk = (kk + ts);
+                eig_thermo_charge(0, 64u64);
             }
             jj = (jj + ts);
+            eig_thermo_charge(0, 64u64);
         }
         ii = (ii + ts);
+        eig_thermo_charge(0, 64u64);
     }
     return c;
 }
@@ -73,7 +113,9 @@ fn checksum(c: [i64; 16]) -> i64 {
     let mut i: i64 = 0i64;
     while (i < 16i64) {
         total = (total + eig_index_get(&c, i));
+        eig_thermo_charge(0, 64u64);
         i = (i + 1i64);
+        eig_thermo_charge(0, 64u64);
     }
     return total;
 }
@@ -233,4 +275,5 @@ fn main() {
         js.push_str("]}");
         println!("{}", js);
     }
+    if std::env::var_os("EIG_THERMO").is_some() { eig_print_thermo_stats(); }
 }

@@ -22,6 +22,7 @@
 import { dimSamples } from './sampling.mjs';
 import { ESIR_VERSION, buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
+import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { HC4_ROUNDS } from '../hc4.mjs';
@@ -417,22 +418,80 @@ export function compileRust(ast, options = {}) {
     }
   }
 
+  // ---- erasure accounting (src/thermo.mjs, I5) ----
+  // Same sites as the interpreter and the C backend, from the type the IR puts
+  // on the statement: a `let` inside a loop body, a rebinding, an element write.
+  // `tests/erasure_parity.test.mjs` holds the printed line to the interpreter's.
+  //
+  // The plumbing is emitted only when a program actually has a destroy-site, so
+  // a program that erases nothing keeps its earlier output byte for byte (and
+  // reports nothing when asked: there is nothing to report).
+  const recordMap = new Map((records || []).map((r) => [r.name, r]));
+  const thermoAnchor = lines.length;
+  let charges = 0;
+  const writeBits = (node) => {
+    const type = node.wt ?? node.t ?? null;
+    if (type === null) return null;
+    try {
+      return bitsForType(type, recordMap);
+    } catch {
+      return null;
+    }
+  };
+  const charge = (node, site) => {
+    charges += 1;
+    const bits = writeBits(node);
+    if (bits === null) return 'eig_thermo_charge(6, 0);';
+    return `eig_thermo_charge(${site}, ${bits}u64);`;
+  };
+  // Loop depth is a property of where a statement is emitted, so it is tracked
+  // while walking the body rather than passed through every call site.
+  let loopDepth = 0;
+  const thermoHelpers = [
+    'thread_local! {',
+    '    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);',
+    '}',
+    'fn eig_thermo_charge(site: usize, bits: u64) {',
+    '    EIG_THERMO.with(|c| {',
+    '        let mut v = c.get();',
+    '        if site == 6 { v[6] += 1; } else {',
+    '            v[site] += bits; v[site + 3] += 1;',
+    '        }',
+    '        c.set(v);',
+    '    });',
+    '}',
+    'fn eig_print_thermo_stats() {',
+    '    EIG_THERMO.with(|c| {',
+    '        let v = c.get();',
+    // Braces as bindings, not as format escapes: `{{`/`}}` in a long format
+    // string is a place to get the count wrong, and the JSON has to be exact.
+    '        let b = "{";',
+    '        let e = "}";',
+    String.raw`        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",`,
+    '            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);',
+    '    });',
+    '}',
+    '',
+  ];
+
   // ---- statements (IR nodes) ----
   function stmt(node, depth) {
     const pad = '    '.repeat(depth);
     switch (node.k) {
       case 'let': {
         const t = rustTypeOf(node.t, `let '${node.name}'`);
-        return `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
+        const line = `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
+        return loopDepth > 0 && node.t ? `${line}\n${pad}${charge(node, 2)}` : line;
       }
-      case 'assign': return `${pad}${escIdent(node.name)} = ${expr(node.e)};`;
+      case 'assign':
+        return `${pad}${escIdent(node.name)} = ${expr(node.e)};\n${pad}${charge(node, 0)}`;
       case 'indexassign':
         // Both the index and the value may read the array being written
         // (`a[0] = a[1] + 1`), and Rust forbids borrowing it immutably while
         // it is borrowed mutably. Evaluate both into temporaries in a block
         // first: same semantics, no borrow conflict.
         return `${pad}{ let __es_i = ${expr(node.idx)}; let __es_v = ${expr(node.e)}; `
-          + `eig_index_set(&mut ${escIdent(node.name)}, __es_i, __es_v); }`;
+          + `eig_index_set(&mut ${escIdent(node.name)}, __es_i, __es_v); }\n${pad}${charge(node, 1)}`;
       case 'expr': return `${pad}${expr(node.e)};`;
       // `replay log` on its own line: the chain is verified (and the run stops
       // with the same sentence as the interpreter if it does not), and the head
@@ -455,8 +514,16 @@ export function compileRust(ast, options = {}) {
         }
         return out;
       }
-      case 'while':
-        return `${pad}while ${expr(node.test)} {\n${block(node.body, depth + 1)}\n${pad}}`;
+      case 'while': {
+        loopDepth += 1;
+        let body;
+        try {
+          body = block(node.body, depth + 1);
+        } finally {
+          loopDepth -= 1;
+        }
+        return `${pad}while ${expr(node.test)} {\n${body}\n${pad}}`;
+      }
       case 'for': {
         if (node.iter.k !== 'range') {
           throw new Error('codegen: for-loop over a non-range value is not supported by the native backend');
@@ -464,7 +531,13 @@ export function compileRust(ast, options = {}) {
         const id = uniq++;
         const lo = `__es_lo_${id}`;
         const hi = `__es_hi_${id}`;
-        const body = block(node.body, depth + 2);
+        loopDepth += 1;
+        let body;
+        try {
+          body = block(node.body, depth + 2);
+        } finally {
+          loopDepth -= 1;
+        }
         return `${pad}{ let ${lo}: i64 = ${expr(node.iter.lo)}; let ${hi}: i64 = ${expr(node.iter.hi)};\n` +
           `${pad}if ${lo} <= ${hi} { for ${escIdent(node.name)} in ${lo}..=${hi} {\n${body}\n${pad}  } } else { for ${escIdent(node.name)} in (${hi}..=${lo}).rev() {\n${body}\n${pad}  } } }`;
       }
@@ -1400,6 +1473,12 @@ export function compileRust(ast, options = {}) {
     void structName;
   });
   if (memoDecls.length > 0) lines.push('    eig_print_memo_stats();');
+  if (charges > 0) {
+    // On request only, like EIGENSTATE_EVIDENCE: the default binary output is
+    // the program's own, unchanged by instrumentation.
+    lines.push('    if std::env::var_os("EIG_THERMO").is_some() { eig_print_thermo_stats(); }');
+    lines.splice(thermoAnchor, 0, ...thermoHelpers);
+  }
   lines.push('}');
   lines.push('');
   return lines.join('\n');

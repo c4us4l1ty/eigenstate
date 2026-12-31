@@ -607,6 +607,34 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   measured energy — `efficiency` stays `null` until `measuredJ` is supplied.
   What remains open is the calibrated *energy* model (I5's `minimize energy`,
   `ES0409`), not the erasure count.
+- **(2026-12-30) The binaries charge the same erasures as the interpreter.**
+  A count only the interpreter makes is an opinion about a program the native
+  engines run under different storage rules. Both emitters now charge the same
+  three sites the interpreter charges — a rebinding (`x = e`, `rebind`), an
+  element write (`a[i] = e`, `element`, one element's width, not the array's),
+  and a `let` emitted inside a loop body (`loop_let`) — from the type the IR
+  carries on the statement, and print
+
+      {"thermo":{"bits_erased":N,"rebind":N,"element":N,"loop_let":N,"unaccounted":N}}
+
+  on stdout at the end of `main` **when `EIG_THERMO` is set** (the same
+  on-request discipline as `EIGENSTATE_EVIDENCE`: a default binary's output is
+  the program's own). `tests/erasure_parity.test.mjs` holds binary bits and
+  per-site counts to the interpreter's on a six-program corpus, in both C and
+  Rust, and `tests/erasure_parity_corpus.test.mjs` repeats the comparison on
+  every example and workload the C backend accepts (26 programs today, bits and
+  every site) so the claim is about the shipped corpus, not a hand-picked six.
+  That sweep is what found the interpreter's own bug: `callFn` carried the
+  caller's loop depth into the callee, so every `let` in a function called from
+  a loop was charged as a loop-local destruction although each call has a fresh
+  frame (`structural_truncation.es`: 524 sites against the binary's 0). Depth is
+  now per frame on the interpreter side too. Two stated limits: (a) the loop rule is *syntactic* — the `let` site is
+  charged on every execution including the first, which destroys nothing, so the
+  number is at most one slot per loop-body entry site above a liveness-exact
+  count, the price of a rule an emitted binary can implement without shadow
+  bookkeeping; (b) a program with no destroy-site emits no line even when asked,
+  because there is nothing to report. Still `declared-width`: widths are
+  storage widths, not measured energy.
 - Add a measurement driver that records wall time, peak RSS, bytes written,
   and (where the platform exposes it) energy, per search and per realization.
 - `src/thermo.mjs` gains the **erasure accounting** dimension: for a declared

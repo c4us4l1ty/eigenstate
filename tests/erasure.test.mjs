@@ -119,7 +119,9 @@ test('erasure: a fresh binding is free, a destroyed one is charged at its width'
   print a + b
 }`);
   assert.equal(fresh.thermo.bits_erased, 0, 'declaring storage destroys nothing');
-  assert.deepEqual(fresh.thermo.erasure_sites, { rebind: 0, admit: 0, refuse: 0, unaccounted: 0 });
+  assert.deepEqual(fresh.thermo.erasure_sites, {
+    rebind: 0, element: 0, loop_let: 0, admit: 0, refuse: 0, unaccounted: 0,
+  });
 
   const rebind = await runChecked(`fn main {
   let x: int = 1
@@ -130,8 +132,15 @@ test('erasure: a fresh binding is free, a destroyed one is charged at its width'
   assert.equal(rebind.thermo.bits_erased, 128);
   assert.equal(rebind.thermo.erasure_sites.rebind, 2);
 
-  // A `let` inside a loop body runs again in the same frame: iterations two and
-  // three destroy the previous iteration's binding, the first destroys nothing.
+  // A `let` inside a loop body reuses the same slot each iteration, so the site
+  // is charged at its width on every execution. The rule is *syntactic* (loop
+  // depth), not dynamic ("was this name already bound?"): only the syntactic
+  // rule is implementable at each site of an emitted binary, and two engines
+  // that disagree about this number are worse than one that reports a bounded
+  // over-count. The first execution of a loop-body `let` destroys nothing, so
+  // the number is one slot per loop-body entry site too high; that caveat is
+  // stated in docs/ARCHITECTURE-v1.md §12 and pinned by
+  // tests/erasure_parity.test.mjs, which holds the emitted binaries to it.
   const loopLet = await runChecked(`fn main {
   let i: int = 0
   while i < 3 {
@@ -140,8 +149,9 @@ test('erasure: a fresh binding is free, a destroyed one is charged at its width'
   }
   print i
 }`);
-  assert.equal(loopLet.thermo.erasure_sites.rebind, 5, 'three rebinds of i, two re-runs of `let q`');
-  assert.equal(loopLet.thermo.bits_erased, 5 * 64);
+  assert.equal(loopLet.thermo.erasure_sites.rebind, 3, 'three rebindings of i');
+  assert.equal(loopLet.thermo.erasure_sites.loop_let, 3, 'three executions of the body `let q`');
+  assert.equal(loopLet.thermo.bits_erased, 6 * 64);
 });
 
 test('erasure: bool, arrays, records and quantities are charged their own widths', async () => {

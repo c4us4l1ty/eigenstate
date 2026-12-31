@@ -38,6 +38,7 @@ import { buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 import { contractMessage } from '../contract.mjs';
+import { bitsForType } from '../thermo.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
@@ -476,7 +477,7 @@ export function compileC(ast, options = {}) {
     // A block's lets do not leak: each block emits against a copy of the
     // binding map (the rename counters stay shared, so names stay unique
     // across the whole function body).
-    const inner = { decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters };
+    const inner = { decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters, loopDepth: ctx.loopDepth ?? 0 };
     for (const s of stmts || []) emitStmt(s, inner, depth, out);
   }
 
@@ -488,10 +489,15 @@ export function compileC(ast, options = {}) {
         const cname = bindName(ctx, node.name);
         ctx.locals.set(node.name, { t: node.t, cname });
         out.push(`${pad}${cTypeOfFull(node.t, `let '${node.name}'`)} ${cname} = ${code};`);
+        // Inside a loop body the binding runs again on the same storage, so it
+        // destroys what the previous iteration bound (the interpreter applies
+        // the same syntactic rule; see src/runtime.mjs).
+        if ((ctx.loopDepth ?? 0) > 0 && node.t) out.push(chargeLine(pad, node, 'loop_let'));
         return;
       }
       case 'assign': {
         out.push(`${pad}${localCName(ctx, node.name, 'assignment target')} = ${emitExpr(node.e, ctx)};`);
+        out.push(chargeLine(pad, node, 'rebind'));
         return;
       }
       case 'indexassign': {
@@ -502,6 +508,7 @@ export function compileC(ast, options = {}) {
         const id = stmtUniq++;
         const vt = cTypeOfFull(node.e.t, 'assigned value');
         out.push(`${pad}{ int64_t __es_i_${id} = ${emitExpr(node.idx, ctx)}; ${vt} __es_v_${id} = ${emitExpr(node.e, ctx)}; ${localCName(ctx, node.name, 'index-assignment target')}.v[__es_i_${id}] = __es_v_${id}; }`);
+        out.push(chargeLine(pad, node, 'element'));
         return;
       }
       case 'expr': {
@@ -528,7 +535,7 @@ export function compileC(ast, options = {}) {
       }
       case 'while': {
         out.push(`${pad}while (${emitExpr(node.test, ctx)}) {`);
-        emitBlock(node.body, ctx, depth + 1, out);
+        emitBlock(node.body, { ...ctx, loopDepth: (ctx.loopDepth ?? 0) + 1 }, depth + 1, out);
         out.push(`${pad}}`);
         return;
       }
@@ -542,7 +549,10 @@ export function compileC(ast, options = {}) {
         // write to it in the body cannot disturb the iteration), and the
         // advance is guarded so the final step cannot overflow past hi.
         const id = stmtUniq++;
-        const inner = { decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters };
+        const inner = {
+          decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters,
+          loopDepth: (ctx.loopDepth ?? 0) + 1,
+        };
         const varCName = bindName(inner, node.name);
         inner.locals.set(node.name, { t: { base: 'int' }, cname: varCName });
         out.push(`${pad}{ int64_t __es_lo_${id} = ${emitExpr(node.iter.lo, ctx)}; int64_t __es_hi_${id} = ${emitExpr(node.iter.hi, ctx)};`);
@@ -693,6 +703,48 @@ export function compileC(ast, options = {}) {
       .join(', ');
     return { retC, params: params || 'void' };
   };
+  // ---- erasure accounting (src/thermo.mjs, I5) ----
+  // The interpreter charges the declared storage width at every destructive
+  // write; the binary charges the same sites, from the type the IR carries on
+  // the statement (`wt`). The line it prints at the end of `main` is the
+  // observable `tests/erasure_parity.test.mjs` holds to the interpreter.
+  const writeBits = (node) => {
+    const type = node.wt ?? node.t ?? null;
+    if (type === null) return null;
+    try {
+      return bitsForType(type, recordDecls);
+    } catch {
+      return null;
+    }
+  };
+  const thermoAnchor = lines.length;
+  let charges = 0;
+  const chargeLine = (pad, node, site) => {
+    charges += 1;
+    const bits = writeBits(node);
+    if (bits === null) return `${pad}eig_thermo_unaccounted += 1;`;
+    return `${pad}eig_thermo_${site}_bits += ${bits}u; eig_thermo_${site}_sites += 1;`;
+  };
+  // Emitted only when a program has a destroy-site, so a program that erases
+  // nothing keeps its earlier output (and reports nothing: there is nothing).
+  const thermoHelpers = [
+    'static unsigned long long eig_thermo_rebind_bits = 0;',
+    'static unsigned long long eig_thermo_rebind_sites = 0;',
+    'static unsigned long long eig_thermo_element_bits = 0;',
+    'static unsigned long long eig_thermo_element_sites = 0;',
+    'static unsigned long long eig_thermo_loop_let_bits = 0;',
+    'static unsigned long long eig_thermo_loop_let_sites = 0;',
+    'static unsigned long long eig_thermo_unaccounted = 0;',
+    'static void eig_print_thermo_stats(void) {',
+    '    printf("{\\"thermo\\":{\\"bits_erased\\":%llu,\\"rebind\\":%llu,'
+      + '\\"element\\":%llu,\\"loop_let\\":%llu,\\"unaccounted\\":%llu}}\\n",',
+    '        eig_thermo_rebind_bits + eig_thermo_element_bits + eig_thermo_loop_let_bits,',
+    '        eig_thermo_rebind_sites, eig_thermo_element_sites, eig_thermo_loop_let_sites,',
+    '        eig_thermo_unaccounted);',
+    '}',
+    '',
+  ];
+
   // ---- @derive Memo machinery (emitted only when used) ----
   // Wrapper/body split, as in the Rust backend: calls (including a body's
   // own recursive calls) resolve to the wrapper under the plain name,
@@ -1270,6 +1322,12 @@ export function compileC(ast, options = {}) {
     lines.push(`    eig_search_${idx}();`);
   });
   if (memoDecls.length > 0) lines.push('    eig_print_memo_stats();');
+  if (charges > 0) {
+    // On request only, like EIGENSTATE_EVIDENCE: the default binary output is
+    // the program's own, unchanged by instrumentation.
+    lines.push('    if (getenv("EIG_THERMO") != NULL) eig_print_thermo_stats();');
+    lines.splice(thermoAnchor, 0, ...thermoHelpers);
+  }
   lines.push('    return 0;');
   lines.push('}');
   lines.push('');

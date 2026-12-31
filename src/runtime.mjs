@@ -345,12 +345,14 @@ export class ReturnSignal {
 export async function evalStmt(node, env, services, rt) {
   switch (node.kind) {
     case 'Let': {
-      // A `let` that runs again in the same frame — the ordinary case inside a
-      // loop body — destroys the value the previous iteration bound. A fresh
-      // binding destroys nothing, so the first pass is free.
-      const rebinding = Object.hasOwn(env, node.name);
+      // A `let` inside a loop body runs again on the same storage, so it
+      // destroys whatever the previous iteration bound. The rule is syntactic
+      // (loop depth), not dynamic (has this name been bound before): an emitted
+      // binary can implement the former at every site and cannot implement the
+      // latter without a guard on every binding, and two engines that disagree
+      // about this number are worse than one that reports less.
       const value = copyValue(await evalExpr(node.expr, env, services, rt));
-      if (rebinding) rt.recordRebind(node);
+      if (rt.thermo.loopDepth > 0) rt.recordRebind(node, 'loop_let');
       env[node.name] = value;
       return null;
     }
@@ -367,7 +369,7 @@ export async function evalStmt(node, env, services, rt) {
       checkIndex(target, idx, Array.isArray(target) ? target.length : 0);
       target[idx] = value;
       // Writing an element destroys the element that was there.
-      rt.recordRebind(node);
+      rt.recordRebind(node, 'element');
       return null;
     }
     case 'ExprStmt':
@@ -394,14 +396,24 @@ export async function evalStmt(node, env, services, rt) {
       const iter = await evalExpr(node.iter, env, services, rt);
       for (const item of iter) {
         env[node.name] = item;
-        for (const s of node.body) await evalStmt(s, env, services, rt);
+        rt.thermo.loopDepth += 1;
+        try {
+          for (const s of node.body) await evalStmt(s, env, services, rt);
+        } finally {
+          rt.thermo.loopDepth -= 1;
+        }
       }
       return null;
     }
 
     case 'While': {
       while (truthy(await evalExpr(node.test, env, services, rt))) {
-        for (const s of node.body) await evalStmt(s, env, services, rt);
+        rt.thermo.loopDepth += 1;
+        try {
+          for (const s of node.body) await evalStmt(s, env, services, rt);
+        } finally {
+          rt.thermo.loopDepth -= 1;
+        }
       }
       return null;
     }
@@ -547,6 +559,15 @@ async function executeEigenstateFn(fn, args, services, rt) {
   // body without one inherits the root set (runtime.mjs heldCapabilities).
   const narrow = fn.__capabilities && rt;
   if (narrow) rt.heldStack.push(new Set(fn.__capabilities));
+  // Loop depth is *syntactic*: a `let` inside a loop body is charged because
+  // the site re-runs on the same storage, and a fresh call frame is fresh
+  // storage however the call was reached. The interpreter used to carry the
+  // caller's depth into the callee, so `f()` called from a loop charged every
+  // `let` in `f`'s body (and the emitted binaries, which see only the callee's
+  // own nesting, did not) — found by sweeping the examples, pinned in
+  // tests/erasure_parity_corpus.test.mjs and tests/erasure_parity.test.mjs.
+  const callerDepth = rt ? rt.thermo.loopDepth : 0;
+  if (rt) rt.thermo.loopDepth = 0;
   let value;
   try {
     for (const s of fn.body) {
@@ -558,6 +579,7 @@ async function executeEigenstateFn(fn, args, services, rt) {
     value = e.value;
   } finally {
     if (narrow) rt.heldStack.pop();
+    if (rt) rt.thermo.loopDepth = callerDepth;
   }
   if (contract && contract.ensures) {
     // `result` is bound to the value the body produced, exactly as the checker
@@ -634,7 +656,13 @@ export class Runtime {
       // Where the erasures came from, and how many sites could not be charged.
       // A site whose declared type is unknown is *reported*, never guessed: the
       // accounting is only worth printing if a gap is visible.
-      sites: { rebind: 0, admit: 0, refuse: 0, unaccounted: 0 },
+      sites: { rebind: 0, element: 0, loop_let: 0, admit: 0, refuse: 0, unaccounted: 0 },
+      // How deep the interpreter currently is inside loop bodies. A `let`
+      // inside one runs again on the same storage, so it destroys what the
+      // previous iteration bound — the rule the emitters implement statically
+      // (and therefore the only rule they *can* implement without a guard on
+      // every binding).
+      loopDepth: 0,
     };
   }
 
@@ -671,13 +699,13 @@ export class Runtime {
    * counted as unaccounted with 0 bits — never guessed — so the report can say
    * "this number is short" instead of quietly being wrong.
    */
-  recordRebind(node) {
+  recordRebind(node, site = 'rebind') {
     const bits = this.erasureBits(node);
     if (bits === null) {
       this.recordErasure(0, this.thermo.T, 'unaccounted');
       return;
     }
-    this.recordErasure(bits, this.thermo.T, 'rebind');
+    this.recordErasure(bits, this.thermo.T, site);
   }
 
   // Count an irreversible erasure of `bits` bits at temperature T.
