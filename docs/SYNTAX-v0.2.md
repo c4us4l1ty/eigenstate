@@ -477,7 +477,7 @@ sentence in it claims that the count is a time.
 | Status | Meaning |
 |---|---|
 | `statically_checked` | types and dimensions resolved; `record`, `space`, `profile`, `fn`, `task` |
-| `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint`, `law` (§4.8) and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and the binary. |
+| `runtime_checked` | enforced or evaluated while the program runs, by the same rule in both engines: `constraint`, `law` (§4.8) and `eigenstate` predicates are evaluated per sampled point, and `budget` (§4.7) is a counter checked per configuration whose failure text is byte-identical in the interpreter and in each emitted binary (C and Rust). |
 | `registered` | parsed and recorded, **not enforced** by either engine: `cost`. `capability` is registered too, but its *name* now gates service calls (§4.6b) while its grants remain unenforced. `quantity`, `budget`, `law`, `contract` and `store` have all left this row — see the `runtime_checked` row above and §4.7–§4.10. `scope` prints `statically_checked`: its body is type-checked with the grant narrowed. |
 
 `registered` is a statement about the implementation, not a promise. A `store`
@@ -780,8 +780,8 @@ across every search in the program, in the order the searches run.
   searches were `computed`. A program bounded at N can therefore still exceed N
   configurations across several *uncached* runs, one run at a time.
 - **Status.** `check --json` reports `runtime_checked`; ESIR carries
-  `module.budgets[]` and a `resource_bound` obligation naming both engines as
-  the discharger.
+  `module.budgets[]` and a `resource_bound` obligation naming both engines
+  (the interpreter and each emitted binary) as the discharger.
 
 What a budget is not: a timeout, a memory limit, or a heuristic that returns
 partial results. Crossing it is an error, not a smaller answer.

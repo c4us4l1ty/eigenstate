@@ -89,10 +89,11 @@ unit, and its facts are constants folded where they are used, so the two
 engines cannot disagree about them
 ([`examples/named_quantities.es`](examples/named_quantities.es)).
 
-`budget work = 64` is now a resource bound rather than a note: both engines
-count configurations evaluated across the program's searches, in the same loop
-order, and stop with one byte-identical sentence when the bound is crossed
-([`examples/budgeted_search.es`](examples/budgeted_search.es)).
+`budget work = 64` is now a resource bound rather than a note: every engine
+counts configurations evaluated across the program's searches, in the same loop
+order, and stops with one byte-identical sentence when the bound is crossed
+([`examples/budgeted_search.es`](examples/budgeted_search.es),
+[`examples/degraded_modes.es`](examples/degraded_modes.es)).
 
 `law payload_envelope { invariant { … } }` is a named predicate: a search that
 names it in `subject to [...]` only returns configurations where it holds, in

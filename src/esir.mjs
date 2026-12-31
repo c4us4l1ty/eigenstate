@@ -325,6 +325,10 @@ export const BACKEND_SUPPORT = Object.freeze({
     layoutGrid: false,
     lowersKinds: Object.freeze([
       'Fn', 'Contract', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
+      // `Budget` joined on 2026-12-30: the C backend carries the same
+      // program-wide counter the Rust backend does, in the same loop position,
+      // with the sentence from src/budget.mjs (tests/budgets.test.mjs).
+      'Budget',
       // Statement kinds the emitted C executes inside fn bodies (the same
       // nine the native backend lowers; anything else in a body is refused
       // by the walk's fail-closed default or the printer, by name).
@@ -349,7 +353,10 @@ export const BACKEND_SUPPORT = Object.freeze({
       Provide: 'provide', Scope: 'scope',
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
       Store: 'store', Replay: 'replay',
-      Budget: "budget declarations (the C backend carries no counter)",
+      // `Budget` left this row on 2026-12-30, with the counter that made the
+      // sentence true: the C backend increments before reading a configuration
+      // and stops with `src/budget.mjs`'s wording, as the Rust backend does
+      // (tests/budgets.test.mjs holds both to it).
       // `Contract` left this row on 2026-12-30: the C backend now emits the
       // same checking wrapper the Rust backend does, with the same sentence and
       // exit status (src/codegen/c.mjs, tests/c_backend_contracts.test.mjs).
@@ -360,7 +367,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array', 'contract']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array', 'contract', 'budget']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
@@ -1263,7 +1270,7 @@ function buildObligations({ transforms, constraintNodes, searchNodes, inert, ser
   }
   for (const b of budgets) {
     add('resource_bound', b.name, b.status, 'both_engines',
-      `at most ${b.limit} configurations may be evaluated across this program's searches; the interpreter counts and the emitted binary counts, with the same typed error when the bound is crossed`);
+      `at most ${b.limit} configurations may be evaluated across this program's searches; the interpreter counts and each emitted binary (C and Rust) counts, with the same typed error when the bound is crossed`);
   }
   for (const q of quantities) {
     add('quantity', q.name, q.status, 'type_checker',
