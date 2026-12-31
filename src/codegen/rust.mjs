@@ -469,7 +469,7 @@ export function compileRust(ast, options = {}) {
   const charge = (node, site) => {
     charges += 1;
     const bits = writeBits(node);
-    if (bits === null) return 'eig_thermo_charge(6, 0);';
+    if (bits === null) return 'eig_thermo_charge(8, 0);';
     return `eig_thermo_charge(${site}, ${bits}u64);`;
   };
   // Loop depth is a property of where a statement is emitted, so it is tracked
@@ -477,13 +477,18 @@ export function compileRust(ast, options = {}) {
   let loopDepth = 0;
   const thermoHelpers = [
     'thread_local! {',
-    '    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);',
+    // Slots 0..3 are bits destroyed per site (rebind, element, field,
+    // loop_let), slots 4..7 are the site counts, slot 8 is the unaccounted
+    // count. A site added here must be added in src/runtime.mjs (the
+    // interpreter's `erasure_sites`), in src/codegen/c.mjs, and in the parity
+    // corpus — the three reports are compared key by key.
+    '    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);',
     '}',
     'fn eig_thermo_charge(site: usize, bits: u64) {',
     '    EIG_THERMO.with(|c| {',
     '        let mut v = c.get();',
-    '        if site == 6 { v[6] += 1; } else {',
-    '            v[site] += bits; v[site + 3] += 1;',
+    '        if site == 8 { v[8] += 1; } else {',
+    '            v[site] += bits; v[site + 4] += 1;',
     '        }',
     '        c.set(v);',
     '    });',
@@ -495,8 +500,8 @@ export function compileRust(ast, options = {}) {
     // string is a place to get the count wrong, and the JSON has to be exact.
     '        let b = "{";',
     '        let e = "}";',
-    String.raw`        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",`,
-    '            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);',
+    String.raw`        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",`,
+    '            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);',
     '    });',
     '}',
     '',
@@ -509,7 +514,7 @@ export function compileRust(ast, options = {}) {
       case 'let': {
         const t = rustTypeOf(node.t, `let '${node.name}'`);
         const line = `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
-        return loopDepth > 0 && node.t ? `${line}\n${pad}${charge(node, 2)}` : line;
+        return loopDepth > 0 && node.t ? `${line}\n${pad}${charge(node, 3)}` : line;
       }
       case 'assign':
         return `${pad}${escIdent(node.name)} = ${expr(node.e)};\n${pad}${charge(node, 0)}`;
@@ -520,6 +525,45 @@ export function compileRust(ast, options = {}) {
         // first: same semantics, no borrow conflict.
         return `${pad}{ let __es_i = ${expr(node.idx)}; let __es_v = ${expr(node.e)}; `
           + `eig_index_set(&mut ${escIdent(node.name)}, __es_i, __es_v); }\n${pad}${charge(node, 1)}`;
+      case 'pathassign': {
+        // A field write, or a path through more than one subscript. Same
+        // borrow problem as `indexassign` and the same answer: *every* index
+        // and the value are evaluated into temporaries before the first mutable
+        // borrow, so an index expression may read the aggregate it is about to
+        // write (`cs[i].f = cs[j].f`).
+        //
+        // The place is then built step by step: `eig_index_ref` borrows an
+        // element mutably with the interpreter's bounds wording, and a field
+        // step is appended to the place text. One statement, one charge — the
+        // storage the path names, whether that is a field or an element.
+        const pre = [];
+        const descent = [];
+        let place = escIdent(node.name);
+        // `isRef` says whether `place` already *is* a mutable reference (the
+        // binding `eig_index_ref` returned) or a place expression that needs
+        // one borrow. `&mut __es_p0` would be `&mut &mut T`, which is not what
+        // the helper takes; a reborrow of the binding is.
+        let isRef = false;
+        node.path.forEach((step, i) => {
+          if (step.k === 'idx') {
+            pre.push(`let __es_i${i} = ${expr(step.e)};`);
+            descent.push(`let __es_p${i} = eig_index_ref(${isRef ? place : `&mut ${place}`}, __es_i${i});`);
+            place = `__es_p${i}`;
+            isRef = true;
+          } else {
+            place = `${place}.${escIdent(step.name)}`;
+            isRef = false;
+          }
+        });
+        pre.push(`let __es_v = ${expr(node.e)};`);
+        const last = node.path[node.path.length - 1];
+        const site = last && last.k === 'f' ? 2 : 1;   // field or element
+        // A path that ends at an index leaves `place` holding `&mut T`, so the
+        // write is through the reference; a path that ends at a field names the
+        // field itself.
+        const target = last && last.k === 'idx' ? `*${place}` : place;
+        return `${pad}{ ${pre.join(' ')} ${descent.join(' ')} ${target} = __es_v; }\n${pad}${charge(node, site)}`;
+      }
       case 'expr': return `${pad}${expr(node.e)};`;
       // `replay log` on its own line: the chain is verified (and the run stops
       // with the same sentence as the interpreter if it does not), and the head
@@ -612,7 +656,10 @@ export function compileRust(ast, options = {}) {
   const assignedIn = (stmts, out = new Set()) => {
     for (const st of stmts || []) {
       if (!st || typeof st !== 'object') continue;
-      if (st.k === 'assign' || st.k === 'indexassign') out.add(st.name);
+      // Any statement that names the variable as its target: a rebinding, an
+      // element write, or a write through a longer path (a field of a record is
+      // still a write into the parameter's storage).
+      if (st.k === 'assign' || st.k === 'indexassign' || st.k === 'pathassign') out.add(st.name);
       if (st.k === 'if') { assignedIn(st.then, out); assignedIn(st.else, out); }
       if (st.k === 'while' || st.k === 'for') assignedIn(st.body, out);
     }
@@ -971,7 +1018,9 @@ export function compileRust(ast, options = {}) {
     if (!st || typeof st !== 'object') return false;
     if (st.k === 'index' || st.k === 'indexassign' || st.k === 'arraylit') return true;
     const kids = [st.e, st.idx, st.expr, st.test, st.obj, st.l, st.r]
-      .concat(st.then || [], st.else || [], st.body || [], st.elems || []);
+      .concat(st.then || [], st.else || [], st.body || [], st.elems || [])
+      .concat(st.k === 'pathassign' ? st.path.map((step) => step.e).filter(Boolean) : []);
+    if (st.k === 'pathassign' && st.path.some((step) => step.k === 'idx')) return true;
     return kids.some((x) => (x && x.k ? stmtUsesArray([x]) : false));
   });
   const needsIndex = transforms.some((t) => stmtUsesArray(t.body));
@@ -983,6 +1032,10 @@ export function compileRust(ast, options = {}) {
     lines.push('fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {');
     lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
     lines.push('    a[i as usize] = v;');
+    lines.push('}');
+    lines.push('fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {');
+    lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
+    lines.push('    &mut a[i as usize]');
     lines.push('}');
   }
   lines.push('');

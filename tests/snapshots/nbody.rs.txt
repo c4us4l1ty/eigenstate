@@ -6,13 +6,13 @@
 struct EigSpace_sim { integrator: &'static str, steps: i64 }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -22,8 +22,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -33,11 +33,11 @@ fn accel_x(px: [f64; 8], py: [f64; 8], i: i64) -> f64 {
     while (j < 8i64) {
         if (j != i) {
             let mut dx: f64 = (eig_index_get(&px, j) - eig_index_get(&px, i));
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             let mut dy: f64 = (eig_index_get(&py, j) - eig_index_get(&py, i));
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             let mut r2: f64 = (((dx * dx) + (dy * dy)) + 1.0f64);
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             total = (total + (dx / (r2 * (r2).sqrt())));
             eig_thermo_charge(0, 64u64);
         }
@@ -53,11 +53,11 @@ fn accel_y(px: [f64; 8], py: [f64; 8], i: i64) -> f64 {
     while (j < 8i64) {
         if (j != i) {
             let mut dx: f64 = (eig_index_get(&px, j) - eig_index_get(&px, i));
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             let mut dy: f64 = (eig_index_get(&py, j) - eig_index_get(&py, i));
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             let mut r2: f64 = (((dx * dx) + (dy * dy)) + 1.0f64);
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             total = (total + (dy / (r2 * (r2).sqrt())));
             eig_thermo_charge(0, 64u64);
         }
@@ -80,14 +80,14 @@ fn energy(px: [f64; 8], py: [f64; 8], vx: [f64; 8], vy: [f64; 8]) -> f64 {
     let mut a: i64 = 0i64;
     while (a < 8i64) {
         let mut b: i64 = (a + 1i64);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (b < 8i64) {
             let mut dx: f64 = (eig_index_get(&px, b) - eig_index_get(&px, a));
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             let mut dy: f64 = (eig_index_get(&py, b) - eig_index_get(&py, a));
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             let mut r2: f64 = (((dx * dx) + (dy * dy)) + 1.0f64);
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             pe = (pe - (1.0f64 / (r2).sqrt()));
             eig_thermo_charge(0, 64u64);
             b = (b + 1i64);
@@ -110,11 +110,11 @@ fn drift(integrator: &'static str, steps: i64) -> f64 {
     while (s < steps) {
         if (integrator == "euler") {
             let mut ax: [f64; 8] = [0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64];
-            eig_thermo_charge(2, 512u64);
+            eig_thermo_charge(3, 512u64);
             let mut ay: [f64; 8] = [0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64];
-            eig_thermo_charge(2, 512u64);
+            eig_thermo_charge(3, 512u64);
             let mut i: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (i < 8i64) {
                 { let __es_i = i; let __es_v = accel_x(px, py, i); eig_index_set(&mut ax, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -124,7 +124,7 @@ fn drift(integrator: &'static str, steps: i64) -> f64 {
                 eig_thermo_charge(0, 64u64);
             }
             let mut m: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (m < 8i64) {
                 { let __es_i = m; let __es_v = (eig_index_get(&vx, m) + (eig_index_get(&ax, m) * dt)); eig_index_set(&mut vx, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -139,11 +139,11 @@ fn drift(integrator: &'static str, steps: i64) -> f64 {
             }
         } else {
             let mut ax: [f64; 8] = [0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64];
-            eig_thermo_charge(2, 512u64);
+            eig_thermo_charge(3, 512u64);
             let mut ay: [f64; 8] = [0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64];
-            eig_thermo_charge(2, 512u64);
+            eig_thermo_charge(3, 512u64);
             let mut i: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (i < 8i64) {
                 { let __es_i = i; let __es_v = accel_x(px, py, i); eig_index_set(&mut ax, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -153,7 +153,7 @@ fn drift(integrator: &'static str, steps: i64) -> f64 {
                 eig_thermo_charge(0, 64u64);
             }
             let mut m: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (m < 8i64) {
                 { let __es_i = m; let __es_v = (eig_index_get(&vx, m) + ((eig_index_get(&ax, m) * dt) * 0.5f64)); eig_index_set(&mut vx, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -167,7 +167,7 @@ fn drift(integrator: &'static str, steps: i64) -> f64 {
                 eig_thermo_charge(0, 64u64);
             }
             let mut n: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (n < 8i64) {
                 { let __es_i = n; let __es_v = (eig_index_get(&vx, n) + ((accel_x(px, py, n) * dt) * 0.5f64)); eig_index_set(&mut vx, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -226,6 +226,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -319,7 +323,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"pair_evaluations\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":\"bench\",\"source\":\"nbody.es\"},\"lineage\":{\"key\":\"78be504b45c9d97d725ca57d4673659c55aa69bdecaa9fdc154e5d18d1d1e809\",\"self\":\"Eigenstate:#9\",\"decl\":\"76d12398e1e9a8b2278fe38dbdda5c7fae06a5cfeaa4c5985c924453ed7a9cf6\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:energy_drift_bound\",\"digest\":\"72ed073d82eb78005dc31ab71625374f6f02ae101a64f64f43bccdb52d5fc869\"},{\"decl\":\"Cost:ops\",\"digest\":\"32907f78c44168fbc5029d7d15024bd0c513c290213e64d96e75413631f6daf9\"},{\"decl\":\"Eigenstate:#9\",\"digest\":\"76d12398e1e9a8b2278fe38dbdda5c7fae06a5cfeaa4c5985c924453ed7a9cf6\"},{\"decl\":\"Fn:accel_x\",\"digest\":\"e471449ab04792e4fd12036450857284b74466e0ddfa31941c5cf832c0f4d7c4\"},{\"decl\":\"Fn:accel_y\",\"digest\":\"1007c184ed4f2d31334a794c97ded33848ccc765cb5959507eecd8f95ac9b639\"},{\"decl\":\"Fn:drift\",\"digest\":\"85a471b1e5ff145e42bac3c1a74d788282e42b36637d2588d399a03094fae3c4\"},{\"decl\":\"Fn:energy\",\"digest\":\"98c3afdbf5a7fcd2ee3ab93f026a9645920c2d3b49e66c08a10c243d115c41b2\"},{\"decl\":\"Fn:work\",\"digest\":\"a9c9ed524b5f157937ad76fb00e60544d37b1f26e1c3db0c3e5c50b6466ea31f\"},{\"decl\":\"Profile:bench\",\"digest\":\"6cbecb7e71622a845a518a21b88a29509b6c77d077e2c558aa2867373591a724\"},{\"decl\":\"Space:sim\",\"digest\":\"add4c9fbd143b97fdd92066b9847ca19798c6e2f7bce657c99916dacf07f8b1d\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"pair_evaluations\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":\"bench\",\"source\":\"nbody.es\"},\"lineage\":{\"key\":\"ead42a42ffa4fbe39e97c9a565509baa6c937f3a55809e212b5c257c2a0be847\",\"self\":\"Eigenstate:#9\",\"decl\":\"59f7572ce0341d020839013ebd2b5ed6a9bc71b754f5c4c86bbfc27a181b9cc1\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:energy_drift_bound\",\"digest\":\"7b0fac96425678a66ad9ea3b339ace324f9d98262c13291018e53d1c57899fca\"},{\"decl\":\"Cost:ops\",\"digest\":\"32907f78c44168fbc5029d7d15024bd0c513c290213e64d96e75413631f6daf9\"},{\"decl\":\"Eigenstate:#9\",\"digest\":\"59f7572ce0341d020839013ebd2b5ed6a9bc71b754f5c4c86bbfc27a181b9cc1\"},{\"decl\":\"Fn:accel_x\",\"digest\":\"e471449ab04792e4fd12036450857284b74466e0ddfa31941c5cf832c0f4d7c4\"},{\"decl\":\"Fn:accel_y\",\"digest\":\"1007c184ed4f2d31334a794c97ded33848ccc765cb5959507eecd8f95ac9b639\"},{\"decl\":\"Fn:drift\",\"digest\":\"e49094e3ff2ccf04f9bbd231d6f17f89410f3cea1302b1d16ae9de2cb6424003\"},{\"decl\":\"Fn:energy\",\"digest\":\"98c3afdbf5a7fcd2ee3ab93f026a9645920c2d3b49e66c08a10c243d115c41b2\"},{\"decl\":\"Fn:work\",\"digest\":\"a9c9ed524b5f157937ad76fb00e60544d37b1f26e1c3db0c3e5c50b6466ea31f\"},{\"decl\":\"Profile:bench\",\"digest\":\"6cbecb7e71622a845a518a21b88a29509b6c77d077e2c558aa2867373591a724\"},{\"decl\":\"Space:sim\",\"digest\":\"add4c9fbd143b97fdd92066b9847ca19798c6e2f7bce657c99916dacf07f8b1d\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

@@ -6,13 +6,13 @@
 struct EigSpace_tiling { tile: &'static str }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -22,8 +22,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -44,10 +44,10 @@ fn matmul_naive() -> [i64; 16] {
     let mut i: i64 = 0i64;
     while (i < 4i64) {
         let mut j: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (j < 4i64) {
             let mut k: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (k < 4i64) {
                 { let __es_i = ((i * 4i64) + j); let __es_v = (eig_index_get(&c, ((i * 4i64) + j)) + (eig_index_get(&a, ((i * 4i64) + k)) * eig_index_get(&b, ((k * 4i64) + j)))); eig_index_set(&mut c, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -71,19 +71,19 @@ fn matmul_tiled(tile: &'static str) -> [i64; 16] {
     let mut ii: i64 = 0i64;
     while (ii < 4i64) {
         let mut jj: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (jj < 4i64) {
             let mut kk: i64 = 0i64;
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (kk < 4i64) {
                 let mut i: i64 = ii;
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 while (i < (ii + ts)) {
                     let mut k: i64 = kk;
-                    eig_thermo_charge(2, 64u64);
+                    eig_thermo_charge(3, 64u64);
                     while (k < (kk + ts)) {
                         let mut j: i64 = jj;
-                        eig_thermo_charge(2, 64u64);
+                        eig_thermo_charge(3, 64u64);
                         while (j < (jj + ts)) {
                             { let __es_i = ((i * 4i64) + j); let __es_v = (eig_index_get(&c, ((i * 4i64) + j)) + (eig_index_get(&a, ((i * 4i64) + k)) * eig_index_get(&b, ((k * 4i64) + j)))); eig_index_set(&mut c, __es_i, __es_v); }
                             eig_thermo_charge(1, 64u64);
@@ -159,6 +159,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -250,7 +254,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"matmul.es\"},\"lineage\":{\"key\":\"1e6d972f0d1725915c978b01c302a1622f461bc77492001a3d50bf0b31104ef2\",\"self\":\"Eigenstate:#8\",\"decl\":\"23f2c980c752bd9b498c66a1bd84f0a79fa835069572443f22ded7be70c558f0\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:correct\",\"digest\":\"31881139d54e4537df8c0ee7f894b480c274ad3c0682551a9bbaff1e3e37af06\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#8\",\"digest\":\"23f2c980c752bd9b498c66a1bd84f0a79fa835069572443f22ded7be70c558f0\"},{\"decl\":\"Fn:checksum\",\"digest\":\"2572d46df44f743720630b66844404552ad23052c4984690fd02a679abda63f9\"},{\"decl\":\"Fn:matmul_naive\",\"digest\":\"680ad1c23f3caebee90d20c457e3d6be149dc4c5d6255b20a29242d75a55472f\"},{\"decl\":\"Fn:matmul_tiled\",\"digest\":\"2bfb66a9d555eb42c967b1d15b7cad5e45eb3a6cc2bfc41c31996ff2d4c0ec36\"},{\"decl\":\"Fn:tile_size\",\"digest\":\"13a0c2aa3fe736796f79f7e734a2b607c3788ea7cd7aef4df34cc828dd8aef54\"},{\"decl\":\"Fn:work\",\"digest\":\"81ee46a1aabb94320266daaf403b41fa1a1a9d7fb4f19cf6c00e3d186df0306f\"},{\"decl\":\"Space:tiling\",\"digest\":\"901e63ac6afca41579e84b81b5ce8ac260580e806199bd63a148fae2a0badace\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"matmul.es\"},\"lineage\":{\"key\":\"8a63dfaa9960d2188faebd6311973bc8f43f2a850a78e38b1e83dfc3dd3f9e59\",\"self\":\"Eigenstate:#8\",\"decl\":\"281b550b1e0fc1ba8e79d38864becddb4f0d150265095801385b23035004ae6d\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:correct\",\"digest\":\"cb847d1e9f78497d0d1ce682dab8dc2e897841152ea854bf0f189a346f742ba4\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#8\",\"digest\":\"281b550b1e0fc1ba8e79d38864becddb4f0d150265095801385b23035004ae6d\"},{\"decl\":\"Fn:checksum\",\"digest\":\"2572d46df44f743720630b66844404552ad23052c4984690fd02a679abda63f9\"},{\"decl\":\"Fn:matmul_naive\",\"digest\":\"abe0293138b9f5d447653c95f60b1adc2d2e3452e77df513788033fb22694918\"},{\"decl\":\"Fn:matmul_tiled\",\"digest\":\"5d63c07ec132724b282e967d035c5996e64b750090f70fdf821191c3103081d7\"},{\"decl\":\"Fn:tile_size\",\"digest\":\"13a0c2aa3fe736796f79f7e734a2b607c3788ea7cd7aef4df34cc828dd8aef54\"},{\"decl\":\"Fn:work\",\"digest\":\"81ee46a1aabb94320266daaf403b41fa1a1a9d7fb4f19cf6c00e3d186df0306f\"},{\"decl\":\"Space:tiling\",\"digest\":\"901e63ac6afca41579e84b81b5ce8ac260580e806199bd63a148fae2a0badace\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

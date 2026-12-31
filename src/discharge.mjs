@@ -688,7 +688,7 @@ const UNANALYSABLE_STATEMENTS = {
   Race: 'the body races branches',
   Par: 'the body runs branches in parallel',
   Scope: 'the body opens a scope',
-  IndexAssign: 'the body writes through an index',
+  PathAssign: 'the body writes through an index or a field',
   Eigenstate: 'the body runs a search',
 };
 

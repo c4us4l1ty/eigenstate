@@ -27,13 +27,13 @@ fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> St
 struct EigSpace_cipher { rounds: i64, fmode: &'static str }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -43,8 +43,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -56,7 +56,7 @@ fn xor32(a: i64, b: i64) -> i64 {
     let mut i: i64 = 0i64;
     while (i < 32i64) {
         let mut bit: i64 = eig_mod((eig_mod(x, 2i64) + eig_mod(y, 2i64)), 2i64);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         out = (out + (bit * place));
         eig_thermo_charge(0, 64u64);
         x = (((x as f64) / (2i64 as f64))).floor() as i64;
@@ -121,7 +121,7 @@ fn encrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
     let mut i: i64 = 0i64;
     while (i < rounds) {
         let mut t: i64 = xor32(l, fval(r, round_key(i), fmode));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         l = r;
         eig_thermo_charge(0, 64u64);
         r = t;
@@ -138,9 +138,9 @@ fn decrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
     let mut i: i64 = (rounds - 1i64);
     while (i >= 0i64) {
         let mut prev_r: i64 = l;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut prev_l: i64 = xor32(r, fval(prev_r, round_key(i), fmode));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         l = prev_l;
         eig_thermo_charge(0, 64u64);
         r = prev_r;

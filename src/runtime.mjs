@@ -55,15 +55,31 @@ export function formatValue(v) {
 }
 
 /**
- * Arrays are values, not references.
+ * Aggregates are values, not references — all the way down.
  *
- * Rust copies a `[T; N]` on assignment, on argument passing and on return, so
- * the interpreter must too — otherwise `let out = dv; out[0] = …` would change
- * the caller's array here and not in the binary. Elements are scalars, so a
- * shallow slice is a full copy.
+ * A compiled engine copies a `[T; N]` and a `struct` on assignment, on argument
+ * passing, on return, and on element write, because both are plain values in
+ * Rust and C. The interpreter has to as well, or a write *through* a copy would
+ * be visible through the original: `let b = a; b[0].f = 1` must leave `a[0].f`
+ * alone.
+ *
+ * The copy is recursive because an element can itself be an aggregate (a record
+ * holding an array, an array of arrays). Scalars return immediately, so an
+ * array of numbers costs the same single pass it always did; the recursion only
+ * does work where there is real structure to duplicate. That is also why this
+ * cannot be `structuredClone`: records are plain objects produced by the
+ * interpreter, and this must stay callable on a value the language made.
  */
 export function copyValue(v) {
-  return Array.isArray(v) ? v.slice() : v;
+  if (v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) {
+    const out = new Array(v.length);
+    for (let i = 0; i < v.length; i += 1) out[i] = copyValue(v[i]);
+    return out;
+  }
+  const out = {};
+  for (const key of Object.keys(v)) out[key] = copyValue(v[key]);
+  return out;
 }
 
 /** One bounds rule, shared by reads and writes, with the same message shape. */
@@ -383,14 +399,38 @@ export async function evalStmt(node, env, services, rt) {
       env[node.name] = value;
       return null;
     }
-    case 'IndexAssign': {
-      const target = env[node.name];
-      const idx = await evalExpr(node.index, env, services, rt);
-      const value = await evalExpr(node.expr, env, services, rt);
-      checkIndex(target, idx, Array.isArray(target) ? target.length : 0);
-      target[idx] = value;
-      // Writing an element destroys the element that was there.
-      rt.recordRebind(node, 'element');
+    case 'PathAssign': {
+      // Evaluate every index in path order, then the value — the same order the
+      // compiled backends use, where all of it happens before the first mutable
+      // borrow so an index may read the array being written (`a[0] = a[1] + 1`).
+      const indices = [];
+      for (const step of node.steps) {
+        if (step.k === 'index') indices.push(await evalExpr(step.expr, env, services, rt));
+      }
+      const assigned = copyValue(await evalExpr(node.expr, env, services, rt));
+      let container = env[node.name];
+      let next = 0;
+      for (let i = 0; i < node.steps.length; i += 1) {
+        const step = node.steps[i];
+        const lastStep = i === node.steps.length - 1;
+        if (step.k === 'index') {
+          const idx = indices[next];
+          next += 1;
+          checkIndex(container, idx, Array.isArray(container) ? container.length : 0);
+          if (lastStep) container[idx] = assigned;
+          else container = container[idx];
+        } else {
+          if (container === null || typeof container !== 'object' || Array.isArray(container)) {
+            throw new RuntimeError(`field '${step.name}' on ${formatValue(container)}; field assignment needs a record`);
+          }
+          if (lastStep) container[step.name] = assigned;
+          else container = container[step.name];
+        }
+      }
+      // Writing through a path destroys whatever the path names: a field, or an
+      // element when the path ends at an index.
+      const last = node.steps[node.steps.length - 1];
+      rt.recordRebind(node, last && last.k === 'field' ? 'field' : 'element');
       return null;
     }
     case 'ExprStmt':
@@ -709,7 +749,7 @@ export class Runtime {
       // Where the erasures came from, and how many sites could not be charged.
       // A site whose declared type is unknown is *reported*, never guessed: the
       // accounting is only worth printing if a gap is visible.
-      sites: { rebind: 0, element: 0, loop_let: 0, admit: 0, refuse: 0, unaccounted: 0 },
+      sites: { rebind: 0, element: 0, field: 0, loop_let: 0, admit: 0, refuse: 0, unaccounted: 0 },
       // How deep the interpreter currently is inside loop bodies. A `let`
       // inside one runs again on the same storage, so it destroys what the
       // previous iteration bound — the rule the emitters implement statically

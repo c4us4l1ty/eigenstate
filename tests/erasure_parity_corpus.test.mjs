@@ -37,7 +37,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const work = mkdtempSync(join(tmpdir(), 'es-erasure-corpus-'));
 const CC = detectCc();
 
-const SITES = ['rebind', 'element', 'loop_let', 'unaccounted'];
+const SITES = ['rebind', 'element', 'field', 'loop_let', 'unaccounted'];
 const DIRS = ['examples', 'bench/workloads'];
 
 function programs() {
@@ -106,6 +106,7 @@ async function compared() {
       bits_erased: t.bits_erased,
       rebind: t.erasure_sites.rebind,
       element: t.erasure_sites.element,
+      field: t.erasure_sites.field,
       loop_let: t.erasure_sites.loop_let,
       unaccounted: t.erasure_sites.unaccounted,
     };

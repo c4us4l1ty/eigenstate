@@ -15,13 +15,13 @@ const IMPURE_KINDS = new Set([
   // assignment is deliberately not in that exemption: although the runtime
   // currently copies arguments, a future reference/array alias must not make
   // a cached predicate silently depend on state outside its read-set.
-  'IndexAssign',
+  'PathAssign',
 ]);
 
 const KNOWN_KINDS = new Set([
   'Number', 'String', 'Bool', 'Ident', 'Unary', 'Binary', 'Field', 'Index',
   'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert', 'Replay',
-  'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return', 'If',
+  'Let', 'Assign', 'PathAssign', 'ExprStmt', 'PrintStmt', 'Return', 'If',
   'While', 'For', 'Admit', 'Refuse', 'Observe', 'Fit', 'Provide', 'race',
   'par', 'Race', 'Par', 'Scope', 'Eigenstate',
 ]);

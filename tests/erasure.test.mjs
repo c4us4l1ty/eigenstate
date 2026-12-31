@@ -120,7 +120,7 @@ test('erasure: a fresh binding is free, a destroyed one is charged at its width'
 }`);
   assert.equal(fresh.thermo.bits_erased, 0, 'declaring storage destroys nothing');
   assert.deepEqual(fresh.thermo.erasure_sites, {
-    rebind: 0, element: 0, loop_let: 0, admit: 0, refuse: 0, unaccounted: 0,
+    rebind: 0, element: 0, field: 0, loop_let: 0, admit: 0, refuse: 0, unaccounted: 0,
   });
 
   const rebind = await runChecked(`fn main {

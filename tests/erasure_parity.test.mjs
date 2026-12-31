@@ -39,7 +39,7 @@ const work = mkdtempSync(join(tmpdir(), 'es-erasure-parity-'));
 const RUST = detectRustc();
 const CC = detectCc();
 
-const SITES = ['rebind', 'element', 'loop_let', 'unaccounted'];
+const SITES = ['rebind', 'element', 'field', 'loop_let', 'unaccounted'];
 
 /** A program that exercises each charge site at least once, and its counts. */
 const CORPUS = [
@@ -53,7 +53,7 @@ const CORPUS = [
   print x
 }`,
     bits: 128,
-    sites: { rebind: 2, element: 0, loop_let: 0, unaccounted: 0 },
+    sites: { rebind: 2, element: 0, field: 0, loop_let: 0, unaccounted: 0 },
   },
   {
     name: 'loop_let',
@@ -67,7 +67,7 @@ const CORPUS = [
   print i
 }`,
     bits: 384,
-    sites: { rebind: 3, element: 0, loop_let: 3, unaccounted: 0 },
+    sites: { rebind: 3, element: 0, field: 0, loop_let: 3, unaccounted: 0 },
   },
   {
     name: 'element',
@@ -78,7 +78,7 @@ const CORPUS = [
   print a[1]
 }`,
     bits: 64,
-    sites: { rebind: 0, element: 1, loop_let: 0, unaccounted: 0 },
+    sites: { rebind: 0, element: 1, field: 0, loop_let: 0, unaccounted: 0 },
   },
   {
     name: 'element_record',
@@ -93,7 +93,7 @@ fn main {
   print a[1].x
 }`,
     bits: 128,
-    sites: { rebind: 0, element: 1, loop_let: 0, unaccounted: 0 },
+    sites: { rebind: 0, element: 1, field: 0, loop_let: 0, unaccounted: 0 },
   },
   {
     name: 'string_rebind',
@@ -107,7 +107,7 @@ fn main {
   print s
 }`,
     bits: 0,
-    sites: { rebind: 0, element: 0, loop_let: 0, unaccounted: 1 },
+    sites: { rebind: 0, element: 0, field: 0, loop_let: 0, unaccounted: 1 },
   },
   {
     name: 'bool',
@@ -117,7 +117,7 @@ fn main {
   print 1
 }`,
     bits: 1,
-    sites: { rebind: 1, element: 0, loop_let: 0, unaccounted: 0 },
+    sites: { rebind: 1, element: 0, field: 0, loop_let: 0, unaccounted: 0 },
   },
   {
     name: 'record',
@@ -128,7 +128,27 @@ fn main {
   print p.x
 }`,
     bits: 128,
-    sites: { rebind: 1, element: 0, loop_let: 0, unaccounted: 0 },
+    sites: { rebind: 1, element: 0, field: 0, loop_let: 0, unaccounted: 0 },
+  },
+  {
+    name: 'field',
+    // Three field writes (two through an element, one on a plain record) and
+    // one element write of a nested array. A field destroys the field's
+    // storage (int: 64 bits) and an element its element's, so the two sites
+    // must be counted separately — that is the whole point of naming them.
+    src: `record P { x: int, y: real }
+fn main {
+  let ps: [P; 2] = [P { x: 1, y: 1.0 }, P { x: 2, y: 2.0 }]
+  let p: P = P { x: 3, y: 3.0 }
+  ps[0].x = 10
+  ps[1].x = ps[0].x + 1
+  p.x = 4
+  let m: [[int; 2]; 2] = [[1, 2], [3, 4]]
+  m[1][1] = 9
+  print ps[1].x + p.x + m[1][1]
+}`,
+    bits: 256,
+    sites: { rebind: 0, element: 1, field: 3, loop_let: 0, unaccounted: 0 },
   },
   {
     name: 'for_loop_let',
@@ -145,7 +165,7 @@ fn main {
   print total
 }`,
     bits: 640,
-    sites: { rebind: 5, element: 0, loop_let: 5, unaccounted: 0 },
+    sites: { rebind: 5, element: 0, field: 0, loop_let: 5, unaccounted: 0 },
   },
 ];
 

@@ -146,7 +146,10 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
     switch (s.kind) {
       case 'Let': visitExpr(s.expr); break;
       case 'Assign': visitExpr(s.expr); break;
-      case 'IndexAssign': visitExpr(s.index); visitExpr(s.expr); break;
+      case 'PathAssign':
+        for (const step of s.steps) if (step.k === 'index') visitExpr(step.expr);
+        visitExpr(s.expr);
+        break;
       case 'ExprStmt': visitExpr(s.expr); break;
       case 'PrintStmt': visitExpr(s.expr); break;
       case 'Return': if (s.expr) visitExpr(s.expr); break;
@@ -258,7 +261,7 @@ export const GRAMMAR_KINDS = Object.freeze({
     'Eigenstate',
   ]),
   statements: Object.freeze([
-    'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return', 'If',
+    'Let', 'Assign', 'PathAssign', 'ExprStmt', 'PrintStmt', 'Return', 'If',
     'While', 'For', 'Admit', 'Refuse', 'Observe', 'Fit', 'Provide', 'Replay',
     // Concurrency: the parser produces the lowercase spellings
     // (`parseConcurrency` returns the keyword it ate); the checker tolerates
@@ -327,7 +330,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       // Statement kinds the emitted C executes inside fn bodies (the same
       // nine the native backend lowers; anything else in a body is refused
       // by the walk's fail-closed default or the printer, by name).
-      'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
+      'Let', 'Assign', 'PathAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
     ]),
     memoizedFns: true,
@@ -395,7 +398,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       'Fn', 'Task', 'Record', 'Space', 'Constraint', 'Law', 'Budget',
       'Contract', 'Store', 'Eigenstate', 'Profile', 'Replay',
       // Statement kinds the emitted Rust executes inside fn/task bodies.
-      'Let', 'Assign', 'IndexAssign', 'ExprStmt', 'PrintStmt', 'Return',
+      'Let', 'Assign', 'PathAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
     ]),
     memoizedFns: true,

@@ -892,6 +892,25 @@ export function checkProgram(ast) {
     return out;
   }
 
+  /**
+   * `[1]` / `[1].f` — the path *before* `stopAt`, for a message that names the
+   * storage being written rather than the step that failed: `m[1][5]` out of
+   * bounds says `'m'[1]`, because that is the array whose length was violated.
+   */
+  function pathSoFar(node, stopAt) {
+    let out = '';
+    for (const step of node.steps) {
+      if (step === stopAt) break;
+      if (step.k === 'index') {
+        const k = foldConstant(step.expr);
+        out += `[${k === null ? '' : k}]`;
+      } else {
+        out += `.${step.name}`;
+      }
+    }
+    return out;
+  }
+
   function checkExpr(node, env, opaque = false) {
     switch (node.kind) {
       case 'Number': {
@@ -1564,30 +1583,65 @@ export function checkProgram(ast) {
         }
         return node;
       }
-      case 'IndexAssign': {
+      case 'PathAssign': {
+        // One rule for every assignment target: walk the path, refining the
+        // type at each step with the same rules a *read* of that path uses
+        // (int index into an array, an existing field of a record), then hold
+        // the value to the type the path ends at.
+        const last = node.steps[node.steps.length - 1];
+        const where = last && last.k === 'field' ? `field '${last.name}'` : `element`;
         if (!env.has(node.name)) {
           err(`assignment to undeclared variable '${node.name}'`);
-          node.index = checkExpr(node.index, env, opaque);
+          for (const step of node.steps) {
+            if (step.k === 'index') step.expr = checkExpr(step.expr, env, opaque);
+          }
           node.expr = checkExpr(node.expr, env, opaque);
           return node;
         }
-        const target = env.get(node.name);
-        node.index = expect(node.index, T_INT(), `index into '${node.name}'`, env, opaque);
-        if (!target || target.base !== 'array') {
-          err(`'${node.name}' is not an array; element assignment needs an array`);
+        let t = env.get(node.name);
+        let bad = t && t.base === 'any';
+        for (const step of node.steps) {
+          if (bad) {
+            if (step.k === 'index') step.expr = checkExpr(step.expr, env, opaque);
+            continue;
+          }
+          if (step.k === 'index') {
+            step.expr = expect(step.expr, T_INT(), `index into '${node.name}'`, env, opaque);
+            if (!t || t.base !== 'array') {
+              err(`'${node.name}'${pathSoFar(node, step)} is not an array; element assignment needs an array`);
+              bad = true;
+              continue;
+            }
+            const k = foldConstant(step.expr);
+            if (k !== null && Number.isInteger(k) && (k < 0 || k >= t.size)) {
+              err(`index ${k} is out of bounds for '${node.name}'${pathSoFar(node, step)} of length ${t.size}; valid indices are 0..${t.size - 1}`);
+            }
+            t = t.elem;
+          } else {
+            if (!t || t.base !== 'record') {
+              err(`field '${step.name}' on ${typeToString(t)}; field assignment needs a record`);
+              bad = true;
+              continue;
+            }
+            const fields = ctx.records.get(t.record);
+            if (!fields || !fields.has(step.name)) {
+              err(`record '${t.record}' has no field '${step.name}'`);
+              bad = true;
+              continue;
+            }
+            t = fields.get(step.name);
+          }
+        }
+        if (bad) {
           node.expr = checkExpr(node.expr, env, opaque);
           return node;
         }
-        node.expr = expect(node.expr, target.elem, `element of '${node.name}'`, env, opaque);
-        // Erasure accounting (src/thermo.mjs): writing an element destroys the
-        // previous element's bits, and the width is the element type's. The
-        // annotation is what lets the interpreter charge the declared width
-        // instead of guessing from the value.
-        node._erasureType = target.elem;
-        const k = foldConstant(node.index);
-        if (k !== null && Number.isInteger(k) && (k < 0 || k >= target.size)) {
-          err(`index ${k} is out of bounds for '${node.name}' of length ${target.size}; valid indices are 0..${target.size - 1}`);
-        }
+        node.expr = expect(node.expr, t, where, env, opaque);
+        // Erasure accounting (src/thermo.mjs): the write destroys whatever the
+        // path names, and the width is that storage type's. The site follows
+        // the last step — a field write and an element write are different
+        // shapes of destruction, so the report can tell them apart.
+        node._erasureType = t;
         return node;
       }
       case 'Assign': {

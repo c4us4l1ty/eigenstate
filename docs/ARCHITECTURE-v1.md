@@ -690,8 +690,8 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   that destroys it: `int`/`real`/their quantities 64 bits (the `double` /
   `int64_t` every emitter uses), `bool` 1, `[T; N]` N × width(T), a record the
   sum of its fields, an enum its tag. A fresh binding is free; a rebinding —
-  including a `let` that runs again in a loop body — or an element write is
-  charged. Every report carries `calibration: "declared-width"`, the width
+  including a `let` that runs again in a loop body — or a write into an element
+  or a field is charged. Every report carries `calibration: "declared-width"`, the width
   table, a per-site breakdown, and an `unaccounted_erasures` count: a site whose
   type cannot be derived is counted with zero bits and *reported*, never
   guessed. The Landauer floor is arithmetic on those bits and says nothing about
@@ -706,7 +706,7 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   and a `let` emitted inside a loop body (`loop_let`) — from the type the IR
   carries on the statement, and print
 
-      {"thermo":{"bits_erased":N,"rebind":N,"element":N,"loop_let":N,"unaccounted":N}}
+      {"thermo":{"bits_erased":N,"rebind":N,"element":N,"field":N,"loop_let":N,"unaccounted":N}}
 
   on stdout at the end of `main` **when `EIG_THERMO` is set** (the same
   on-request discipline as `EIGENSTATE_EVIDENCE`: a default binary's output is
@@ -715,6 +715,11 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   Rust, and `tests/erasure_parity_corpus.test.mjs` repeats the comparison on
   every example and workload the C backend accepts (26 programs today, bits and
   every site) so the claim is about the shipped corpus, not a hand-picked six.
+  A fourth site, `field` (`r.f = e`, `cs[i].f = e`; the field's width, not the
+  record's), was added with path assignment (docs/ESIR-v0.2.md §1.25): the
+  interpreter, the Rust emitter and the C emitter each charge it, and the parity
+  corpus carries a row that writes a field twice through an element and once on
+  a plain record while writing one nested-array element.
   That sweep is what found the interpreter's own bug: `callFn` carried the
   caller's loop depth into the callee, so every `let` in a function called from
   a loop was charged as a loop-local destruction although each call has a fresh

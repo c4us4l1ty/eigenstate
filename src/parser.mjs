@@ -11,6 +11,9 @@ import { UNIT_SCALE } from './units.mjs';
 // the declared units) rather than being silently read as a unit here.
 const KNOWN_UNITS = new Set(Object.keys(UNIT_SCALE));
 
+/** For the message: the units a literal may be suffixed with, spelled out. */
+const UNIT_LIST = [...KNOWN_UNITS].join(', ');
+
 export class ParseError extends Error {
   constructor(message, line = null, column = null) {
     super(message);
@@ -55,6 +58,26 @@ class Parser {
     return true;
   }
   eat() { return this.toks[this.pos++]; }
+  /**
+   * Inside a literal, a value cannot be followed by an identifier: `[1 degC]`,
+   * `C { T: 2 degC }`. The two things it can be are a missing `,` and a unit
+   * this language does not know — `degC` is not in the table, so the number
+   * parser correctly refused to swallow it and, without this, the reader got
+   * `expected PUNCT ',' but got IDENT 'degC'`. Naming both causes costs one
+   * token of lookahead and keeps the refusal a sentence about units. This is
+   * only checked where a statement *cannot* start (literal element lists), so
+   * `let a: int = 1 b = 2` on one line is unaffected.
+   */
+  noValueFollows() {
+    if (!this.at(TT.IDENT)) return;
+    const name = this.cur().value;
+    throw new ParseError(
+      `'${name}' cannot follow a value here: either a ',' is missing, or '${name}' is a unit this language does not know (known units: ${UNIT_LIST})`,
+      this.cur().line ?? null,
+      this.cur().column ?? null,
+    );
+  }
+
   /** Throw a parse error that names the line, not a character offset. */
   fail(where, t = this.cur()) {
     throw new ParseError(
@@ -885,42 +908,77 @@ class Parser {
           this.fail(`unexpected keyword '${t.value}'`, t);
       }
     }
-    // element assignment: Ident [ expr ] = expr
-    // `==` is a distinct token, so `a[i] == x` never matches this lookahead.
-    if (t.type === TT.IDENT && this.peek(1).type === TT.PUNCT && this.peek(1).value === '[') {
-      let depth = 0;
-      let j = 1;
-      for (; this.pos + j < this.toks.length; j++) {
-        const tk = this.peek(j);
-        if (tk.type === TT.PUNCT && tk.value === '[') depth++;
-        else if (tk.type === TT.PUNCT && tk.value === ']') {
-          depth--;
-          if (depth === 0) break;
-        }
-      }
-      const after = this.peek(j + 1);
-      if (after && after.type === TT.PUNCT && after.value === '=') {
-        const name = this.eat().value;
-        this.eat(); // '['
-        const index = this.parseExpr();
-        this.expectPunct(']');
-        this.expectPunct('=');
+    // Assignment through a path: Ident ( '.' IDENT | '[' expr ']' )* '=' expr.
+    // A path of no steps is a plain rebinding (`x = e`); one index step is
+    // element assignment; a field step or a longer path writes into the storage
+    // the path names (`r.f = e`, `cs[i].f = e`, `m[i][j] = e`). The path form is
+    // tried first and backtracked when no `=` follows it, so a bare `r.f` or
+    // `m[i]` on its own line is still an expression statement.
+    if (t.type === TT.IDENT) {
+      const target = this.parseAssignPath();
+      if (target) {
         const expr = this.parseExpr();
         this.optSemi();
-        return { kind: 'IndexAssign', name, index, expr };
+        if (target.steps.length === 0) return { kind: 'Assign', name: target.name, expr };
+        return { kind: 'PathAssign', name: target.name, steps: target.steps, expr };
       }
-    }
-    // assignment: Ident = expr
-    if (t.type === TT.IDENT && this.peek(1).type === TT.PUNCT && this.peek(1).value === '=') {
-      const name = this.eat().value;
-      this.eat(); // '='
-      const expr = this.parseExpr();
-      this.optSemi();
-      return { kind: 'Assign', name, expr };
     }
     const expr = this.parseExpr();
     this.optSemi();
     return { kind: 'ExprStmt', expr };
+  }
+
+  /**
+   * Parse `Ident ( '.' IDENT | '[' expr ']' )* '='` and consume the `=`.
+   *
+   * Returns null and restores the position when the statement is not an
+   * assignment, so the caller falls through to an expression statement. The
+   * index expressions are parsed by the ordinary expression parser: `a[i]` in a
+   * statement position is the same shape as `a[i]` in a value position, which
+   * is why the old token scan for the matching `]` is gone.
+   */
+  parseAssignPath() {
+    const save = this.pos;
+    const head = this.peek(0);
+    if (!head || head.type !== TT.IDENT) return null;
+    const name = head.value;
+    this.eat();
+    const steps = [];
+    for (;;) {
+      const tok = this.peek(0);
+      if (!tok || tok.type !== TT.PUNCT) break;
+      if (tok.value === '[') {
+        this.eat();
+        const index = this.parseExpr();
+        const close = this.peek(0);
+        if (!close || close.type !== TT.PUNCT || close.value !== ']') {
+          this.pos = save;
+          return null;
+        }
+        this.eat();
+        steps.push({ k: 'index', expr: index });
+        continue;
+      }
+      if (tok.value === '.') {
+        this.eat();
+        const field = this.peek(0);
+        if (!field || field.type !== TT.IDENT) {
+          this.pos = save;
+          return null;
+        }
+        this.eat();
+        steps.push({ k: 'field', name: field.value });
+        continue;
+      }
+      break;
+    }
+    const eq = this.peek(0);
+    if (!eq || eq.type !== TT.PUNCT || eq.value !== '=') {
+      this.pos = save;
+      return null;
+    }
+    this.eat(); // '='
+    return { name, steps };
   }
 
   parseLet() {
@@ -1273,6 +1331,7 @@ class Parser {
       const elements = [];
       while (!this.at(TT.PUNCT, ']') && !this.at(TT.EOF)) {
         elements.push(this.parseExpr());
+        this.noValueFollows();
         if (!this.at(TT.PUNCT, ']')) this.expectPunct(',');
       }
       this.expectPunct(']');
@@ -1289,6 +1348,7 @@ class Parser {
           const fname = this.expect(TT.IDENT).value;
           this.expectPunct(':');
           const expr = this.parseExpr();
+          this.noValueFollows();
           fields.push({ name: fname, expr });
           this.optPunct(',');
         }

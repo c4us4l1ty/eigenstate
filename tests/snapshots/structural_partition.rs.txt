@@ -500,13 +500,13 @@ struct Traversal { work: i64, total: f64, margin: f64 }
 struct EigSpace_partition { cells: i64 }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -516,8 +516,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -547,7 +547,7 @@ fn reference_total() -> f64 {
     let mut i: i64 = 0i64;
     while (i < 36i64) {
         let mut j: i64 = (i + 1i64);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (j < 36i64) {
             total = (total + pair_energy(i, j));
             eig_thermo_charge(0, 64u64);
@@ -590,9 +590,9 @@ fn traverse(cells: i64) -> Traversal {
     let mut i: i64 = 0i64;
     while (i < 36i64) {
         let mut gx: i64 = ((px(i) / s)).floor() as i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         let mut gy: i64 = ((py(i) / s)).floor() as i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         { let __es_i = i; let __es_v = ((gy * cells) + gx); eig_index_set(&mut cell_of, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
         { let __es_i = eig_index_get(&cell_of, i); let __es_v = (eig_index_get(&count, eig_index_get(&cell_of, i)) + 1i64); eig_index_set(&mut count, __es_i, __es_v); }
@@ -631,10 +631,10 @@ fn traverse(cells: i64) -> Traversal {
     let mut ci: i64 = 0i64;
     while (ci < nc) {
         let mut a: i64 = eig_index_get(&start, ci);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (a < eig_index_get(&start, (ci + 1i64))) {
             let mut b: i64 = (a + 1i64);
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (b < eig_index_get(&start, (ci + 1i64))) {
                 total = (total + pair_energy(eig_index_get(&order, a), eig_index_get(&order, b)));
                 eig_thermo_charge(0, 64u64);
@@ -647,18 +647,18 @@ fn traverse(cells: i64) -> Traversal {
             eig_thermo_charge(0, 64u64);
         }
         let mut cj: i64 = (ci + 1i64);
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (cj < nc) {
             work = (work + 1i64);
             eig_thermo_charge(0, 64u64);
             let mut d: f64 = box_distance(ci, cj, cells, s);
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             if (d < 2.0f64) {
                 let mut a2: i64 = eig_index_get(&start, ci);
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 while (a2 < eig_index_get(&start, (ci + 1i64))) {
                     let mut b2: i64 = eig_index_get(&start, cj);
-                    eig_thermo_charge(2, 64u64);
+                    eig_thermo_charge(3, 64u64);
                     while (b2 < eig_index_get(&start, (cj + 1i64))) {
                         total = (total + pair_energy(eig_index_get(&order, a2), eig_index_get(&order, b2)));
                         eig_thermo_charge(0, 64u64);
@@ -672,7 +672,7 @@ fn traverse(cells: i64) -> Traversal {
                 }
             } else {
                 let mut ratio: f64 = (d / 2.0f64);
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 if (ratio < margin) {
                     margin = ratio;
                     eig_thermo_charge(0, 64u64);
@@ -723,6 +723,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -817,7 +821,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"interaction_evaluations\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"structural_partition.es\"},\"lineage\":{\"key\":\"135eb55e9538e363944a0fedfb934c934c40da0adee24754b95c4462a9cbed9d\",\"self\":\"Eigenstate:#14\",\"decl\":\"630301718e6b5bd7ef34258a0c12f7d40e14a7235951853fb2375b4e359dde89\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:exact\",\"digest\":\"5059d8fc539eef5a28d6d7ecd4240b973d15f7c68af21ad67ca04a4a6ff32b65\"},{\"decl\":\"Constraint:safe\",\"digest\":\"e11ee79eea35949365842c0ae440f3b9e2e5c8933e028e2fc627682f75e92186\"},{\"decl\":\"Cost:ops\",\"digest\":\"bb9c276af60c08941463ccb76fa8fa7a51d800e3ff2cb997dc99444ae251f071\"},{\"decl\":\"Eigenstate:#14\",\"digest\":\"630301718e6b5bd7ef34258a0c12f7d40e14a7235951853fb2375b4e359dde89\"},{\"decl\":\"Fn:box_distance\",\"digest\":\"d6c717fdf71d3076d02f8d31fe7be0308d38fd78378e04ad9ccd6a25459b4e37\"},{\"decl\":\"Fn:kernel\",\"digest\":\"2a6cf8df940453c4008a37e976e7843c8be992f58245aadd9f424e16fdba60c8\"},{\"decl\":\"Fn:pair_energy\",\"digest\":\"f0e9e4b27423def10ccd6a14086b9601e1874377b6dce6ebc61f6f996f2b8f38\"},{\"decl\":\"Fn:px\",\"digest\":\"6848a41edc8d66bfcca6159b55d53413b320aad3be56dd0234d5b1fa1e803cc4\"},{\"decl\":\"Fn:py\",\"digest\":\"18b34f8e61ef3365bf86329fa3ecbfe558df3d75d4c4245797c4ec926f7db211\"},{\"decl\":\"Fn:reference_total\",\"digest\":\"59cb44a7cbd4f40361932e35445cfc1db14e7ef11cd159d8ce041902b6c42fac\"},{\"decl\":\"Fn:traverse\",\"digest\":\"ea3da5e431faff359eba313d21c5fafb51341670ebc71db5f45fbb5c0b538828\"},{\"decl\":\"Fn:zero_ints\",\"digest\":\"2611407f784752ab70eae38901f56d0b955a0f7ed497f4717f2c7761251cc167\"},{\"decl\":\"Fn:zero_ints_37\",\"digest\":\"62e61847291c3359bf4f705b33c7f1e6357943b25bc3ff936cbc45a28a591e0d\"},{\"decl\":\"Space:partition\",\"digest\":\"a3cd502d4a1e2b276fbbfa917da97fa95c9672b00d3d05dcc655faa9bae733c2\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"interaction_evaluations\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"structural_partition.es\"},\"lineage\":{\"key\":\"2796f580efb35060039e2c834eaa1bf4d35edcde1da90b64f8dafdb39c7ffa7c\",\"self\":\"Eigenstate:#14\",\"decl\":\"373e822a163d70f0449778581d21e135a1bb15d3df814d0becd099796e06a33b\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:exact\",\"digest\":\"abb0f7d83c2bc8d987bbe44e63395fe6c9ec81d732e07e4ca7da7ce65d67c482\"},{\"decl\":\"Constraint:safe\",\"digest\":\"1dd8567a2731ef97a47665293aefe5710dfbededc226c4b290a58f6b8fb09a94\"},{\"decl\":\"Cost:ops\",\"digest\":\"bb9c276af60c08941463ccb76fa8fa7a51d800e3ff2cb997dc99444ae251f071\"},{\"decl\":\"Eigenstate:#14\",\"digest\":\"373e822a163d70f0449778581d21e135a1bb15d3df814d0becd099796e06a33b\"},{\"decl\":\"Fn:box_distance\",\"digest\":\"d6c717fdf71d3076d02f8d31fe7be0308d38fd78378e04ad9ccd6a25459b4e37\"},{\"decl\":\"Fn:kernel\",\"digest\":\"2a6cf8df940453c4008a37e976e7843c8be992f58245aadd9f424e16fdba60c8\"},{\"decl\":\"Fn:pair_energy\",\"digest\":\"f0e9e4b27423def10ccd6a14086b9601e1874377b6dce6ebc61f6f996f2b8f38\"},{\"decl\":\"Fn:px\",\"digest\":\"6848a41edc8d66bfcca6159b55d53413b320aad3be56dd0234d5b1fa1e803cc4\"},{\"decl\":\"Fn:py\",\"digest\":\"18b34f8e61ef3365bf86329fa3ecbfe558df3d75d4c4245797c4ec926f7db211\"},{\"decl\":\"Fn:reference_total\",\"digest\":\"59cb44a7cbd4f40361932e35445cfc1db14e7ef11cd159d8ce041902b6c42fac\"},{\"decl\":\"Fn:traverse\",\"digest\":\"7525c9d6cd2ce7b83eb63e981499f2ff1b928dd387e086ebadb97775a15bb56c\"},{\"decl\":\"Fn:zero_ints\",\"digest\":\"2611407f784752ab70eae38901f56d0b955a0f7ed497f4717f2c7761251cc167\"},{\"decl\":\"Fn:zero_ints_37\",\"digest\":\"62e61847291c3359bf4f705b33c7f1e6357943b25bc3ff936cbc45a28a591e0d\"},{\"decl\":\"Space:partition\",\"digest\":\"a3cd502d4a1e2b276fbbfa917da97fa95c9672b00d3d05dcc655faa9bae733c2\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

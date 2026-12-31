@@ -6,13 +6,13 @@
 struct EigSpace_locality { tile: &'static str, order: &'static str }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -22,8 +22,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -90,14 +90,14 @@ fn misses(tile: &'static str, order: &'static str) -> i64 {
     let mut bi: i64 = 0i64;
     while (bi < 16i64) {
         let mut bj: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (bj < 16i64) {
             if (order == "ij") {
                 let mut i: i64 = bi;
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 while (i < (bi + th)) {
                     let mut j: i64 = bj;
-                    eig_thermo_charge(2, 64u64);
+                    eig_thermo_charge(3, 64u64);
                     while (j < (bj + tw)) {
                         st = touch(st, ((i * 16i64) + j));
                         eig_thermo_charge(0, 8256u64);
@@ -119,10 +119,10 @@ fn misses(tile: &'static str, order: &'static str) -> i64 {
                 }
             } else {
                 let mut j: i64 = bj;
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 while (j < (bj + tw)) {
                     let mut i: i64 = bi;
-                    eig_thermo_charge(2, 64u64);
+                    eig_thermo_charge(3, 64u64);
                     while (i < (bi + th)) {
                         st = touch(st, ((i * 16i64) + j));
                         eig_thermo_charge(0, 8256u64);
@@ -175,14 +175,14 @@ fn stenciled(tile: &'static str, order: &'static str) -> [i64; 256] {
     let mut bi: i64 = 0i64;
     while (bi < 16i64) {
         let mut bj: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (bj < 16i64) {
             if (order == "ij") {
                 let mut i: i64 = bi;
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 while (i < (bi + th)) {
                     let mut j: i64 = bj;
-                    eig_thermo_charge(2, 64u64);
+                    eig_thermo_charge(3, 64u64);
                     while (j < (bj + tw)) {
                         { let __es_i = ((i * 16i64) + j); let __es_v = stencil_val(i, j); eig_index_set(&mut b, __es_i, __es_v); }
                         eig_thermo_charge(1, 64u64);
@@ -194,10 +194,10 @@ fn stenciled(tile: &'static str, order: &'static str) -> [i64; 256] {
                 }
             } else {
                 let mut j: i64 = bj;
-                eig_thermo_charge(2, 64u64);
+                eig_thermo_charge(3, 64u64);
                 while (j < (bj + tw)) {
                     let mut i: i64 = bi;
-                    eig_thermo_charge(2, 64u64);
+                    eig_thermo_charge(3, 64u64);
                     while (i < (bi + th)) {
                         { let __es_i = ((i * 16i64) + j); let __es_v = stencil_val(i, j); eig_index_set(&mut b, __es_i, __es_v); }
                         eig_thermo_charge(1, 64u64);
@@ -222,7 +222,7 @@ fn reference_checksum() -> i64 {
     let mut i: i64 = 0i64;
     while (i < 16i64) {
         let mut j: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (j < 16i64) {
             { let __es_i = ((i * 16i64) + j); let __es_v = stencil_val(i, j); eig_index_set(&mut b, __es_i, __es_v); }
             eig_thermo_charge(1, 64u64);
@@ -267,6 +267,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -361,7 +365,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"memory.es\"},\"lineage\":{\"key\":\"6b4d4084bfd8a7b460d34a635c6325150945971c497676c14dc3b49c5a67dec3\",\"self\":\"Eigenstate:#15\",\"decl\":\"983cf9708529e3bfd2e56f82909cb497573684e9c775351169c9db291eb675f9\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:correct\",\"digest\":\"3418a68c76457b48080e1d50893c99f71a5e3e70f9618f3d6384fe028dec6797\"},{\"decl\":\"Constraint:miss_budget\",\"digest\":\"f322652d93a9839a724d7f2e58623253894b4a666fad33e6de215b9c9235fe8b\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#15\",\"digest\":\"983cf9708529e3bfd2e56f82909cb497573684e9c775351169c9db291eb675f9\"},{\"decl\":\"Fn:aval\",\"digest\":\"d2cdaad64509eda657a850c7f88fe4a11ba286ac57232196276e761eea40f5b6\"},{\"decl\":\"Fn:clamp16\",\"digest\":\"67eb28f879baaac37cfec45a4b05468401c2487f8adfb84dd51a64b2ac677e91\"},{\"decl\":\"Fn:fresh_cache\",\"digest\":\"2758d16f9a40e6a1735065f1047568a3ec77a7e67b06cf604474c0c6708e3fb6\"},{\"decl\":\"Fn:misses\",\"digest\":\"9a639653f0c2b672bb72f319986188975b3a7cf801cc539b6f28d5a1fb2d4a56\"},{\"decl\":\"Fn:reference_checksum\",\"digest\":\"0e777e052e16ae3ddb063cd5bca3a4f3285282e938a0c4782880fed9d41421c6\"},{\"decl\":\"Fn:stencil_sum\",\"digest\":\"b5bac54f88308f5e0db162d636dea40815d472fd4aa95134e876530ae50808de\"},{\"decl\":\"Fn:stencil_val\",\"digest\":\"948b45666eb65f49cb720abb7da0118f5945f64ecadf39461ee95218d9f6e25f\"},{\"decl\":\"Fn:stenciled\",\"digest\":\"adecae30bd53aabc60d968124c338ec9ce102a8300078808efc02cd8da3082c4\"},{\"decl\":\"Fn:tile_h_of\",\"digest\":\"f3bc0aa7a167c77e52bcb6f41ae923f742e88b8a76b0f8e1e2cc2400f4f64f95\"},{\"decl\":\"Fn:tile_w_of\",\"digest\":\"46a19feac810d8ce88cda83c8aa63fe27129de1ac06689d69bc2df3499b6660f\"},{\"decl\":\"Fn:touch\",\"digest\":\"eb123eb4ae8514383b5105049a32101734d87b873c03a4ce5880381364c1ba62\"},{\"decl\":\"Space:locality\",\"digest\":\"5cd13342d6035a9878813322a88778913d01c7e08344553aa7277e4dbcf597fe\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"memory.es\"},\"lineage\":{\"key\":\"a9f04caa5da8a29e365efc0c8359891e76e18cd6579cc0405fcc4a66339b4e06\",\"self\":\"Eigenstate:#15\",\"decl\":\"a2c31cfc4e2f0f9501280cf63926a717081a618e1a47f3440a796f9ac3a777c3\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:correct\",\"digest\":\"4981a609823fe292ba4a8a3f5cf7801fd64482c7f9946ef1161bc583f3b66821\"},{\"decl\":\"Constraint:miss_budget\",\"digest\":\"fbed1331121e160fb434267b8616d977dedb4b2e99e2df24c25b15b1a987cc84\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#15\",\"digest\":\"a2c31cfc4e2f0f9501280cf63926a717081a618e1a47f3440a796f9ac3a777c3\"},{\"decl\":\"Fn:aval\",\"digest\":\"d2cdaad64509eda657a850c7f88fe4a11ba286ac57232196276e761eea40f5b6\"},{\"decl\":\"Fn:clamp16\",\"digest\":\"67eb28f879baaac37cfec45a4b05468401c2487f8adfb84dd51a64b2ac677e91\"},{\"decl\":\"Fn:fresh_cache\",\"digest\":\"2758d16f9a40e6a1735065f1047568a3ec77a7e67b06cf604474c0c6708e3fb6\"},{\"decl\":\"Fn:misses\",\"digest\":\"92122104db2a00244404d4846bb66337602a060b36c244b0f0269e2a66d70d21\"},{\"decl\":\"Fn:reference_checksum\",\"digest\":\"cef44b3d504342359ffe36e7e67be8e8c8939cf0f680b1c6ca0baed32a017ec3\"},{\"decl\":\"Fn:stencil_sum\",\"digest\":\"b5bac54f88308f5e0db162d636dea40815d472fd4aa95134e876530ae50808de\"},{\"decl\":\"Fn:stencil_val\",\"digest\":\"948b45666eb65f49cb720abb7da0118f5945f64ecadf39461ee95218d9f6e25f\"},{\"decl\":\"Fn:stenciled\",\"digest\":\"f85b4405f8e082c8994b8e14a71186888456cbb5f49005e2ab8baf8e47e63962\"},{\"decl\":\"Fn:tile_h_of\",\"digest\":\"f3bc0aa7a167c77e52bcb6f41ae923f742e88b8a76b0f8e1e2cc2400f4f64f95\"},{\"decl\":\"Fn:tile_w_of\",\"digest\":\"46a19feac810d8ce88cda83c8aa63fe27129de1ac06689d69bc2df3499b6660f\"},{\"decl\":\"Fn:touch\",\"digest\":\"ff6c896f722675a04c701ad769b51e68686ea2b4ee9594feb44db52fcab69af4\"},{\"decl\":\"Space:locality\",\"digest\":\"5cd13342d6035a9878813322a88778913d01c7e08344553aa7277e4dbcf597fe\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

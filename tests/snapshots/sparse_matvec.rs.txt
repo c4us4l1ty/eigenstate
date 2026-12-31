@@ -6,13 +6,13 @@
 struct EigSpace_blocking { rows: &'static str }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -22,8 +22,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -44,7 +44,7 @@ fn y_dense() -> [i64; 4] {
     let mut i: i64 = 0i64;
     while (i < 4i64) {
         let mut j: i64 = 0i64;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (j < 4i64) {
             { let __es_i = i; let __es_v = (eig_index_get(&y, i) + (eig_index_get(&dense, ((i * 4i64) + j)) * eig_index_get(&x, j))); eig_index_set(&mut y, __es_i, __es_v); }
             eig_thermo_charge(1, 64u64);
@@ -67,10 +67,10 @@ fn y_csr(rows: &'static str) -> [i64; 4] {
     let mut ii: i64 = 0i64;
     while (ii < 4i64) {
         let mut i: i64 = ii;
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         while (i < (ii + rs)) {
             let mut k: i64 = eig_index_get(&row_ptr, i);
-            eig_thermo_charge(2, 64u64);
+            eig_thermo_charge(3, 64u64);
             while (k < eig_index_get(&row_ptr, (i + 1i64))) {
                 { let __es_i = i; let __es_v = (eig_index_get(&y, i) + (eig_index_get(&val, k) * eig_index_get(&x, eig_index_get(&col, k)))); eig_index_set(&mut y, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
@@ -137,6 +137,10 @@ fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize] = v;
+}
+fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
+    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    &mut a[i as usize]
 }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
@@ -228,7 +232,7 @@ fn main() {
         js.push_str(&result.len().to_string());
         js.push_str(",\"reuse\":{\"enabled\":false,\"hits\":0,\"misses\":0,\"evaluations\":0,\"constraints\":{}}");
         js.push(',');
-        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"sparse_matvec.es\"},\"lineage\":{\"key\":\"09e2bf6ec9fe571c4dfb749295acde459339a7c120ae4f8a2878e59031947939\",\"self\":\"Eigenstate:#8\",\"decl\":\"fb2f32c4cbf92d2c80aa6bd0b3b9262bed939eb5764e5563d9ab2c57add5a92d\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:correct\",\"digest\":\"940cf2e239ebe9a7a742626496fe8832dfd6edebe18934d268b092039690c07c\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#8\",\"digest\":\"fb2f32c4cbf92d2c80aa6bd0b3b9262bed939eb5764e5563d9ab2c57add5a92d\"},{\"decl\":\"Fn:block_size\",\"digest\":\"cae3f88589645d311446e0c0da9ffdcb974846f04a8eee44feb0d4118db6ec03\"},{\"decl\":\"Fn:checksum\",\"digest\":\"bf48052995363a3d28bd0ef6cf8285a9a0b3b8c5d1914481704810d544e0cd03\"},{\"decl\":\"Fn:work\",\"digest\":\"cba36f668717d7a707ca9ed996bca0b64a9b53dc3d3511bc4c5198a294a6f14f\"},{\"decl\":\"Fn:y_csr\",\"digest\":\"29ad58bdd2542f7e874048328ea0fb21097f0bd256cc319b16e90611bad2a38e\"},{\"decl\":\"Fn:y_dense\",\"digest\":\"eb94b802dd89e458fde1f846079eed0097f8ebe24887045230b27f7f53ad7b7d\"},{\"decl\":\"Space:blocking\",\"digest\":\"809d6d053280dce26e0e56e050dba41cc0d2438a21578cd4b32a500344d45e7c\"}]}");
+        js.push_str("\"strategy\":\"grid\",\"guarantee\":\"optimal_over_sampled_points\",\"sample\":null,\"cost_model\":{\"name\":\"ops\",\"unit\":\"abstract_ops\",\"calibration\":\"none\"},\"provenance\":{\"backend\":\"native\",\"esir\":\"<version>\",\"resolution\":16,\"profile\":null,\"source\":\"sparse_matvec.es\"},\"lineage\":{\"key\":\"2575771cd0e016c56a85eeb9666026c90ad326bd424ae63019e181a8c8d03898\",\"self\":\"Eigenstate:#8\",\"decl\":\"04e96bb7bf3f3f21d84bb247ffd613fc76f4fff6db2ea6066d02b2be06acaca6\",\"resolution\":16,\"tool\":{\"version\":\"<version>\",\"esir\":\"v0.2.0\",\"lineage\":1},\"closure\":[{\"decl\":\"Constraint:correct\",\"digest\":\"1dd8da810a1a93e2f72cb5291bc631205f478013bce622b640fb58d8fed3af40\"},{\"decl\":\"Cost:ops\",\"digest\":\"ed6b67b2ed1d07b09932d21a5ff2d75cf1468c5cfdceed2781576215f9e161bc\"},{\"decl\":\"Eigenstate:#8\",\"digest\":\"04e96bb7bf3f3f21d84bb247ffd613fc76f4fff6db2ea6066d02b2be06acaca6\"},{\"decl\":\"Fn:block_size\",\"digest\":\"cae3f88589645d311446e0c0da9ffdcb974846f04a8eee44feb0d4118db6ec03\"},{\"decl\":\"Fn:checksum\",\"digest\":\"bf48052995363a3d28bd0ef6cf8285a9a0b3b8c5d1914481704810d544e0cd03\"},{\"decl\":\"Fn:work\",\"digest\":\"cba36f668717d7a707ca9ed996bca0b64a9b53dc3d3511bc4c5198a294a6f14f\"},{\"decl\":\"Fn:y_csr\",\"digest\":\"c82fb490deccc82d1b02438b0aaa13e4103f1501b14535d2c01397d7aa361731\"},{\"decl\":\"Fn:y_dense\",\"digest\":\"fa67b795719700035f0eb6f9cdc8bd084bee6c285de70badeef06d74e0e0d0d8\"},{\"decl\":\"Space:blocking\",\"digest\":\"809d6d053280dce26e0e56e050dba41cc0d2438a21578cd4b32a500344d45e7c\"}]}");
         js.push_str(",\"eigenstates\":[");
         for (i, (cfg, values)) in result.iter().enumerate() {
             if i > 0 { js.push(','); }

@@ -497,13 +497,13 @@ pub fn cos(x: f64) -> f64 {
 struct State { x: f64, y: f64, vx: f64, vy: f64 }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 7]> = std::cell::Cell::new([0; 7]);
+    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 6 { v[6] += 1; } else {
-            v[site] += bits; v[site + 3] += 1;
+        if site == 8 { v[8] += 1; } else {
+            v[site] += bits; v[site + 4] += 1;
         }
         c.set(v);
     });
@@ -513,8 +513,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2], v[3], v[4], v[5], v[6]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
     });
 }
 
@@ -548,7 +548,7 @@ fn kepler_eccentric_anomaly(m: f64, e: f64) -> f64 {
     let mut done: bool = false;
     while !(done) {
         let mut delta: f64 = (((ecc_anom - (e * eig_fdlibm::sin(ecc_anom))) - m) / (1.0f64 - (e * eig_fdlibm::cos(ecc_anom))));
-        eig_thermo_charge(2, 64u64);
+        eig_thermo_charge(3, 64u64);
         ecc_anom = (ecc_anom - delta);
         eig_thermo_charge(0, 64u64);
         iterations = (iterations + 1i64);
