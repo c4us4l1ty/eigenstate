@@ -203,7 +203,20 @@ A search names its algorithm with \`strategy grid\` (default),
 \`strategy subsample 64\`, or \`strategy certify <tolerance> [budget]\`, and the
 guarantee follows from the name. \`mode one\` with two objectives is a checker
 error; \`mode pareto\` is how you keep a trade-off instead of collapsing it.
-Objectives must be finite: a NaN or infinite objective is refused.`,
+Objectives must be finite: a NaN or infinite objective is refused.
+
+Two reuse mechanisms are on by default, and both report counters rather than
+claiming a speedup. Constraint reuse (\`reuse\` in the record) skips a whole
+predicate whose configuration reads are unchanged. Node-level memoization
+(\`nodeReuse\`) reuses a pure scalar *subexpression*: one whose configuration
+reads are a subset of the space's, or the same expression named twice in one
+search. The measured result matters for what to expect: across seventeen
+workloads the median reduction is 1.00x, because a real cost model reads every
+design variable, so its subterms differ in every configuration. The reuse that
+shows up in real programs is mostly *within* one configuration — the Pareto
+example's two objectives share a term and drop 183,967 nodes to 107,519.
+\`--no-node-memo\` turns it off; \`compile\` refuses that flag, because a
+compiled search evaluates each node once by construction.`,
   },
 
   strategies: {

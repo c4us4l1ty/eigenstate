@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
 // Subcommands: run · check · solve · compile · esir · lineage · candidate · promote · rollback · verify
-//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
 //   eigenstate check <file.es>
-//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+//   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
 //   eigenstate lineage <file.es> [--json]
 //   eigenstate compile <file.es> [--backend rust|c] [--out <binary>]
 //                             [--resolution N] [--emit-rust <path.rs>] [--constraint-reuse|--no-constraint-reuse]
@@ -81,14 +81,19 @@ function usage() {
   console.log(`Eigenstate v0.2.0
 
 Usage:
-  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
      Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
      Parse and statically check (types, dimensions, names) without running.
-  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
+  eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
      Check, then run the eigenstate design-space searches. Constraint reuse is
      enabled by default; --constraint-reuse selects it explicitly and
-     --no-constraint-reuse disables it in every backend. With --cache, a
+     --no-constraint-reuse disables it in every backend. Node-level memoization
+     (src/node-memo.mjs) is also on by default and is interpreter-only: it
+     reuses a pure scalar subexpression whose configuration reads are a subset
+     of the space's, and reports the reuse in the search's nodeReuse block.
+     --no-node-memo disables it; compile refuses the flag rather than imply a
+     native mechanism that does not exist. With --cache, a
      search is reused only when the digest of its whole dependency closure is
      unchanged (src/cache.mjs); otherwise the report names what changed.
   eigenstate compile <file.es> [--backend rust|c] [--profile default|strip|lto|abort|small] [--out <binary>] [--resolution N] [--evidence full|none|on-request] [--emit-rust <path.rs>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse]
@@ -191,6 +196,8 @@ function parseFlags(args) {
     else if (a === '--reason') { flags.reason = args[++i]; }
     else if (a === '--no-constraint-reuse') { flags.constraintReuse = false; }
     else if (a === '--constraint-reuse') { flags.constraintReuse = true; }
+    else if (a === '--no-node-memo') { flags.nodeMemo = false; }
+    else if (a === '--node-memo') { flags.nodeMemo = true; }
     else files.push(a);
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
@@ -293,6 +300,7 @@ async function runCmd(args) {
       storeDir: flags.store || null,
       cache: flags.cache || null,
       constraintReuse: flags.constraintReuse,
+      nodeMemo: flags.nodeMemo,
     });
   } catch (e) {
     if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
@@ -697,6 +705,7 @@ async function solveCmd(args) {
       storeDir: flags.store || null,
       cache: flags.cache || null,
       constraintReuse: flags.constraintReuse,
+      nodeMemo: flags.nodeMemo,
     });
   } catch (e) {
     if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
@@ -835,6 +844,14 @@ async function measureCmd(args) {
 async function compileCmd(args) {
   const { flags, files } = parseFlags(args);
   if (!files[0]) { console.error('compile: missing <file.es>'); process.exit(1); }
+  // The node-level memo (src/node-memo.mjs) is an interpreter mechanism: a
+  // compiled search evaluates each expression node once because the code is
+  // straight-line. Accepting the flag here would imply native parity that does
+  // not exist, so it is refused rather than ignored.
+  if (flags.nodeMemo === false) {
+    console.error('compile: --no-node-memo applies to the interpreter; the compiled backends evaluate each node once by construction');
+    process.exit(1);
+  }
   let descriptor;
   try { descriptor = backendByName(flags.backend); }
   catch (e) { console.error(`compile: ${e.message}`); process.exit(1); }

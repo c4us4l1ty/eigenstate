@@ -8,7 +8,7 @@ import { foldConstant } from './fold.mjs';
 import { thermoReport } from './thermo.mjs';
 import { buildLineage, closureBlock, evidenceLineage, searchKey, searchParts } from './lineage.mjs';
 import { openCache } from './cache.mjs';
-import { analyzeProgramReuse } from './constraint-reuse.mjs';
+import { analyzeProgramReuse, analyzeFunctionPurity } from './constraint-reuse.mjs';
 import { mkdirSync, readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -75,6 +75,27 @@ function validConstraintResult(result, name, origin, checkCount) {
     && result.allSatisfied === result.checks.every((check) => check.satisfied));
 }
 
+function validNodeReuseRecord(record) {
+  if (!record || typeof record !== 'object') return false;
+  if (typeof record.enabled !== 'boolean') return false;
+  for (const field of ['eligible', 'hits', 'misses', 'evaluations']) {
+    if (!Number.isSafeInteger(record[field]) || record[field] < 0) return false;
+  }
+  // An evaluation is a miss that stored nothing, so the two are the same count
+  // (a store may be skipped for an object value, but the evaluation happened).
+  return record.evaluations === record.misses;
+}
+
+/**
+ * A cache entry written before node-level memoization existed has no
+ * `nodeReuse` block, and reusing it under a memo-enabled run would report work
+ * through a field that is not there. Entries written by a memo-disabled run live
+ * under their own key, so this only has to catch history.
+ */
+function hasNodeReuseEvidence(result) {
+  return Boolean(result) && validNodeReuseRecord(result.nodeReuse);
+}
+
 function hasConstraintReuseEvidence(result, decl, rt) {
   // This validator is for interpreter declaration-cache entries. Native
   // records use the same search-level counters but print constraint_results
@@ -115,6 +136,10 @@ export async function evaluateProgram(ast, options = {}) {
   // Constraint reuse is a per-program dependency analysis. It is deliberately
   // separate from the optional declaration cache below and from @derive Memo.
   rt.constraintReuse = analyzeProgramReuse(ast.decls);
+  // The same analysis answers a different question for the node-level memo:
+  // may this *call* be evaluated once and reused? A different projection of one
+  // walk, so the two cannot disagree about what "pure" means.
+  rt.functionPurity = analyzeFunctionPurity(ast.decls);
   const report = {
     language: 'eigenstate',
     version: '0.2.0',
@@ -343,14 +368,22 @@ export async function evaluateProgram(ast, options = {}) {
         // opt-out must not hit an entry computed with reuse enabled (or vice
         // versa). Keep the source lineage key in the result unchanged; only
         // the cache filename gets an execution-mode namespace.
-        const cacheKey = options.constraintReuse === false
-          ? `${key}-constraint-reuse-disabled`
-          : key;
+        const cacheKey = [
+          options.constraintReuse === false ? `${key}-constraint-reuse-disabled` : key,
+          options.nodeMemo === false ? 'node-memo-disabled' : null,
+        ].filter(Boolean).join('-');
         let found = cache.lookup({ key: cacheKey, search: search.id, parts });
         if (found.hit && !hasConstraintReuseEvidence(found.result, decl, rt)) {
           found = {
             hit: false,
             reason: 'cache entry predates constraint-reuse evidence',
+            previous: found.entry,
+          };
+        }
+        if (found.hit && options.nodeMemo !== false && !hasNodeReuseEvidence(found.result)) {
+          found = {
+            hit: false,
+            reason: 'cache entry predates node-memo evidence',
             previous: found.entry,
           };
         }
@@ -375,6 +408,7 @@ export async function evaluateProgram(ast, options = {}) {
           source: options.source ?? null,
           lineage: evidence,
           constraintReuse: options.constraintReuse,
+          nodeMemo: options.nodeMemo,
           excludeBoxes: narrowed ? options.excludeBoxes : undefined,
         });
         cache.store({ key: cacheKey, search: search.id, parts, result: res });
@@ -390,6 +424,7 @@ export async function evaluateProgram(ast, options = {}) {
         source: options.source ?? null,
         lineage: evidence,
         constraintReuse: options.constraintReuse,
+        nodeMemo: options.nodeMemo,
         excludeBoxes: narrowed ? options.excludeBoxes : undefined,
       });
       if (countEvaluatedNodes) res.evaluation = evaluationSnapshot(rt.evaluationStats);

@@ -18,6 +18,7 @@ import { ESIR_VERSION } from './esir.mjs';
 import { foldConstant } from './fold.mjs';
 import { effectiveBudget, budgetMessage } from './budget.mjs';
 import { analyzeProgramReuse, constraintReusePlan } from './constraint-reuse.mjs';
+import { planForSearch } from './node-memo.mjs';
 import { encodeAstPredicate, hc4Box, HC4_ROUNDS } from './hc4.mjs';
 import { inAnyRefutedBox } from './cegis.mjs';
 
@@ -628,6 +629,19 @@ export async function solveEigenstate(decl, rt, options = {}) {
   }
   if (profileValues) env.profile = profileValues;
 
+  // I2 slice 2 (src/node-memo.mjs): a search is the scope in which a pure,
+  // scalar subexpression has one value per assignment of the configuration
+  // fields it reads, so it can be computed once and reused by every
+  // configuration that agrees on those fields. `begin` resets the cache: a new
+  // search may name different fields, so a cache carried over would key on
+  // names that mean something else.
+  //
+  // No try/finally: a search that throws (an exhausted budget) aborts the run,
+  // and the memo is inert outside a search anyway — `evalExpr` only consults it
+  // when the environment carries `cfg`, and only for nodes this plan chose.
+  // Every search calls `begin` again, which clears the cache and the counters.
+  rt.nodeMemo.begin(options.nodeMemo !== false ? planForSearch(decl, rt, space) : null);
+
   let grid = null;
   let consideredCount = 0;
   const admissible = [];
@@ -865,6 +879,10 @@ export async function solveEigenstate(decl, rt, options = {}) {
     classification: Object.fromEntries((decl.subjectTo || []).map((n) => [n, 'runtime_check'])),
   })));
 
+  // I2 slice 2: read the counters before the memo is disarmed for this search.
+  const nodeReuse = rt.nodeMemo.report();
+  rt.nodeMemo.end();
+
   return {
     space: decl.space,
     profile: decl.profile || null,
@@ -886,6 +904,11 @@ export async function solveEigenstate(decl, rt, options = {}) {
     sample,
     certified,
     reuse: reuseStats,
+    // I2 slice 2: subexpression reuse. Separate from `reuse` (which is the
+    // constraint-level cache of slice 1) because the two are different
+    // questions: `reuse` says a whole predicate was not re-evaluated, this says
+    // a shared subtree inside a predicate or objective was not.
+    nodeReuse,
     // CEGIS narrowing (F5): null unless refuted boxes were applied to this
     // search; the boxes themselves are recorded so the exclusion is auditable
     // against the law that refuted them. Absent from the native record —
