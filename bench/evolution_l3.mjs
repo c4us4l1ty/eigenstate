@@ -40,7 +40,7 @@
 import { indexWorkTable } from '../src/structural.mjs';
 import { recordDigest } from '../src/promotion.mjs';
 import {
-  META_FORMAT, MetaConstraintError, ORDERINGS, contractDigest, describeOrdering,
+  META_FORMAT, MetaConstraintError, OBJECTIVES, ORDERINGS, contractDigest, describeOrdering,
   guardContractChange, openMetaConstraint, orderRows,
 } from '../src/meta.mjs';
 import {
@@ -145,7 +145,7 @@ export function runL3({ execute = true } = {}) {
     { case: 'no-meta-constraint', meta: null, proposal: ADMITTED_CHANGE },
     { case: 'frozen-seeds', meta: META_SPEC, proposal: { field: 'seeds', to: ['index:b64'] } },
     { case: 'frozen-admission-rule', meta: META_SPEC, proposal: { field: 'admission_rule', to: 'always_admit' } },
-    { case: 'field-not-permitted', meta: META_SPEC, proposal: { field: 'objective', to: 'counted_work_plus_setup' } },
+    { case: 'field-not-permitted', meta: META_SPEC, proposal: { field: 'objective', to: 'counted_work' } },
     { case: 'ordering-not-shipped', meta: META_SPEC, proposal: { field: 'fitness_ordering', to: { kind: 'cheapest_by_hand' } } },
     { case: 'widened-at-open', meta: widenedSpec, proposal: ADMITTED_CHANGE },
     { case: 'unknown-invariant-at-open', meta: unknownInvariantSpec, proposal: ADMITTED_CHANGE },
@@ -284,6 +284,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
     console.log(`\nadmissible set unchanged: ${report.admissibleSet.unchanged} (${report.admissibleSet.count} candidates, digest ${report.admissibleSet.digest.slice(0, 12)}…)`);
     console.log(`contract digest after ${report.refusals.length} refusals: ${report.contractDigestAfterRefusals.slice(0, 12)}… (unchanged: ${report.contractDigestAfterRefusals === report.contract.digest})`);
-    console.log(`\nreport ${recordDigest(report).slice(0, 12)}… (orderings shipped: ${Object.keys(ORDERINGS).join(', ')})`);
+    console.log(`\nreport ${recordDigest(report).slice(0, 12)}… (orderings shipped: ${Object.keys(ORDERINGS).join(', ')}; objectives shipped: ${Object.keys(OBJECTIVES).join(', ')})`);
   }
 }

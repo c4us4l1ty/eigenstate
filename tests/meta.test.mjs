@@ -23,8 +23,8 @@ import assert from 'node:assert/strict';
 import { recordDigest } from '../src/promotion.mjs';
 import {
   CHANGE_FORMAT, FROZEN_FIELDS, GATED_FIELDS, INVARIANTS, META_FORMAT, MetaConstraintError,
-  ORDERINGS, applyContractChange, contractDigest, describeOrdering, guardContractChange,
-  openMetaConstraint, orderRows,
+  OBJECTIVES, ORDERINGS, applyContractChange, contractDigest, describeOrdering,
+  guardContractChange, openMetaConstraint, orderRows,
 } from '../src/meta.mjs';
 import {
   ADMITTED_CHANGE, META_SPEC, REPORT_FORMAT, landscapeRows, runL3,
@@ -107,22 +107,44 @@ test('L3 gate: the seeds and the admission rule are frozen with or without a doc
 });
 
 test('L3 gate: a field the document does not permit is refused, and so is one nobody knows', () => {
-  refuses(() => guardContractChange({ meta: META_SPEC, opened: asOpened, contract: CONTRACT, proposal: change('objective', 'counted_work_plus_setup'), rows }),
+  refuses(() => guardContractChange({ meta: META_SPEC, opened: asOpened, contract: CONTRACT, proposal: change('objective', 'counted_work'), rows }),
     'meta-not-permitted', "does not permit changing 'objective'");
   refuses(() => guardContractChange({ meta: META_SPEC, opened: asOpened, contract: CONTRACT, proposal: change('open_ending', true), rows }),
     'meta-unknown-field', 'not a field the gate knows');
-  // A meta-constraint that does permit `objective` really does license it.
+  // A meta-constraint that does permit `objective` really does license a
+  // *shipped* one — here a no-op, because one objective is what this repository
+  // computes, and a license is not an invitation to invent a quantity.
   const objectiveMeta = { ...META_SPEC, name: 'objective-only', permits: ['objective'], invariants: [] };
   const objectiveOpened = openMetaConstraint(objectiveMeta);
   const { contract } = guardContractChange({
     meta: objectiveMeta,
     opened: { digest: objectiveOpened.digest, version: objectiveOpened.version },
     contract: CONTRACT,
-    proposal: change('objective', 'counted_work_plus_setup'),
+    proposal: change('objective', 'counted_work'),
     rows,
   });
-  assert.equal(contract.objective, 'counted_work_plus_setup');
+  assert.equal(contract.objective, 'counted_work');
   assert.equal(contract.fitness_ordering.kind, 'ascending_work');
+});
+
+test('L3 gate: objectives are shipped code too, and vocabulary sits above permission', () => {
+  assert.deepEqual(Object.keys(OBJECTIVES), ['counted_work']);
+  assert.equal(OBJECTIVES.counted_work.unit, 'counted_operations');
+  // Not shipped: refused even by a document that permits the field.
+  const permissive = { ...META_SPEC, name: 'anything-goes', permits: ['objective', 'fitness_ordering'], invariants: [] };
+  const openedPermissive = openMetaConstraint(permissive);
+  refuses(() => guardContractChange({
+    meta: permissive,
+    opened: { digest: openedPermissive.digest, version: openedPermissive.version },
+    contract: CONTRACT,
+    proposal: change('objective', 'counted_work_with_exploration'),
+    rows,
+  }), 'meta-unknown-objective', 'is not shipped');
+  // And the refusal does not depend on which document is in force.
+  refuses(() => guardContractChange({
+    meta: META_SPEC, opened: asOpened, contract: CONTRACT,
+    proposal: change('objective', 'counted_work_with_exploration'), rows,
+  }), 'meta-unknown-objective', 'the gate knows only counted_work');
 });
 
 test('L3 gate: orderings are shipped code, so a named-but-unknown order is refused, not interpreted', () => {
