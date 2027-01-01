@@ -1035,6 +1035,9 @@ export function compileRust(ast, options = {}) {
     lines.push('    let text = format!("{}|{}|{}|{}", prev, namehex, tag, payload);');
     lines.push('    format!("{:08x}", eig_fnv1a32(&text))');
     lines.push('}');
+    lines.push('fn eig_store_is_digest(s: &str) -> bool {');
+    lines.push('    s.len() == 8 && s.bytes().all(|b| (b as char).is_ascii_digit() || ((b as char) >= \'a\' && (b as char) <= \'f\'))');
+    lines.push('}');
     lines.push('fn eig_store_fail(msg: &str) -> ! { eprintln!("{}", msg); std::process::exit(1); }');
     lines.push('fn eig_store_verify(name: &str, lines: &[String]) -> (usize, String) {');
     lines.push('    let mut prev = "--------".to_string();');
@@ -1042,7 +1045,17 @@ export function compileRust(ast, options = {}) {
     lines.push('    let mut count = 0usize;');
     lines.push('    for (i, line) in lines.iter().enumerate() {');
     lines.push('        let parts: Vec<&str> = line.trim().split(\' \').collect();');
-    lines.push('        if parts.len() != 5 { eig_store_fail(&format!("store \'{}\': unreadable record at record {}", name, i + 1)); }');
+    // Shape first: a line that is not a record at all is `unreadable`, and only a
+    // well-formed record can be judged edited or unlinked. `src/store.mjs`'s
+    // `parseLine` is the rule, and the C backend validates the same three fields —
+    // before this the two binaries disagreed about a line whose digest was not
+    // eight lowercase hex digits ("an edit" here, "unreadable" in the interpreter).
+    lines.push('        if parts.len() != 5');
+    lines.push('            || !eig_store_is_digest(parts[0])');
+    lines.push('            || (parts[1] != "--------" && !eig_store_is_digest(parts[1]))');
+    lines.push('            || !(parts[3] == "int" || parts[3] == "bool" || parts[3] == "str") {');
+    lines.push('            eig_store_fail(&format!("store \'{}\': unreadable record at record {}", name, i + 1));');
+    lines.push('        }');
     lines.push('        let (digest, p, namehex, tag, payload) = (parts[0], parts[1], parts[2].to_lowercase(), parts[3], parts[4]);');
     lines.push('        if p != prev { eig_store_fail(&format!("store \'{}\': the chain does not link (record {} follows \'{}\', not \'{}\') at record {}", name, i + 1, prev, p, i + 1)); }');
     lines.push('        if eig_store_digest(p, &namehex, tag, payload) != digest { eig_store_fail(&format!("store \'{}\': an edit was detected at record {}", name, i + 1)); }');

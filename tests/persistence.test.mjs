@@ -1,9 +1,17 @@
-// The store: one chain rule, two engines, one file.
+// The store: one chain rule, three engines, one file.
 //
 // Until this slice `store` was `registered`, and the reason was specific: the
 // chain lived in `src/program.mjs` as JavaScript over JSON, so the emitted
 // binary could not compute it and the backend refused `store` by name. One
 // engine enforcing what the other refuses is not enforcement.
+//
+// Three engines now: the C backend carries `src/store.mjs`'s chain as the Rust
+// backend does (`src/codegen/c_store.mjs`), so every claim below is made of the
+// interpreter, the Rust binary **and** the C binary. The port is also what made
+// two divergences visible, both fixed here: a failed binding used to report the
+// sentence and carry on in the interpreter (printing output the binaries never
+// print), and a line whose digest was not eight lowercase hex digits was "an
+// edit" in Rust and "unreadable" in the interpreter.
 //
 // What is tested here is therefore the parity itself, on the one surface where
 // a chain is observable (the head digest `replay` returns and the log file both
@@ -31,12 +39,16 @@ import { checkProgram } from '../src/check.mjs';
 import { buildEsir } from '../src/esir.mjs';
 import { digestOf, encodeRecord, verifyLines, GENESIS, headAsInt } from '../src/store.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
-import { compileNative, detectRustc } from '../src/codegen/native.mjs';
+import { compileC as emitC } from '../src/codegen/c.mjs';
+import {
+  compileC as buildC, compileNative, detectCc, detectRustc,
+} from '../src/codegen/native.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(ROOT, 'bin', 'eigenstate.mjs');
 const work = mkdtempSync(join(tmpdir(), 'es-store-'));
 const toolchain = detectRustc();
+const cc = detectCc();
 
 const PROGRAM = `store log chained {
   record x = 1
@@ -58,9 +70,50 @@ function run(file, extra = []) {
   return spawnSync(process.execPath, [CLI, 'run', file, '--quiet', ...extra], { encoding: 'utf8' });
 }
 
-function buildNative(name, src, extra = []) {
+function buildNative(name, src, extra = {}) {
   const rust = compileRust(parse(src), { source: name, ...extra });
   return compileNative(rust, { out: join(work, name) }).binary;
+}
+
+/** The same program through the C backend, with the same `--store` directory. */
+function buildCBinary(name, src, extra = {}) {
+  const c = emitC(parse(src), { source: name, ...extra });
+  return buildC(c, { out: join(work, `${name}-c`) }).binary;
+}
+
+/**
+ * Every run this file compares, in one table: the interpreter through the CLI
+ * (which is what a reader runs) and each backend's binary. `storeFor(engine)`
+ * names the directory that engine's store is opened on — the binaries bake it in
+ * at compile time, exactly as `--store` does for the interpreter and for Rust.
+ */
+function engines(name, src, storeFor = null) {
+  const dirOf = (engine) => (storeFor ? storeFor(engine) : null);
+  const interpArgs = [CLI, 'run', write(name, src), '--quiet'];
+  if (storeFor) interpArgs.push('--store', dirOf('interpreter'));
+  const list = [{ engine: 'interpreter', storeDir: dirOf('interpreter'), cmd: [process.execPath, interpArgs] }];
+  if (toolchain) {
+    const dir = dirOf('rust');
+    list.push({
+      engine: 'rust',
+      storeDir: dir,
+      cmd: [buildNative(`${name}-bin-rust`, src, dir ? { storeDir: dir } : {}), []],
+    });
+  }
+  if (cc) {
+    const dir = dirOf('c');
+    list.push({
+      engine: 'c',
+      storeDir: dir,
+      cmd: [buildCBinary(`${name}-bin-c`, src, dir ? { storeDir: dir } : {}), []],
+    });
+  }
+  return list;
+}
+
+function runEngine(entry) {
+  const [cmd, args] = entry.cmd;
+  return spawnSync(cmd, args, { encoding: 'utf8' });
 }
 
 const readLog = (dir, store = 'log') => readFileSync(join(dir, `${store}.log`), 'utf8');
@@ -103,111 +156,215 @@ test('store: an edit and a deletion are different failures with different senten
 });
 
 // ---------------------------------------------------------------------------
-// 2. Both engines, in memory
+// 2. Every engine, in memory
 // ---------------------------------------------------------------------------
 
-test('store: both engines print the same head without a log file', () => {
-  const file = write('mem', PROGRAM);
-  const interp = run(file);
-  assert.equal(interp.status, 0, interp.stderr);
-  assert.equal(interp.stdout.trim(), '4119880531');
-  if (!toolchain) return;
-  const native = spawnSync(buildNative('mem', PROGRAM), { encoding: 'utf8' });
-  assert.equal(native.status, 0, native.stderr);
-  assert.equal(native.stdout.trim(), '4119880531');
+test('store: every engine prints the same head without a log file', () => {
+  const list = engines('mem', PROGRAM);
+  assert.equal(list.length, 3, 'the table must hold all three engines');
+  for (const entry of list) {
+    const out = runEngine(entry);
+    assert.equal(out.status, 0, `${entry.engine}: ${out.stderr}`);
+    assert.equal(out.stdout.trim(), '4119880531', entry.engine);
+  }
 });
 
 // ---------------------------------------------------------------------------
-// 3. Both engines, on disk — the persistence claim
+// 3. Every engine, on disk — the persistence claim
 // ---------------------------------------------------------------------------
 
-test('store: both engines write the same log, and a second run does not append', () => {
-  const file = write('disk', PROGRAM);
-  const iDir = join(work, 'i-dir');
-  const nDir = join(work, 'n-dir');
+test('store: every engine writes the same log, and a second run does not append', () => {
+  const list = engines('disk', PROGRAM, (engine) => join(work, `disk-store-${engine}`));
+  const texts = new Map();
+  for (const entry of list) {
+    const first = runEngine(entry);
+    assert.equal(first.status, 0, `${entry.engine}: ${first.stderr}`);
+    assert.equal(first.stdout.trim(), '4119880531', entry.engine);
+    assert.ok(existsSync(join(entry.storeDir, 'log.log')), `${entry.engine} writes the log`);
 
-  const first = run(file, ['--store', iDir]);
-  assert.equal(first.status, 0, first.stderr);
-  assert.equal(first.stdout.trim(), '4119880531');
-  assert.ok(existsSync(join(iDir, 'log.log')), 'the interpreter writes the log');
-
-  const again = run(file, ['--store', iDir]);
-  assert.equal(again.stdout.trim(), '4119880531', 'a second run reads the same chain');
-  assert.equal(readLog(iDir).trim().split('\n').length, 3, 'and does not append a second seed');
-
-  if (!toolchain) return;
-  const binary = buildNative('disk', PROGRAM, { storeDir: nDir });
-  const nFirst = spawnSync(binary, { encoding: 'utf8' });
-  assert.equal(nFirst.status, 0, nFirst.stderr);
-  assert.equal(nFirst.stdout.trim(), '4119880531');
-  const nAgain = spawnSync(binary, { encoding: 'utf8' });
-  assert.equal(nAgain.stdout.trim(), '4119880531');
-
-  assert.equal(readLog(iDir), readLog(nDir), 'the two engines write byte-identical logs');
+    const again = runEngine(entry);
+    assert.equal(again.status, 0, `${entry.engine} second run: ${again.stderr}`);
+    assert.equal(again.stdout.trim(), '4119880531', `${entry.engine}: a second run reads the same chain`);
+    const text = readLog(entry.storeDir);
+    assert.equal(text.trim().split('\n').length, 3, `${entry.engine}: a second run must not append a seed`);
+    texts.set(entry.engine, text);
+  }
+  // The files are the parity surface: same bytes, or the chain rule is not one
+  // rule. The C backend's FNV-1a is a second implementation of the same
+  // arithmetic, so this line is what says the two are the same function.
+  const distinct = new Set(texts.values());
+  assert.equal(distinct.size, 1, `logs differ:\n${[...texts].map(([e, t]) => `${e}:\n${t}`).join('\n')}`);
 });
 
-test('store: an edit is refused by both engines with the same sentence', () => {
-  const file = write('edit', PROGRAM);
-  const iDir = join(work, 'edit-i');
-  run(file, ['--store', iDir]);
-  const tampered = readLog(iDir).replace(' int 2', ' int 9');
-  assert.notEqual(tampered, readLog(iDir));
+/** Run every engine once on its own directory, then tamper with every log. */
+function tamper(name, mutate) {
+  const list = engines(name, PROGRAM, (engine) => join(work, `${name}-store-${engine}`));
+  const outs = [];
+  for (const entry of list) {
+    const first = runEngine(entry);
+    assert.equal(first.status, 0, `${entry.engine} first run: ${first.stderr}`);
+    const path = join(entry.storeDir, 'log.log');
+    const lines = readLog(entry.storeDir).split('\n');
+    writeFileSync(path, mutate(lines));
+    const out = runEngine(entry);
+    outs.push({ engine: entry.engine, status: out.status, stdout: out.stdout, stderr: out.stderr });
+  }
+  return outs;
+}
 
-  const iTampered = (() => {
-    const dir = join(work, 'edit-i2');
-    run(file, ['--store', dir]);
-    writeFileSync(join(dir, 'log.log'), tampered);
-    return run(file, ['--store', dir]);
-  })();
-  assert.equal(iTampered.status, 1);
-  assert.match(iTampered.stderr, /^store 'log': an edit was detected at record 2$/m);
+// A sentence may name the log's path, and each engine opens its own directory, so
+// the work directory and the per-engine suffix (`<tag>-store-<engine>`) are
+// normalised away — everything else has to be identical.
+const normalise = (text) => text.split(work).join('<work>').replace(/-store-[a-z]+/g, '-store');
 
-  if (!toolchain) return;
-  const nDir = join(work, 'edit-n');
-  const binary = buildNative('edit', PROGRAM, { storeDir: nDir });
-  spawnSync(binary, { encoding: 'utf8' });
-  writeFileSync(join(nDir, 'log.log'), tampered);
-  const nTampered = spawnSync(binary, { encoding: 'utf8' });
-  assert.equal(nTampered.status, 1);
-  // The sentence is the parity surface: the CLI adds no prefix for a store
-  // failure, so the two stderr streams are the same line.
-  assert.equal(nTampered.stderr.trim(), iTampered.stderr.trim());
+function assertSameVerdict(outs, status, pattern) {
+  for (const out of outs) {
+    assert.equal(out.status, status, `${out.engine} (${pattern}): ${out.stderr}`);
+    assert.match(out.stderr, pattern, out.engine);
+  }
+  const distinct = new Set(outs.map((o) => `${o.status}\u0000${normalise(o.stderr).trim()}`));
+  assert.equal(distinct.size, 1, `the engines do not say the same thing:\n${[...distinct].join('\n---\n')}`);
+}
+
+test('store: an edit is refused by every engine with the same sentence', () => {
+  const outs = tamper('edit', (lines) => lines.map((l, i) => (i === 1 ? l.replace(' int 2', ' int 9') : l)).join('\n'));
+  assertSameVerdict(outs, 1, /^store 'log': an edit was detected at record 2$/m);
 });
 
-test('store: a deletion is refused by both engines', () => {
-  const file = write('del', PROGRAM);
-  const iDir = join(work, 'del-i');
-  run(file, ['--store', iDir]);
-  const lines = readLog(iDir).trim().split('\n');
-  writeFileSync(join(iDir, 'log.log'), [lines[0], lines[2]].join('\n'));
-  const out = run(file, ['--store', iDir]);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /the chain does not link/);
+test('store: a deletion is refused by every engine', () => {
+  const outs = tamper('del', (lines) => [lines[0], lines[2], lines[3]].join('\n'));
+  assertSameVerdict(outs, 1,
+    /^store 'log': the chain does not link \(record 2 follows '4757cf72', not '7b3f334b'\) at record 2$/m);
+});
 
-  if (!toolchain) return;
-  const nDir = join(work, 'del-n');
-  const binary = buildNative('del', PROGRAM, { storeDir: nDir });
-  spawnSync(binary, { encoding: 'utf8' });
-  writeFileSync(join(nDir, 'log.log'), [lines[0], lines[2]].join('\n'));
-  const nOut = spawnSync(binary, { encoding: 'utf8' });
-  assert.equal(nOut.status, 1);
-  assert.equal(nOut.stderr.trim(), out.stderr.trim());
+test('store: a line that is not a record is unreadable in every engine', () => {
+  // The shape of a line is decided before its meaning. `src/store.mjs`'s
+  // `parseLine` is the rule — five fields, a lowercase hex digest, an optional
+  // lowercase hex `prev`, and one of three tags — and a line that is not a record
+  // cannot have been *edited*, because there is nothing there to hash. Rust used
+  // to judge such a line an `edit` while the interpreter judged it `unreadable`;
+  // the port to C made the disagreement visible, and this is the test that says
+  // all three now read the same rule.
+  const cases = {
+    'a digest that is not hex': (l) => l.replace(/^[0-9a-f]{8}/, 'zzzzzzzz'),
+    'a digest in uppercase': (l) => l.replace(/^[0-9a-f]{8}/, (d) => d.toUpperCase()),
+    'a previous digest in uppercase': (l) => l.replace(/^([0-9a-f]{8}) ([0-9a-f]{8})/, (m, a) => `${a} ${m.split(' ')[1].toUpperCase()}`),
+    'a tag outside int, bool and str': (l) => l.replace(' int ', ' flt '),
+    'a line with three fields': () => 'not a record',
+    'a payload that is not the tag it claims': () => '7b3f334b 4757cf72 79 int nope',
+  };
+  for (const [what, mutate] of Object.entries(cases)) {
+    const outs = tamper(`shape-${what.replace(/[^a-z]+/gi, '-').toLowerCase()}`, (lines) =>
+      lines.map((l, i) => (i === 1 ? mutate(l) : l)).join('\n'));
+    // The last case is a well-formed line whose digest does not cover its
+    // payload: that one *is* an edit, and the sentence says so.
+    assertSameVerdict(outs, 1, /^store 'log': (unreadable record|an edit was detected) at record 2$/m);
+  }
+});
+
+test('store: a blank line is not a record, and the sentences count records', () => {
+  // `verifyLines` drops blank lines rather than calling them unreadable, so the
+  // record numbers in a sentence are numbers of records, not of lines. The C and
+  // Rust readers split the file into lines for a different reason than the
+  // interpreter, so this is the claim that all three agree about what a record is:
+  // inserting a blank line changes nothing, and inserting one before an edited
+  // record still names that record as number 2.
+  const harmless = engines('blank', PROGRAM, (engine) => join(work, `blank-store-${engine}`));
+  for (const entry of harmless) {
+    assert.equal(runEngine(entry).status, 0, `${entry.engine}: seeding`);
+    const path = join(entry.storeDir, 'log.log');
+    writeFileSync(path, readLog(entry.storeDir).replace('\n', '\n\n'));
+    const out = runEngine(entry);
+    assert.equal(out.status, 0, `${entry.engine}: a blank line must not break the chain: ${out.stderr}`);
+    assert.equal(out.stdout.trim(), '4119880531', entry.engine);
+  }
+  const outs = tamper('blank-edit', (lines) =>
+    [lines[0], '', lines[1].replace(' int 2', ' int 9'), lines[2], lines[3]].join('\n'));
+  assertSameVerdict(outs, 1, /^store 'log': an edit was detected at record 2$/m);
+});
+
+test('store: a failed store stops the declaration pass, not just the run', () => {
+  // The binaries exit inside the failing store's own initialiser, so a store
+  // declared after it is never opened and never writes a file. The interpreter
+  // used to keep binding declarations — it closed the run early, but not the
+  // declaration pass — which meant a second log file appeared on disk that no
+  // other engine would have written. `second.log` is deleted before the run for
+  // exactly that reason: its absence afterwards is the claim.
+  const src = `store first chained { record a = 1 }
+store second chained { record b = 2 }
+fn main { print replay first print replay second }
+`;
+  const list = engines('two', src, (engine) => join(work, `two-store-${engine}`));
+  for (const entry of list) {
+    assert.equal(runEngine(entry).status, 0, `${entry.engine}: seeding`);
+    writeFileSync(join(entry.storeDir, 'first.log'), readLog(entry.storeDir, 'first').replace(' int 1', ' int 9'));
+    rmSync(join(entry.storeDir, 'second.log'));
+  }
+  const outs = [];
+  for (const entry of list) {
+    const out = runEngine(entry);
+    outs.push({ engine: entry.engine, status: out.status, stdout: out.stdout, stderr: out.stderr });
+    assert.ok(!existsSync(join(entry.storeDir, 'second.log')),
+      `${entry.engine}: a store declared after a failed one must not be opened`);
+  }
+  assertSameVerdict(outs, 1, /^store 'first': an edit was detected at record 1$/m);
+  for (const out of outs) assert.equal(out.stdout, '', out.engine);
 });
 
 test('store: a log written by a different program is refused, not adopted', () => {
-  const file = write('owner', PROGRAM);
-  const dir = join(work, 'owner');
-  run(file, ['--store', dir]);
-  const other = write('other', `store log chained {
-  record x = 1
-  record z = 3
+  const other = `store log chained {
+  record boot = 1
+  record zzz = 3
 }
 fn main { print replay log }
-`);
-  const out = run(other, ['--store', dir]);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /store 'log': the log at .* was written by a different program \(record 2 is 'z' here and not in the file\)/);
+`;
+  for (const entry of engines('owner', PROGRAM, (engine) => join(work, `owner-store-${engine}`))) {
+    const first = runEngine(entry);
+    assert.equal(first.status, 0, `${entry.engine} first run: ${first.stderr}`);
+  }
+  const outs = [];
+  for (const entry of engines('other', other, (engine) => join(work, `owner-store-${engine}`))) {
+    const out = runEngine(entry);
+    outs.push({ engine: entry.engine, status: out.status, stdout: out.stdout, stderr: out.stderr });
+  }
+  assertSameVerdict(outs, 1,
+    /^store 'log': the log at .* was written by a different program \(record 1 is 'boot' here and not in the file\) — delete the file to start over$/m);
 });
+
+test('store: a store that cannot be opened stops the program before its own output', () => {
+  // Found by writing the C backend's open-before-main: the interpreter *reported*
+  // a failed binding and then ran `main` anyway, so a program that printed before
+  // replaying printed `7` here and nothing in either binary. A store is bound
+  // before anything runs or it stops the run — one engine's partial output is not
+  // a cosmetic difference, it is a divergence in what the program did.
+  const src = `store log chained {
+  record x = 1
+  record y = 2
+}
+fn main {
+  print 7
+  print replay log
+}
+`;
+  const list = engines('early', src, (engine) => join(work, `early-${engine}`));
+  for (const entry of list) {
+    const first = runEngine(entry);
+    assert.equal(first.status, 0, `${entry.engine} first run: ${first.stderr}`);
+    assert.equal(first.stdout, '7\n' + '2067739467\n', `${entry.engine}: the healthy run prints both lines`);
+    const path = join(entry.storeDir, 'log.log');
+    writeFileSync(path, readLog(entry.storeDir).replace(' int 2', ' int 9'));
+  }
+  const outs = [];
+  for (const entry of list) {
+    const out = runEngine(entry);
+    outs.push({ engine: entry.engine, status: out.status, stdout: out.stdout, stderr: out.stderr });
+  }
+  assertSameVerdict(outs, 1, /^store 'log': an edit was detected at record 2$/m);
+  for (const out of outs) {
+    assert.equal(out.stdout, '', `${out.engine}: nothing may be printed before the store is opened`);
+  }
+});
+
 
 // ---------------------------------------------------------------------------
 // 4. Shape, status, and what is refused
@@ -247,23 +404,29 @@ test('store: a value the chain cannot encode is refused at check time', () => {
   }
 });
 
-test('store: an empty store has head 0 in both engines', () => {
+test('store: an empty store has head 0 in every engine', () => {
   const src = `store empty chained { }\nfn main { print replay empty }\n`;
-  const file = write('empty', src);
-  const out = run(file);
-  assert.equal(out.status, 0, out.stderr);
-  assert.equal(out.stdout.trim(), '0');
-  if (!toolchain) return;
-  const native = spawnSync(buildNative('empty', src), { encoding: 'utf8' });
-  assert.equal(native.stdout.trim(), '0');
+  for (const entry of engines('empty', src)) {
+    const out = runEngine(entry);
+    assert.equal(out.status, 0, `${entry.engine}: ${out.stderr}`);
+    assert.equal(out.stdout.trim(), '0', entry.engine);
+  }
 });
 
-test('store: replay works as a statement and as a value', () => {
+test('store: replay works as a statement and as a value in every engine', () => {
   const src = `store log chained { record x = 1 }\nfn main { replay log let h: int = replay log print h }\n`;
-  const file = write('both-forms', src);
-  const out = run(file);
-  assert.equal(out.status, 0, out.stderr);
-  assert.equal(out.stdout.trim(), String(parseInt(encodeRecord({ name: 'x', value: 1 }).digest, 16)));
+  const want = String(parseInt(encodeRecord({ name: 'x', value: 1 }).digest, 16));
+  const list = engines('both-forms', src, (engine) => join(work, `both-forms-store-${engine}`));
+  for (const entry of list) {
+    // Twice: the statement form and the value form must agree with each other,
+    // and a second run must read the same log rather than append to it.
+    for (const pass of ['first', 'second']) {
+      const out = runEngine(entry);
+      assert.equal(out.status, 0, `${entry.engine} (${pass}): ${out.stderr}`);
+      assert.equal(out.stdout.trim(), want, `${entry.engine} (${pass})`);
+    }
+    assert.equal(readLog(entry.storeDir).trim().split('\n').length, 1, `${entry.engine}: one record, not two`);
+  }
 });
 
 test('store: a directory that cannot be used is one sentence, not a stack trace', () => {
@@ -271,31 +434,58 @@ test('store: a directory that cannot be used is one sentence, not a stack trace'
   // `--store` that names a file, or a log path that is a directory. Those used
   // to reach the user as a Node exception with a stack trace out of `mkdirSync`
   // (and no exit path at all), which is neither a diagnostic nor what the
-  // binary prints. Both engines now name the store and the path, and only the
-  // host's own wording at the end differs — the prefix is compared below.
+  // binary prints.
+  //
+  // What is compared is the sentence's *prefix* — `store '<name>': cannot
+  // <operation> <path>:` — because the reason after the colon is the host's
+  // own wording, and the three hosts say it differently: Node reports
+  // `EEXIST`, C `strerror(errno)` says `File exists`, and Rust appends
+  // `(os error 17)`. Naming the store, the operation and the path is the
+  // contract; translating every host's errno table into one dialect is not,
+  // and pretending to would be a claim about platforms rather than about this
+  // program. The reason is still required to be non-empty, so a failure cannot
+  // become a sentence that says nothing.
   const file = write('fs-errors', PROGRAM);
   const blocked = join(work, 'not-a-directory');
   writeFileSync(blocked, '');
+  const quoted = blocked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const check = (engine, stderr, pattern) => {
+    const lines = stderr.trim().split('\n');
+    assert.equal(lines.length, 1, `${engine}: one sentence, not a trace:\n${stderr}`);
+    assert.match(lines[0], pattern, engine);
+    assert.ok(!/\n\s+at /.test(stderr), `${engine}: stack frames leaked:\n${stderr}`);
+  };
+
   const interp = run(file, ['--store', blocked]);
   assert.equal(interp.status, 1, 'a store that cannot be created is a failure');
-  const lines = interp.stderr.trim().split('\n');
-  assert.equal(lines.length, 1, `one sentence, not a trace:\n${interp.stderr}`);
-  assert.match(lines[0], new RegExp(`^store 'log': cannot create ${blocked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: \\S`));
-  assert.ok(!/\n\s+at /.test(interp.stderr), `stack frames leaked:\n${interp.stderr}`);
+  check('interpreter', interp.stderr, new RegExp(`^store 'log': cannot create ${quoted}: \\S`));
 
-  // A log path that is a directory fails on the read, in both engines.
-  const dirAsLog = join(work, 'log-is-a-dir');
-  mkdirSync(join(dirAsLog, 'log.log'), { recursive: true });
-  const asDir = run(file, ['--store', dirAsLog]);
+  // A log path that is a directory fails on the read, in every engine.
+  const dirAsLog = (engine) => {
+    const dir = join(work, `log-is-a-dir-${engine}`);
+    mkdirSync(join(dir, 'log.log'), { recursive: true });
+    return dir;
+  };
+  const asDir = run(file, ['--store', dirAsLog('interpreter')]);
   assert.equal(asDir.status, 1);
   assert.match(asDir.stderr.trim(), /^store 'log': cannot read \S+log\.log: \S/);
 
-  if (!toolchain) return;
-  const binary = buildNative('fs-errors', PROGRAM, { storeDir: blocked });
-  const native = spawnSync(binary, [], { encoding: 'utf8' });
-  assert.equal(native.status, 1);
-  // Same store, same path, same verdict; the trailing reason is the host's.
-  assert.match(native.stderr.trim(), new RegExp(`^store 'log': cannot create ${blocked.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: \\S`));
+  const list = engines('fs-errors', PROGRAM, (engine) => (engine === 'interpreter'
+    ? dirAsLog('interpreter-read')
+    : blocked));
+  for (const entry of list.filter((e) => e.engine !== 'interpreter')) {
+    const out = runEngine(entry);
+    assert.equal(out.status, 1, `${entry.engine}: a store that cannot be created is a failure`);
+    // Same store, same path, same verdict; the trailing reason is the host's.
+    check(entry.engine, out.stderr, new RegExp(`^store 'log': cannot create ${quoted}: \\S`));
+  }
+  const readList = engines('fs-errors-read', PROGRAM, dirAsLog);
+  for (const entry of readList) {
+    const out = runEngine(entry);
+    assert.equal(out.status, 1, `${entry.engine}: a log that is a directory is a failure`);
+    check(entry.engine, out.stderr, /^store 'log': cannot read \S+log\.log: \S/);
+  }
 });
 
 // ---------------------------------------------------------------------------

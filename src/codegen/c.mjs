@@ -30,7 +30,7 @@
 //     certificate field for field, and refuses constraints, profile reads and
 //     the transcendentals by name instead of proving a different bound.
 //
-// It does not lower: tasks, stores, services, race/par and scope.
+// It does not lower: tasks, services, race/par and scope.
 // Each of those is a refusal with its name, not a silently different program.
 //
 // The numbers must match the interpreter, and the *sampling rule* is the thing
@@ -46,6 +46,7 @@ import { contractMessage } from '../contract.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget, budgetMessage } from '../budget.mjs';
 import { certifyPrelude, emitCertifySearch, ivExpr } from './c_certify.mjs';
+import { storeSupport } from './c_store.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
@@ -137,6 +138,20 @@ export function compileC(ast, options = {}) {
   }
 
   const m = ir.module;
+  // Stores (docs/ESIR-v0.2.md §1.23): the chain rule from `src/store.mjs`, emitted
+  // only for a program that declares one. The seed expressions are evaluated by
+  // this module's own expression emitter, so a store record cannot be encoded by
+  // a different arithmetic than the one the rest of the program uses.
+  const storeLines = storeSupport({
+    stores: m.stores || [],
+    storeDir: options.storeDir || null,
+    ident: escIdent,
+    // The seed's value as a C expression, emitted against a context with no
+    // locals: a store declaration is top level, so its records may not read a
+    // function's bindings — the checker enforcing that is what lets the init
+    // function be emitted where it is (below the user's functions, above `main`).
+    seedExpr: (rec) => emitExpr(rec.value, { decl: null, locals: new Map(), counters: new Map() }),
+  });
   const spaces = new Map(m.spaces.map((sp) => [sp.name, sp]));
   const constraints = new Map(m.constraints.map((c) => [c.name, c]));
   const searches = m.searches;
@@ -568,6 +583,8 @@ export function compileC(ast, options = {}) {
         if (parts.length === 0) parts.push('._empty = 0');
         return `((${td}){ ${parts.join(', ')} })`;
       }
+      // `replay log` as a value: the chain head as an int (docs/ESIR-v0.2.md §1.23).
+      case 'replay': return `EIG_STORE_${escIdent(node.store)}_replay()`;
       case 'range': throw new Error('codegen: a range value has no C lowering outside a for-loop');
       default: throw new Error(`codegen: '${node.k}' has no C lowering`);
     }
@@ -639,6 +656,13 @@ export function compileC(ast, options = {}) {
       }
       case 'print': {
         out.push(`${pad}${printHelperFor(node.e.t)}(${emitExpr(node.e, ctx)});`);
+        return;
+      }
+      // `replay log` on its own line: the chain is verified (and the program stops
+      // with the same sentence as the interpreter if it does not), and the head is
+      // discarded, exactly as the interpreter discards the statement's value.
+      case 'replay': {
+        out.push(`${pad}(void)EIG_STORE_${escIdent(node.store)}_replay();`);
         return;
       }
       case 'return': {
@@ -720,6 +744,14 @@ export function compileC(ast, options = {}) {
   lines.push('#include <math.h>');
   lines.push('#include <stdint.h>');
   lines.push('#include <stdbool.h>');
+  if (storeLines) {
+    // Only a program with a store needs the file system, and only it pays for
+    // the two includes (no code is added by a header, but keeping the list equal
+    // to what the program uses is how the rest of this emitter reads).
+    lines.push('#include <errno.h>');
+    lines.push('#include <sys/stat.h>');
+    lines.push('#include <sys/types.h>');
+  }
   // M_PI is not exposed under -std=c99 on glibc, so the constant is ours.
   lines.push('#define EIG_PI 3.14159265358979323846');
   lines.push('');
@@ -805,6 +837,10 @@ export function compileC(ast, options = {}) {
   if (searches.some((d) => d.strategy === 'certify')) {
     for (const line of certifyPrelude()) lines.push(line);
     lines.push('');
+  }
+
+  if (storeLines) {
+    lines.push(...storeLines.preamble);
   }
 
   // ---- profiles ----
@@ -1711,8 +1747,17 @@ export function compileC(ast, options = {}) {
     lines.push('');
   });
 
+  if (storeLines) {
+    lines.push(...storeLines.definitions);
+  }
+
   // ---- main ----
   lines.push('int main(void) {');
+  // A store is opened before the user's `main` body runs, in declaration order:
+  // the interpreter binds stores before it runs anything, the emitted Rust
+  // pre-initialises them at the top of `main`, and a log that does not verify
+  // must stop the program before it has printed anything of its own.
+  for (const st of m.stores || []) lines.push(`    EIG_STORE_${escIdent(st.name)}_init();`);
   if (fnByName.has('main')) lines.push('    eig_fn_main();');
   searches.forEach((decl, idx) => {
     lines.push(`    eig_search_${idx}();`);

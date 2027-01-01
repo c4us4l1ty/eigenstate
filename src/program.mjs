@@ -154,9 +154,17 @@ export async function evaluateProgram(ast, options = {}) {
 
   const pendingEigenstates = [];
   const pendingScopes = [];
+  // Set when a store's log does not verify while it is bound: nothing after the
+  // declaration pass may run, because the binaries never get that far.
+  let fatalStore = false;
 
   // 1. bind declarations
   for (const decl of ast.decls) {
+    // A failed store ends the declaration pass as well as the run: the binaries
+    // exit inside the store's own initialiser, so declarations after it are never
+    // bound there. Binding them here would write a second log file the emitted
+    // program never writes — the same divergence, one layer down.
+    if (fatalStore) break;
     switch (decl.kind) {
       case 'Space':
         rt.spaces.set(decl.name, decl);
@@ -206,12 +214,17 @@ export async function evaluateProgram(ast, options = {}) {
         if ((decl.body || []).length > 0) rt.constraints.set(decl.name, decl);
         break;
       case 'Store': {
-        // A durable store is verified while it is bound: a log that does not
-        // chain, or one written by a different program, stops the run here
-        // rather than at the first `replay`. The failure is a report entry (one
-        // sentence, no stack trace), and the store stays bound to a log that
-        // refuses every read, so a later `replay` repeats the same sentence
-        // instead of throwing something else.
+        // A durable store is verified while it is bound, and a log that does not
+        // chain, or one written by a different program, stops the run *here* —
+        // before `main`, before any of the program's own output — because that is
+        // what the emitted binaries do: Rust pre-initialises its stores at the
+        // top of `main` and the C backend opens them before `eig_fn_main()`, and
+        // both exit 1 with one sentence.
+        //
+        // This used to record the sentence and carry on. A program that printed
+        // before replaying therefore printed `7` in the interpreter and nothing
+        // natively: the comment said "stops the run here", the code did not, and
+        // the port to the C backend is what made the difference visible.
         try {
           rt.stores.set(decl.name, await makeStore(rt, decl, { dir: options.storeDir || null }));
         } catch (e) {
@@ -220,16 +233,7 @@ export async function evaluateProgram(ast, options = {}) {
           // this line, and a store divergence in an error message is still a
           // divergence (`tests/persistence.test.mjs` compares them).
           report.errors.push(e.message);
-          // The binding failure is already a report entry. The stub repeats the
-          // same error so a later `replay` cannot look like a success, and marks
-          // it reported so the run does not print the sentence twice (the
-          // emitted binary prints it once and exits).
-          e.reported = true;
-          rt.stores.set(decl.name, {
-            name: decl.name, chained: decl.chained, path: null, encoding: STORE_ENCODING, records: [],
-            append() { throw e; },
-            replay() { throw e; },
-          });
+          fatalStore = true;
         }
         break;
       }
@@ -298,7 +302,7 @@ export async function evaluateProgram(ast, options = {}) {
   registerBuiltins(rt);
 
   // 3. run top-level scope bodies, in source order
-  for (const decl of pendingScopes) {
+  for (const decl of fatalStore ? [] : pendingScopes) {
     try {
       await rt.runScope(decl, {}, rt.services);
     } catch (e) {
@@ -311,7 +315,7 @@ export async function evaluateProgram(ast, options = {}) {
   }
 
   // 4. run main if present
-  const main = rt.fns.get('main');
+  const main = fatalStore ? null : rt.fns.get('main');
   if (main) {
     const env = {};
     try {
@@ -349,7 +353,7 @@ export async function evaluateProgram(ast, options = {}) {
   const lineage = cache || pendingEigenstates.length > 0 ? buildLineage(ast) : null;
   if (cache) report.cache = { dir: cache.dir, reused: 0, computed: 0, invalidated: [] };
 
-  for (const decl of pendingEigenstates) {
+  for (const decl of fatalStore ? [] : pendingEigenstates) {
     // Start each search with a fresh counter. Declaration binding and `main`
     // have already run, so their expression nodes are not search work.
     rt.evaluationStats = countEvaluatedNodes ? { nodes: 0, category: 'other' } : null;

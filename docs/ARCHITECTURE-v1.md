@@ -407,8 +407,9 @@ its status cannot honestly become `runtime_checked` until the persistence layer
 - `src/store.mjs` owns the encoding, the chain and the sentences: FNV-1a over
   `prev|name|type|payload`, tags and exact payloads (int, bool, string — a real
   is refused with a reason), one record per line in `<dir>/<store>.log`.
-- Both engines write that file, verify it on `replay`, and use the same
-  sentences — byte-identical logs, compared by `tests/persistence.test.mjs`.
+- Every engine writes that file, verifies it before `main` runs, and uses the
+  same sentences — byte-identical logs, compared by `tests/persistence.test.mjs`
+  across the interpreter, the Rust binary and the C binary.
 - `replay <store>` became an expression, so the chain head is observable. That
   was the missing piece: a feature whose only trace is "no crash" cannot be shown
   to be enforced, which is why this kind sat in `registered` for so long.

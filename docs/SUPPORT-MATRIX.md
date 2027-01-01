@@ -67,7 +67,7 @@ profile reads and the transcendentals are refused per reason by
 | `Profile` | lowers |
 | `Service` | refuses — service |
 | `Scope` | refuses — scope |
-| `Store` | refuses — store |
+| `Store` | lowers |
 | `Eigenstate` | lowers |
 
 ### C: statements
@@ -88,7 +88,7 @@ profile reads and the transcendentals are refused per reason by
 | `Observe` | refuses — observe |
 | `Fit` | refuses — fit |
 | `Provide` | refuses — provide |
-| `Replay` | refuses — replay |
+| `Replay` | lowers |
 | `race` | refuses — race |
 | `par` | refuses — par |
 | `Race` | refuses — race |
@@ -115,7 +115,7 @@ profile reads and the transcendentals are refused per reason by
 | `ArrayLit` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 | `RecordLit` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 | `Range` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
-| `Replay` | refuses — replay |
+| `Replay` | lowers |
 | `Call` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 | `Cast` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
 | `Convert` | expression — explicitly covered by the backend printer; it lowers the kind or fails by name |
