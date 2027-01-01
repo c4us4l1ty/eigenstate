@@ -49,7 +49,8 @@ Statements: `let` (optionally annotated), assignment, `if`/`else`,
 `while`, `for x in lo..hi` (inclusive range), `return`, `print`,
 expression statements, plus `admit`/`refuse` (lowered in every engine, §4.11),
 `replay` (lowered, §4.10), `race`/`par` (lowered, §4.12), and
-`observe`/`fit`/`provide` (interpreter-only, §6).
+`observe`/`fit`/`provide` (record-only: the interpreter executes and
+records them, both compiled backends refuse them by name, §4.13).
 
 Expressions: numeric/string/bool literals, identifiers, field access,
 record literals (§2), calls, unary `-`/`!`, and binary
@@ -1135,6 +1136,54 @@ implementation is sequential.
 **What they are not.** Threads. Nothing here runs on more than one thread, no
 branch can be cancelled, and no scheduling claim is made. `race`/`par` are
 deterministic or they are nothing.
+
+### 4.13 The record-only three: `observe`, `fit`, `provide`
+
+Three statements execute in the interpreter, are recorded as effects, and are
+refused by name in both compiled backends (§6): `observe`, `fit` and `provide`.
+They are grouped here because what they have in common is exactly their limit —
+each one *records* something, and nothing carries the record out of the run.
+
+```text
+fn main {
+  observe run: amp = 4, phase = 1     // pairs of name = value, under an id
+  fit damping from amp, phase         // the inputs a fit would consider
+  provide db                          // the intent to replace db's implementation
+  print "recorded"
+}
+```
+
+- **`observe <id>: a = e, b = e2`** evaluates each pair and stores
+  `{name, value, unit}` in the interpreter's observation table under `id`. The
+  table is process-local: no report field, no evidence record and no file
+  carries it. `bench/workloads/effect_vocabulary.es` is the corpus's program for
+  it.
+- **`fit <target> from <input>, …`** reads the observation table for the pairs
+  whose names it declares and returns `{target, inputs, observations}` — what a
+  law fit *would* consider. **There is no fit.** The statement form discards the
+  record; no engine searches for a law, and the checker has no `fit` typing rule
+  beyond admitting the statement.
+- **`provide <service>`** records the intent and returns `null`. No service
+  implementation is replaced in any engine; `service` itself is registered and
+  its calls are gated (§4.6b), but provisioning stays unbuilt.
+- **The unit rule is `admit`'s** (§4.11): an `observe` pair adopts a suffix only
+  when it is a *known unit on the same line* as the statement. A bare-number
+  value carries its unit inside the literal (`alt = 400 km`); the suffix path is
+  for expressions (`total = a + b m`). Before this rule the pair swallowed the
+  next statement's first identifier, so two statements in a row did not parse —
+  the same defect `admit` had, found by writing the corpus program.
+- **`replay` is not one of these.** It lowers in all three engines as a statement
+  *and* as a value (§4.10), and both spellings record the `replay` effect; the
+  expression form did not, until the effect sweep's coverage gate asked
+  (ESIR-v0.2 §1.37).
+
+**Why they are documented rather than implemented.** A record nobody reads is
+not evidence, and calling it evidence would be the defect the effect vocabulary
+was built to prevent: `src/effects.mjs` marks all three `recordOnly` and
+describes what the engine does, not what the feature was meant to do. The
+corpus performs them anyway, because an effect in the vocabulary that no program
+performs is a derivation tested by nothing (`bench/effects_sweep.mjs`,
+`--require-coverage`).
 
 ## 5. Checker guarantees and limits
 

@@ -108,7 +108,9 @@ statements, plus admit/refuse (lowered in every engine: an admission binds and
 charges one bit, a refusal evaluates and binds nothing), replay (lowered),
 race/par (lowered: a par runs every branch in source order, a race stops between
 branches at the first that cannot fail — a scan, not threads), and the
-interpreter-only observe/fit/provide.
+record-only observe/fit/provide (the interpreter executes and records them, both
+compiled backends refuse them by name, and nothing carries the record out of the
+run).
 
 Expressions: literals, identifiers, field access, record literals, array
 literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,

@@ -59,6 +59,31 @@ class Parser {
   }
   eat() { return this.toks[this.pos++]; }
   /**
+   * A unit suffix belongs to the statement it ends: `admit g = 9.81 m`,
+   * `observe run: alt = 400 km`. Two tests decide it, and both are needed: the
+   * name must be a **known** unit, and it must sit on the **same line** as the
+   * statement that started at `startPos`. Without them the parser read the first
+   * identifier of the *next* statement as a unit, so
+   *
+   *     admit d = i + i
+   *     total = total + d
+   *
+   * became `admit d = i + i total` and failed at the `=` on the next line
+   * (`ES0100 unexpected token PUNCT '='`) — a program no engine could run and no
+   * author could see. This is the rule the number lexer already states for
+   * `0 s` (`0` then a variable `s` on the next line is an assignment, not zero
+   * seconds), applied where a *statement* ends rather than where a literal does.
+   * It was found twice: once in `parseAdmit` (docs/ESIR-v0.2.md §1.35) and again
+   * in `parseObserve` when the effect corpus first wrote two statements in a row.
+   */
+  unitSuffixAfter(startPos) {
+    if (!this.at(TT.IDENT)) return null;
+    if (!KNOWN_UNITS.has(this.cur().value)) return null;
+    if (this.src.slice(startPos, this.cur().pos).indexOf(String.fromCharCode(10)) !== -1) return null;
+    return this.eat().value;
+  }
+
+  /**
    * Inside a literal, a value cannot be followed by an identifier: `[1 degC]`,
    * `C { T: 2 degC }`. The two things it can be are a missing `,` and a unit
    * this language does not know — `degC` is not in the table, so the number
@@ -1068,23 +1093,9 @@ class Parser {
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('=');
     const expr = this.parseExpr();
-    // A unit suffix belongs to *this* statement: `admit g = 9.81 m`. Both tests
-    // are needed. Without them the parser read the first identifier of the next
-    // statement as a unit, so
-    //
-    //     admit d = i + i
-    //     total = total + d
-    //
-    // became `admit d = i + i total` and failed at the '=' on the next line
-    // (`ES0100 unexpected token PUNCT '='`) — a program no engine could run and
-    // no author could see, in a construct that ran only in the interpreter until
-    // docs/ESIR-v0.2.md §1.35. The rule is the one the number lexer already
-    // states for `0 s`: a *known* unit, on the same line as the statement.
-    let unit = null;
-    if (this.at(TT.IDENT) && KNOWN_UNITS.has(this.cur().value)
-        && this.src.slice(start.pos, this.cur().pos).indexOf(String.fromCharCode(10)) === -1) {
-      unit = this.eat().value;
-    }
+    // A unit suffix belongs to *this* statement: `admit g = 9.81 m`
+    // (`unitSuffixAfter` states the rule and why it exists).
+    const unit = this.unitSuffixAfter(start.pos);
     this.optSemi();
     return { kind: 'Admit', name, expr, unit };
   }
@@ -1101,7 +1112,7 @@ class Parser {
   }
 
   parseObserve() {
-    this.expectKw('observe');
+    const start = this.expectKw('observe');
     const id = this.expect(TT.IDENT).value;
     this.expectPunct(':');
     const pairs = [];
@@ -1109,8 +1120,10 @@ class Parser {
       const name = this.expect(TT.IDENT).value;
       this.expectPunct('=');
       const value = this.parseExpr();
-      let unit = null;
-      if (this.at(TT.IDENT)) unit = this.eat().value;
+      // The same rule `parseAdmit` needed: a pair's unit ends the *statement*, so
+      // an identifier on the next line starts a new statement rather than being
+      // read as `... = 1 b` (docs/ESIR-v0.2.md §1.37).
+      const unit = this.unitSuffixAfter(start.pos);
       pairs.push({ name, value, unit });
       if (this.at(TT.PUNCT, ',')) this.eat();
       else break;

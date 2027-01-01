@@ -15,18 +15,24 @@
 //      whose body ran — `scope:<name>`, else a transform, else `(top level)`
 //      (`report.effects`, opt-in via `traceEffects`) — and every such
 //      observation must be in that region's closure. The corpus half of this is
-//      `bench/effects_sweep.mjs`, run here out of process; the fixtures below
-//      exercise every name in the vocabulary, which the corpus does not.
-//   3. **The closure catches what a calm body hides**: a transform whose own
+//      `bench/effects_sweep.mjs`, run here out of process.
+//   3. **The corpus exercises the whole vocabulary.** The converse of (2), and
+//      not implied by it: a vocabulary entry no program performs is a derivation
+//      tested by nothing, and a tracer that never fires for an effect is
+//      indistinguishable from a tracer with nothing to do. Until
+//      docs/ESIR-v0.2.md §1.37 the corpus exercised two of ten and the sweep
+//      printed the gap; now the sweep *fails* on it, and both facts were used —
+//      the gate is what surfaced `print replay log`, an effect the engine
+//      performed and the trace did not record, which (2) cannot see because it
+//      only asks about effects that were recorded.
+//   4. **The closure catches what a calm body hides**: a transform whose own
 //      effects are empty but which calls a printing callee has `print` in its
 //      closure, and the refusals (backends) are derived from the same table.
-//
-// What is deliberately not claimed: that the corpus exercises every effect. It
-// does not (it exercises two of ten), and the sweep prints the list rather than
-// asserting coverage it cannot see.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -203,5 +209,137 @@ test('effects: over the whole corpus, nothing the engines do is outside the deri
   for (const effect of result.observed) {
     assert.ok(Object.hasOwn(EFFECTS, effect), `the corpus observed '${effect}', which is not in the vocabulary`);
   }
-  assert.ok(result.observed.includes('print'), 'the corpus prints');
+  // The coverage half: every name in the vocabulary is performed by some program
+  // the sweep ran, so every derivation in `src/effects.mjs` is exercised by
+  // something that runs. The gap this closes, and what it found, are in
+  // docs/ESIR-v0.2.md §1.37.
+  assert.deepEqual(result.unexercised, [],
+    'an effect in the vocabulary that no program performs is a derivation tested by nothing');
+  assert.deepEqual(result.observed, Object.keys(EFFECTS).sort());
+  assert.equal(result.coverage_gated, true, 'the default corpus gates coverage');
+  for (const [effect, files] of Object.entries(result.coverage)) {
+    assert.ok(files.length > 0, `no program performs '${effect}'`);
+  }
+});
+
+test('effects: the coverage gate fails on a corpus that does not perform the vocabulary', () => {
+  // The gate must be able to fail, or the claim above is a coincidence of the
+  // corpus rather than a property it has to keep. One program, three effects
+  // performed: the other seven must be reported, by name, and the exit code must
+  // say the sweep failed.
+  const dir = mkdtempSync(join(tmpdir(), 'es-effect-gap-'));
+  try {
+    // Two effects performed (print, replay — the expression form, whose tracing
+    // §1.37 fixed); the other eight are the gaps the gate must name.
+    writeFileSync(join(dir, 'one.es'), [
+      'store log chained { record boot = 1 }',
+      'fn main {',
+      '  print replay log',
+      '}',
+      '',
+    ].join('\n'));
+    const run = (args) => {
+      try {
+        const out = execFileSync(process.execPath,
+          [join(ROOT, 'bench', 'effects_sweep.mjs'), '--json', '--corpus', dir, ...args],
+          { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 24 });
+        return { status: 0, result: JSON.parse(out.trim().split('\n').pop()) };
+      } catch (e) {
+        assert.equal(e.status, 1, `expected exit 1, got ${e.status}: ${e.stderr}`);
+        return { status: 1, result: JSON.parse(String(e.stdout).trim().split('\n').pop()) };
+      }
+    };
+    // A named corpus reports its gaps but does not gate them unless asked — the
+    // caller asked about those programs.
+    const plain = run([]);
+    assert.equal(plain.status, 0);
+    assert.equal(plain.result.coverage_gated, false);
+    assert.deepEqual(plain.result.observed, ['print', 'replay']);
+    assert.deepEqual(plain.result.unexercised,
+      Object.keys(EFFECTS).filter((e) => !['print', 'replay'].includes(e)).sort());
+    // --require-coverage turns the same run into a failure.
+    const gated = run(['--require-coverage']);
+    assert.equal(gated.status, 1, 'a corpus with gaps must fail when coverage is gated');
+    assert.equal(gated.result.coverage_gated, true);
+    assert.ok(gated.result.unexercised.includes('admit'));
+    assert.deepEqual(gated.result.coverage.print.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('effects: expression-position replay performs the effect the statement does', async () => {
+  // `replay log` is a statement and a value (docs/SYNTAX-v0.2.md §4.10). The IR
+  // derives `replay` for both (`EXPRESSION_EFFECT.Replay`), and for a while only
+  // the statement recorded it, so `print replay log` performed an effect the run
+  // did not report. The sweep could not see it: it checks observed ⊆ derived.
+  const source = [
+    'store log chained { record boot = 1 }',
+    'fn main {',
+    '  print replay log',
+    '}',
+    '',
+  ].join('\n');
+  const ast = parse(source);
+  const report = await evaluateProgram(ast, { resolution: 2, traceEffects: true, quiet: true });
+  assert.deepEqual(report.errors, []);
+  assert.deepEqual([...new Set(Object.values(report.effects.by_transform).flat())].sort(),
+    ['print', 'replay'],
+    'the expression form must be traced exactly like the statement form');
+  assert.deepEqual(report.effects.by_transform.main.sort(), ['print', 'replay']);
+
+  const stmt = parse([
+    'store log chained { record boot = 1 }',
+    'fn main {',
+    '  replay log',
+    '}',
+    '',
+  ].join('\n'));
+  const stmtReport = await evaluateProgram(stmt, { resolution: 2, traceEffects: true, quiet: true });
+  assert.deepEqual(stmtReport.errors, []);
+  assert.deepEqual(stmtReport.effects.by_transform.main, ['replay']);
+});
+
+test('effects: observe does not read the next line as a unit suffix', () => {
+  // Found the same way (a corpus program with two statements in a row):
+  // `observe run: amp = 4` followed by `total = total + 1` parsed the *next*
+  // statement's first identifier as a unit and failed at its `=` with ES0100.
+  // `parseAdmit` had the same defect (docs/ESIR-v0.2.md §1.35); both now share
+  // `unitSuffixAfter`: a *known* unit, on the same line as the statement.
+  const twoStatements = [
+    'fn main {',
+    '  let a: real = 1.0',
+    '  let b: real = 2.0',
+    '  observe run: total = a + b, phase = a',
+    '  a = 3.0',
+    '  print a',
+    '}',
+    '',
+  ].join('\n');
+  const ast = parse(twoStatements);
+  assert.deepEqual(checkProgram(ast).errors,
+    [], 'the statement after `observe` must parse as a statement');
+  const body = ast.decls.find((d) => d.kind === 'Fn' && d.name === 'main').body;
+  assert.deepEqual(body.map((stmt) => stmt.kind), ['Let', 'Let', 'Observe', 'Assign', 'PrintStmt']);
+  assert.equal(body[2].pairs[0].unit, null, 'an identifier on the next line is not a unit');
+  // The suffix is still adopted when it is a known unit on the statement's line
+  // (a bare-number value carries its unit in the literal instead — the lexer's
+  // rule; this is the expression case `parseAdmit` was fixed on).
+  const withUnit = [
+    'fn main {',
+    '  let a: real = 1.0',
+    '  let b: real = 2.0',
+    '  observe run: total = a + b m',
+    '  print a',
+    '}',
+    '',
+  ].join('\n');
+  const unitAst = parse(withUnit);
+  assert.deepEqual(checkProgram(unitAst).errors, []);
+  const unitBody = unitAst.decls.find((d) => d.kind === 'Fn' && d.name === 'main').body;
+  assert.equal(unitBody[2].pairs[0].unit, 'm');
+  // And the same statement one line earlier than the next statement's identifier
+  // still ends cleanly: `total = a + b` followed by `a = 3.0`.
+  assert.equal(body[2].pairs[0].value.kind, 'Binary');
+  assert.equal(body[2].pairs[1].unit, null);
 });
