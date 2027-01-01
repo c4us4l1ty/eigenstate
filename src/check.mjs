@@ -1151,6 +1151,15 @@ export function checkProgram(ast) {
         for (const required of fields.keys()) {
           if (!seen.has(required)) err(`record literal '${node.name}' is missing field '${required}'`);
         }
+        // Canonical field order: declaration order, not the order the literal
+        // spells them. The text contract prints fields in declaration order, and
+        // the interpreter builds its record value by walking this list, so one
+        // canonical order here is what makes `P { y: 1.5, x: 2 }` and
+        // `P { x: 2, y: 1.5 }` print the same bytes in all three engines.
+        if (node.fields.length === fields.size) {
+          const byName = new Map(node.fields.map((f) => [f.name, f]));
+          node.fields = [...fields.keys()].map((name) => byName.get(name)).filter(Boolean);
+        }
         node._type = { base: 'record', record: node.name };
         return node;
       }
@@ -1400,45 +1409,29 @@ export function checkProgram(ast) {
     return t;
   }
 
-  // Values that have no defined printed form in the v0.2 subset.
-  // `print` of a record diverged between engines (the interpreter printed
-  // "[object Object]", the native backend printed Rust's Debug form), and
-  // `print`/binding of a void call produced a rustc error rather than a
-  // checker diagnostic. Both are refused here instead of being lowered.
-  // The text contract, in one place (docs/ESIR-v0.2.md §1.26): a scalar prints as
-  // itself; an array of scalars prints as `[a, b, c]` with each element rendered
-  // exactly as that scalar prints; a record, and an array whose elements are
-  // records or arrays, have NO agreed text form and are refused here rather than
-  // printed differently by each engine (the interpreter would say
-  // "[object Object]", Rust would say its Debug form).
-  function printableScalar(t) {
-    if (!t) return true;
-    return t.base === 'int' || t.base === 'real' || t.base === 'bool'
-      || t.base === 'string' || t.base === 'enum';
-  }
-
+  // The text contract, in one place (docs/ESIR-v0.2.md §1.26 and §1.27). It is
+  // now total over values, so there is exactly one thing `print` cannot take: a
+  // call that returns nothing.
+  //
+  //   int / real / bool / string / enum   as itself (the scalar printers)
+  //   [v, w, …]                            brackets and ", ", each element by these rules
+  //   { f: v, g: w }                       braces, field names in DECLARATION order
+  //
+  // Every engine implements the same recursion, which is why a record inside an
+  // array inside a record is one rule and not a special case. While the recursion
+  // did not exist, this function was the refusal that kept the engines from
+  // disagreeing (the interpreter would have printed `[object Object]` and Rust its
+  // Debug form); the agreement is now measured in tests/aggregate_text.test.mjs.
   function printableType(t) {
     if (!t) return true;
-    if (t.base === 'void') return false;
-    if (t.base === 'record') return false;
-    if (t.base === 'array') return printableScalar(t.elem);
-    return true;
+    return t.base !== 'void';
   }
 
   function requirePrintable(node, where) {
     const t = node ? node._type : null;
     if (printableType(t)) return;
-    let fix = '';
-    if (t.base === 'void') fix = ' (the call returns no value)';
-    else if (t.base === 'record') fix = "; a record has no agreed text form — print its fields";
-    else if (t.base === 'array') {
-      fix = printableScalar(t.elem)
-        ? ''
-        // The elements are the problem, not the container: the message names the
-        // construct that works now instead of the loop the reader had to write.
-        : `; its elements are ${typeToString(t.elem)}, which have no agreed text form — iterate with 'for x in xs' and print each element`;
-    }
-    err(`${where}: cannot print a value of type ${typeToString(t)}${fix}`);
+    err(`${where}: cannot print a value of type ${typeToString(t)}` +
+        (t.base === 'void' ? ' (the call returns no value)' : ''));
   }
 
   // A void expression cannot be bound: `let x = f()` where `f` returns

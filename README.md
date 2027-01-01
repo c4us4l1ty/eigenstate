@@ -92,9 +92,11 @@ A table can also be *read*: `print xs` renders `[a, b, c]` with each element
 written exactly as a scalar is (one text form, the same digits in the interpreter,
 the Rust binary and the C binary), `len(xs)` is folded from the type while
 `len(s)` counts UTF-8 bytes, and `for x in xs` binds a copy of one element per
-iteration over a snapshot of the array. A record, or an array of records, is
-still refused by name — the message says to iterate and print the fields. See
-[`examples/table_scan.es`](examples/table_scan.es).
+iteration over a snapshot of the array. A record prints by the same recursion —
+`{ f: v, g: w }`, fields in declaration order, every value rendered as it would
+be on its own — so `print` refuses exactly one thing now: a call that returns
+nothing. See [`examples/table_scan.es`](examples/table_scan.es) and
+[`examples/record_report.es`](examples/record_report.es).
 
 A space can search a realization layout with the closed `layout { aos, soa }`
 dimension (`examples/layout_grid.es`). The native backend keeps independent
@@ -142,7 +144,7 @@ from the same grant, and the status table prints `statically_checked` rather tha
 
 ```sh
 npm install          # installs @rustbin Cargo, rustc, and rust-std
-npm test             # checker, interpreter, native parity, constraint reuse, node memo, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, array surface, path assignment, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (777 tests)
+npm test             # checker, interpreter, native parity, constraint reuse, node memo, ESIR, codegen snapshots, units, lineage, differential, agent CLI, examples, arrays, array surface, aggregate text, path assignment, quantities, budgets, laws, contracts, persistence, proofs, certified parity, support matrix, layout, measurement, calibration, promotion (782 tests)
 npm run test:fast    # everything that needs no Rust toolchain (~30 s)
 node bin/eigenstate.mjs doctor                     # environment + exact capability matrix
 node bin/eigenstate.mjs guide start                # offline guide for people and agents

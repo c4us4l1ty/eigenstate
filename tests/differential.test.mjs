@@ -292,7 +292,11 @@ test('differential: the refusal shapes are refused for the stated reason', () =>
   // the checker: silently accepting a dimension mismatch is the failure the
   // language exists to prevent.
   let n = 0;
-  for (let s = 1; s <= 120; s++) {
+  // The refused shape owns one seed bucket in every `SHAPES.length`, and its
+  // cases cycle by `seed % cases.length`, so the sweep has to scale with the shape
+  // list or a growing grammar quietly stops exercising refusals (it did: the bound
+  // was a fixed 120 and the container slice's shapes cut it from 7 cases to 5).
+  for (let s = 1; s <= SHAPES.length * 14; s++) {
     const g = generate(s);
     if (g.shape !== 'refused') continue;
     n++;
@@ -304,5 +308,5 @@ test('differential: the refusal shapes are refused for the stated reason', () =>
     assert.ok(errors.some((e) => g.expect.test(e)),
       `seed ${s} (${g.why}): expected a refusal matching ${g.expect}, got:\n${errors.join('\n') || '(none)'}`);
   }
-  assert.ok(n >= 6, `expected to exercise refusals, saw ${n}`);
+  assert.ok(n >= 7, `expected to exercise every refusal case, saw ${n}`);
 });

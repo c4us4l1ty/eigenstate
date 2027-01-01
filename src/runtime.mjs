@@ -44,13 +44,27 @@ export function formatNumber(x) {
   return neg ? `-${out}` : out;
 }
 
+/**
+ * The one text form, recursively (docs/ESIR-v0.2.md §1.26, §1.27).
+ *
+ * An array is `[a, b, c]` and a record is `{ f: v, g: w }`, each element rendered
+ * by these same rules; scalars are as themselves. The record's field order is
+ * the value's own key order, which the checker makes declaration order by
+ * canonicalising every record literal, so this does not have to carry type
+ * information around (and cannot: the interpreter's values are plain objects).
+ * There is no type name in the text — a name only some engines could print is
+ * exactly the kind of divergence this contract exists to prevent.
+ */
 export function formatValue(v) {
   if (typeof v === 'number') return formatNumber(v);
   if (typeof v === 'boolean') return v ? 'true' : 'false';
-  // An array prints like a list. The checker refuses `print <array>` outright
-  // (there is no agreed formatting contract between the engines), so this is
-  // for error messages and for the unchecked interpreter path only.
   if (Array.isArray(v)) return `[${v.map(formatValue).join(', ')}]`;
+  if (v !== null && typeof v === 'object') {
+    const parts = Object.keys(v).map((k) => `${k}: ${formatValue(v[k])}`);
+    // A record with no fields prints `{}`, not `{  }`: the emitters write the
+    // braces and then the fields, and there is nothing between them.
+    return parts.length === 0 ? '{}' : `{ ${parts.join(', ')} }`;
+  }
   return String(v);
 }
 

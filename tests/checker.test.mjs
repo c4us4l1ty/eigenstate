@@ -314,9 +314,13 @@ test('checker: min refuses mismatched dimensions', () => {
 
 // ---- H0b: bug-hunt regressions ----
 
-test('checker: print of a record is refused (engines disagreed on the text)', () => {
-  bad(`record R { a: int } fn main { let r = R { a: 1 } print r }`,
-    /cannot print a value of type R/);
+// `print` of a record was refused here while the engines disagreed about the text
+// (the interpreter said `[object Object]`). The form is agreed now — docs/ESIR-v0.2.md
+// §1.27 — and the agreement itself is measured in tests/aggregate_text.test.mjs, so
+// this level only asserts that the checker stops refusing a value it has a form for.
+test('checker: print of a record is accepted (the text form is agreed)', () => {
+  ok(`record R { a: int } fn main { let r = R { a: 1 } print r }`);
+  ok(`record R { a: int, b: [real; 2] } fn main { let rs: [R; 2] = [R { a: 1, b: [0.5, 1.5] }, R { b: [2.5, 3.5], a: 2 }] print rs }`);
 });
 
 test('checker: print of a void call is refused', () => {

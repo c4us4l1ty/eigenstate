@@ -163,10 +163,11 @@ test('arrays: the operations the language does not have are refused, with the al
   // §1.26): both lower in all three engines now, and tests/array_surface.test.mjs
   // holds them to one text contract. What is still absent stays refused *by
   // name*, and the message names the construct that does exist instead.
+  // A record and an array of aggregates left this list on the same day the two
+  // above did, one slice later: §1.27 gave the record a text form and
+  // tests/aggregate_text.test.mjs holds the three engines to it. An empty array
+  // literal is still not a value, and `len` is still only for arrays and strings.
   refused('fn main { let xs: [int; 2] = [1, 2] } fn f { let e: [int; 0] = [] }', 'ES0306');
-  refused('record P { x: int }\nfn main { let ps: [P; 2] = [P { x: 1 }, P { x: 2 }] print ps }',
-    'ES0301', /iterate with 'for x in xs'/);
-  refused('fn main { let m: [[int; 2]; 2] = [[1, 2], [3, 4]] print m }', 'ES0301', /its elements are \[int; 2\]/);
   refused('fn main { let xs: [int; 2] = [1, 2] print len(xs[0]) }', 'ES0900', /expected an array or a string/);
   refused('fn main { for c in "abc" { print c } }', 'ES0900', /only integer ranges and fixed arrays/);
   // Ragged arrays are still not a type: the length is a literal in `[T; N]`.

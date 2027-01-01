@@ -111,9 +111,10 @@ literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,
 binary || && == != < > <= >= + - * / %. PI is a builtin constant.
 
 Fixed arrays: type \`[T; N]\` with a literal length, elements int/real/bool/
-enum/string/record/array. Read them: \`print xs\` renders \`[a, b, c]\` for an
-array of scalars (a record, or an array of records/arrays, is refused by name —
-print the fields with \`for x in xs\`); \`len(xs)\` is the length in the type,
+enum/string/record/array. Read them: \`print xs\` renders \`[a, b, c]\` and
+\`print p\` renders \`{ f: v, g: w }\` — the same recursion, fields in declaration
+order, every leaf through the scalar printer (docs/ESIR-v0.2.md §1.27);
+\`len(xs)\` is the length in the type,
 folded to a constant, and \`len(s)\` counts UTF-8 bytes; \`for x in xs\` binds a
 copy of one element per iteration over a snapshot of the array. Length mismatch, an empty literal, a constant out-of-range index and a
 non-int index are all refused at check time; a computed out-of-range index is
@@ -142,9 +143,10 @@ that needs them is outside the language, not a syntax problem to work around.
 int -> real promotion is implicit at a real position and becomes an explicit
 Cast node, so both engines agree. A literal that cannot fit i64 is refused.
 
-Void rules are enforced: no printing a record or a void call, no \`let x = f()\`
+Void rules are enforced: no printing a call that returns nothing, no \`let x = f()\`
 where f returns nothing, and a non-void function that can complete without
-returning is refused.
+returning is refused. (Printing a record is no longer a void rule — a record has
+an agreed text form; printing a void call is the one thing \`print\` refuses.)
 
 Records are cloned at call sites in the native backend; there is no aliasing
 model yet, so do not rely on reference identity anywhere.`,
