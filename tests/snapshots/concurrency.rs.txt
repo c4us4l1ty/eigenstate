@@ -221,7 +221,35 @@ fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
         }
     }
 }
-fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }
+fn eig_num_text(v: f64) -> String {
+    if v == 0.0 { return "0".to_string(); }
+    if !v.is_finite() { return if v.is_nan() { "NaN".to_string() } else if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() }; }
+    let sci = format!("{:e}", v);
+    let (mant, exp) = match sci.split_once('e') { Some((m, e)) => (m.to_string(), e.parse::<i32>().unwrap()), None => (sci, 0) };
+    let neg = mant.starts_with('-');
+    let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();
+    let out = if exp >= -6 && exp <= 20 {
+        if exp < 0 {
+            let mut s = String::from("0.");
+            for _ in 0..(-exp - 1) { s.push('0'); }
+            s.push_str(&digits);
+            s
+        } else if (exp as usize) + 1 >= digits.len() {
+            let mut s = digits.clone();
+            for _ in 0..((exp as usize) + 1 - digits.len()) { s.push('0'); }
+            s
+        } else {
+            let cut = (exp as usize) + 1;
+            format!("{}.{}", &digits[..cut], &digits[cut..])
+        }
+    } else if digits.len() == 1 {
+        format!("{}e{}{}", digits, if exp < 0 { "-" } else { "+" }, exp.abs())
+    } else {
+        format!("{}.{}e{}{}", &digits[..1], &digits[1..], if exp < 0 { "-" } else { "+" }, exp.abs())
+    };
+    if neg { format!("-{}", out) } else { out }
+}
+fn eig_json_f64(v: f64) -> String { if v.is_finite() { eig_num_text(v) } else { "null".to_string() } }
 fn eig_json_escape(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {

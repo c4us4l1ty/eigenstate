@@ -1670,6 +1670,95 @@ selection (`print p.x` prints one field, `print p` prints all of them), no width
 alignment or padding, and no sorting. `print` of a void call is still refused, and
 a `print` statement still has no value of its own to bind.
 
+### 1.28 The record's numbers: one formatter, and a divergence only text could show
+
+An evidence record is not only data. It is written to stdout, quoted in reports,
+and its fields are hashed into lineage — it is a *document*. Every parity test in
+this repository compares records as data, which is the right thing for a claim
+about a search: parsed, `0` and `0.0` are the same number. It is the wrong thing
+for a claim about the record, and while the two backends agreed about every value
+they disagreed about how three of them were spelled:
+
+| value | `JSON.stringify` (the interpreter) | Rust before | C before |
+|---|---|---|---|
+| `2.0` | `2` | `2.0` | `2` |
+| the double nearest `1e-6` | `0.000001` | `1e-6` | `9.9999999999999995e-07` |
+| `1e21` | `1e+21` | `1e21` | `1e+21` |
+| `0.1` | `0.1` | `0.1` | `0.10000000000000001` |
+| the objective of `minimize (cfg.x - 0.1)^2` at `x = 0.125` | `0.0006249999999999997` | `0.0006249999999999997` | `0.00062499999999999969` |
+
+Rust wrote `{:?}`, which leaves the `.0` on an integral value and switches to
+exponent notation at magnitudes `Number::toString` does not; C wrote `%.17g`,
+which is the *exact* value rather than the shortest that round-trips. Neither
+had ever been compared as text, so neither was noticed: every existing test
+parses both sides first.
+
+**The rule, and who owns it.** The record's real numbers are `Number::toString` —
+the rule `JSON.stringify` uses, and therefore the rule the interpreter's record
+has always followed: the shortest decimal that round-trips, positional between
+`1e-6` and `1e21`, exponent notation (`e+N`, never `E`) outside it, `0` for both
+zeroes, `null` for a non-finite value. There is one formatter per backend and the
+record uses it everywhere; nothing formats a number inline.
+
+- **Rust** already had the function — `eig_num_text`, written for §1.26's
+  `print` — but it lived inside the certified-search prelude, so a grid search
+  could not call it. It moved to the prelude every program with a search gets,
+  and `eig_json_f64` became `if v.is_finite() { eig_num_text(v) } else { "null" }`.
+  That is the whole Rust change: the digits were already right for `print`, and
+  the record had simply never used them.
+- **C** had to gain the function. The digits come from the first `%.*e` precision
+  that `strtod` reads back as the same double (a correctly-rounded `printf` gives
+  the closest p-digit decimal, so the first precision that round-trips is the
+  shortest), and the layout is written out the way `eig_num_text` lays it out.
+  `%.17g` is gone from the record path; it is still what the C prelude used to
+  do, and this is the line that stops it coming back.
+
+**Evidence it ships with.** `tests/record_numbers.test.mjs`, four claims, all of
+them about text:
+
+1. *Canonical tokens.* Every number in a record — eighteen programs, from a
+   degenerate space that carries one literal into the record unchanged to a
+   pareto front, a profile, a subsample's tolerance and an integer objective — is
+   spelled the way `JSON.stringify` spells the number it parses to. The check
+   asks each token about itself (`raw === JSON.stringify(JSON.parse(raw))`), so
+   it needs no second engine and no fixed corpus.
+2. *The same bytes from both backends.* The two records are byte-identical after
+   normalising exactly one field — `provenance.backend`, whose job is to differ.
+   This is the claim a value comparison could not make: it fails on a single
+   differing digit anywhere in the document.
+3. *Pinned spellings.* A canonical-token check cannot see a change applied
+   consistently to both emitters, so the eight values where the plausible rules
+   disagree are pinned to their expected text (`2`, `0.000001`, `1e-7`, `1e+21`,
+   `5e-324`, `1.7976931348623157e+308`, …).
+4. *The interpreter's own text.* For the same twelve values, the token in the
+   binary's record equals `JSON.stringify` of the interpreter's value — the
+   binaries are checked against the reference writer, not against each other.
+
+`tests/backend_conformance.test.mjs` carries the same obligation as a rule every
+backend owes, so a third backend joins the claim by existing rather than by being
+compared to the second. `tests/record_text.mjs` is the reader both use: it walks
+a record's JSON source and returns every number token with its path, because a
+parser would throw the spelling away.
+
+**What this does not claim.** The interpreter's report and a binary's record line
+are two documents that share their numbers and not their key sets: the report
+carries `certified`, `nodeReuse` and `narrowing`, the binary's line carries
+`resolution` at top level, and neither is a prefix of the other. Unifying the two
+shapes is a separate claim and is not made here; what is claimed is that the
+numbers in either are spelled the same way.
+
+**The divergence it exposed.** Making the cross-backend comparison as text meant
+running it over the examples, and one of them — `examples/structural_partition.es`
+— disagreed in a *value*, not a spelling: `28.693593156619666` from the
+interpreter and the Rust binary, `28.69359315661967` from the C binary. The cause
+is not a formatter: the C backend calls the host `libm`'s `exp`, while the
+interpreter and the Rust backend evaluate V8's fdlibm, and for some arguments the
+two differ by one ulp (filed with the reproduction and the closing slice as issue
+#71). That is why the cross-engine corpus above is exact arithmetic — the
+spelling claim must not rest on a transcendental agreeing — and it is why the
+divergence is written down instead of tolerated: a backend whose `exp` is the
+host's is a backend whose program is a function of its platform.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -1727,13 +1816,13 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 790 tests, native parity included
+npm test                                  # 796 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 32 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 35 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md   # regenerate; CI asserts equality
 node bin/eigenstate.mjs esir --effects            # the F6 classification table (no program needed)
@@ -1747,7 +1836,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **790/790 tests**, 200 fuzz
+Measured on this machine at the time of writing: **796/796 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

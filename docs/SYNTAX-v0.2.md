@@ -1173,10 +1173,12 @@ everything else is a documented divergence, listed below.
   coercions downstream of the checker.
 - **Objectives must be finite.** A non-finite objective refuses the search
   (§4.2). No ranking or serialization decision is made on NaN or ±Infinity.
-- **Serialization:** native JSON prints f64 with Rust's shortest
-  round-trip `{:?}` formatting, which parses back to the same binary64 value
-  the interpreter computed. `-0.0` serializes as `0.0`, matching
-  `JSON.stringify` in the interpreter report.
+- **Serialization:** a record prints a real exactly as `JSON.stringify` prints
+  it — `Number::toString`, the shortest decimal that round-trips, positional
+  between `1e-6` and `1e21` and `e±N` outside it, `2` for an integral value,
+  `0` for either zero and `null` for a non-finite one (ESIR-v0.2 §1.28). Both
+  backends route every record number through that one formatter, so a record is
+  the same bytes from either of them apart from the field that names the backend.
 - **Printed form:** `print` of a number is specified as Rust's `Display`
   for f64 — shortest round-trip digits, always positional (never
   exponential), with `-0`, `inf`, `-inf` and `NaN`. The interpreter

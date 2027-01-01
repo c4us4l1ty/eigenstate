@@ -1183,11 +1183,47 @@ export function compileRust(ast, options = {}) {
     lines.push('        }');
     lines.push('    }');
     lines.push('}');
-    // JSON numbers must be finite: non-finite f64 -> null (the same value
-    // JSON.stringify produces for NaN/Infinity in the interpreter report).
-    // -0.0 normalizes to 0.0 so the JSON number matches JSON.stringify in the
-    // interpreter report (JSON.stringify(-0) is "0").
-    lines.push('fn eig_json_f64(v: f64) -> String { let v = if v == 0.0 { 0.0 } else { v }; if v.is_finite() { format!("{:?}", v) } else { "null".to_string() } }');
+    // `Number::toString`, which is the rule `JSON.stringify` uses
+    // (docs/ESIR-v0.2.md §1.28): positional between 1e-6 and 1e21, exponent
+    // notation outside it, no trailing `.0` on an integral value, `e+N` with
+    // the sign. Rust's `{}` is positional everywhere, its `{:?}` leaves the
+    // `.0` on and switches magnitude at other points, and neither matches
+    // the interpreter's record — so the record number text is this function
+    // and not a `format!` argument.
+    lines.push('fn eig_num_text(v: f64) -> String {');
+    lines.push('    if v == 0.0 { return "0".to_string(); }');
+    lines.push('    if !v.is_finite() { return if v.is_nan() { "NaN".to_string() } else if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() }; }');
+    lines.push('    let sci = format!("{:e}", v);');
+    lines.push('    let (mant, exp) = match sci.split_once(\'e\') { Some((m, e)) => (m.to_string(), e.parse::<i32>().unwrap()), None => (sci, 0) };');
+    lines.push('    let neg = mant.starts_with(\'-\');');
+    lines.push('    let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();');
+    lines.push('    let out = if exp >= -6 && exp <= 20 {');
+    lines.push('        if exp < 0 {');
+    lines.push('            let mut s = String::from("0.");');
+    lines.push('            for _ in 0..(-exp - 1) { s.push(\'0\'); }');
+    lines.push('            s.push_str(&digits);');
+    lines.push('            s');
+    lines.push('        } else if (exp as usize) + 1 >= digits.len() {');
+    lines.push('            let mut s = digits.clone();');
+    lines.push('            for _ in 0..((exp as usize) + 1 - digits.len()) { s.push(\'0\'); }');
+    lines.push('            s');
+    lines.push('        } else {');
+    lines.push('            let cut = (exp as usize) + 1;');
+    lines.push('            format!("{}.{}", &digits[..cut], &digits[cut..])');
+    lines.push('        }');
+    lines.push('    } else if digits.len() == 1 {');
+    lines.push('        format!("{}e{}{}", digits, if exp < 0 { "-" } else { "+" }, exp.abs())');
+    lines.push('    } else {');
+    lines.push('        format!("{}.{}e{}{}", &digits[..1], &digits[1..], if exp < 0 { "-" } else { "+" }, exp.abs())');
+    lines.push('    };');
+    lines.push('    if neg { format!("-{}", out) } else { out }');
+    lines.push('}');
+    // JSON numbers are that text, with the one difference JSON needs: a
+    // non-finite value is `null` rather than `NaN`/`Infinity`, because a record
+    // is read by a JSON parser and `null` is how the interpreter's
+    // `JSON.stringify` writes one. `-0` prints `0` because `eig_num_text` folds
+    // it (and `JSON.stringify(-0)` is `"0"`).
+    lines.push('fn eig_json_f64(v: f64) -> String { if v.is_finite() { eig_num_text(v) } else { "null".to_string() } }');
   // A message can quote a configuration (`{"x":0}`), so the error record has
   // to escape it: an unescaped one produced a record no JSON parser could read.
   lines.push('fn eig_json_escape(s: &str) -> String {');
@@ -2053,38 +2089,6 @@ function certifyPrelude(needsFdlibm = false) {
   L.push('        }');
   L.push('        Some(top)');
   L.push('    }');
-  L.push('}');
-  // `Number::toString`, which JSON.stringify also uses: positional between
-  // 1e-6 and 1e21, exponent notation outside that. Rust's `{}` is positional
-  // everywhere and its `{:?}` switches at other magnitudes, so neither matches
-  // the interpreter's claim sentence or its configuration JSON on its own.
-  L.push('fn eig_num_text(v: f64) -> String {');
-  L.push('    if v == 0.0 { return "0".to_string(); }');
-  L.push('    if !v.is_finite() { return if v.is_nan() { "NaN".to_string() } else if v > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() }; }');
-  L.push('    let sci = format!("{:e}", v);');
-  L.push('    let (mant, exp) = match sci.split_once(\'e\') { Some((m, e)) => (m.to_string(), e.parse::<i32>().unwrap()), None => (sci, 0) };');
-  L.push('    let neg = mant.starts_with(\'-\');');
-  L.push('    let digits: String = mant.chars().filter(|c| c.is_ascii_digit()).collect();');
-  L.push('    let out = if exp >= -6 && exp <= 20 {');
-  L.push('        if exp < 0 {');
-  L.push('            let mut s = String::from("0.");');
-  L.push('            for _ in 0..(-exp - 1) { s.push(\'0\'); }');
-  L.push('            s.push_str(&digits);');
-  L.push('            s');
-  L.push('        } else if (exp as usize) + 1 >= digits.len() {');
-  L.push('            let mut s = digits.clone();');
-  L.push('            for _ in 0..((exp as usize) + 1 - digits.len()) { s.push(\'0\'); }');
-  L.push('            s');
-  L.push('        } else {');
-  L.push('            let cut = (exp as usize) + 1;');
-  L.push('            format!("{}.{}", &digits[..cut], &digits[cut..])');
-  L.push('        }');
-  L.push('    } else if digits.len() == 1 {');
-  L.push('        format!("{}e{}{}", digits, if exp < 0 { "-" } else { "+" }, exp.abs())');
-  L.push('    } else {');
-  L.push('        format!("{}.{}e{}{}", &digits[..1], &digits[1..], if exp < 0 { "-" } else { "+" }, exp.abs())');
-  L.push('    };');
-  L.push('    if neg { format!("-{}", out) } else { out }');
   L.push('}');
   L.push('');
   return L;

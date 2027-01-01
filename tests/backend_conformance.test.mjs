@@ -19,6 +19,7 @@ import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { BACKENDS as BACKEND_DESCRIPTORS } from '../src/codegen/backend.mjs';
 import { backendRefusals } from '../src/esir.mjs';
+import { nonCanonicalNumbers } from './record_text.mjs';
 
 const workDir = mkdtempSync(join(tmpdir(), 'es-conformance-'));
 process.on('exit', () => { try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ } });
@@ -293,6 +294,31 @@ for (const backend of BACKENDS) {
     assert.equal(out.status, 1, `${backend.name}: a tampered log is a failure`);
     assert.equal(out.stdout, '', `${backend.name}: nothing may be printed before the store is opened`);
     assert.equal(out.stderr.trim(), "store 'log': an edit was detected at record 2", backend.name);
+  });
+}
+
+// The record is a document (docs/ESIR-v0.2.md §1.28). A backend that agrees
+// about every value and disagrees about how a number is spelled writes a
+// different record, and both backends did: Rust left the `.0` on an integral
+// real, C printed `%.17g`'s exact value instead of the shortest that round-trips.
+// No value-level comparison could see it, so the obligation is stated as text.
+const NUMBER_TEXT_PROGRAM = `
+  space s { x: real in [0.1, 0.1] y: real in [1e-7, 1e-7] }
+  eigenstate { space s minimize cfg.x as err maximize cfg.y as gain strategy grid mode pareto }`;
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): a record spells its numbers the way JSON.stringify does`, () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    const name = `${backend.name}-numbers-${counter++}`;
+    const ast = parse(NUMBER_TEXT_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 6 });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    const lines = execFileSync(binary, { encoding: 'utf8' }).split('\n').filter((l) => l.startsWith('{'));
+    assert.ok(lines.length > 0, `${backend.name}: no record on stdout`);
+    for (const line of lines) {
+      assert.deepEqual(nonCanonicalNumbers(line), [],
+        `${backend.name}: the record spells a number differently from JSON.stringify`);
+    }
   });
 }
 

@@ -767,13 +767,51 @@ export function compileC(ast, options = {}) {
   lines.push('    for (int i = 0; i < n; i++) acc *= x;');
   lines.push('    return acc;');
   lines.push('}');
-  // JSON numbers, the same normalisation the Rust backend applies: -0 prints as
-  // 0 and a non-finite value prints as null, so a record that came out of a
-  // broken run is still parseable and says "null" rather than "nan".
-  lines.push('static void eig_pf64(double v) {');
+  // JSON numbers: `Number::toString`, the rule `JSON.stringify` uses, which is
+  // the rule the interpreter's record has always followed (docs/ESIR-v0.2.md
+  // §1.28). It is not `%.17g` — that prints the exact value (`9.9999999999999995e-07`
+  // for the double nearest 1e-6), and it is not `%.17g`-with-trimming either:
+  // the digits have to be the *shortest* that round-trip, and the layout has to
+  // switch to exponent notation exactly outside 1e-6..1e21. So the digits come
+  // from the first `%.*e` precision that `strtod` reads back as the same double
+  // (correctly-rounded printf gives the closest p-digit decimal, and the first p
+  // that round-trips is the shortest), and the layout is written out here the
+  // way the Rust backend's `eig_num_text` writes it.
+  lines.push('static void eig_json_f64(double v) {');
+  lines.push('    char buf[64];');
   lines.push('    if (!isfinite(v)) { fputs("null", stdout); return; }');
-  lines.push('    if (v == 0.0) v = 0.0;');
-  lines.push('    printf("%.17g", v);');
+  lines.push('    if (v == 0.0) { fputs("0", stdout); return; }');
+  lines.push('    double a = fabs(v);');
+  lines.push('    int p = 0;');
+  lines.push('    for (; p < 17; p++) {');
+  lines.push('        snprintf(buf, sizeof buf, "%.*e", p, a);');
+  lines.push('        if (strtod(buf, NULL) == a) break;');
+  lines.push('    }');
+  lines.push('    char digits[32];');
+  lines.push('    int n = 0;');
+  lines.push('    const char *q = buf;');
+  lines.push('    for (; *q != 0 && *q != \'e\'; q++) if (*q >= \'0\' && *q <= \'9\') digits[n++] = *q;');
+  lines.push('    while (n > 1 && digits[n - 1] == \'0\') n--;');
+  lines.push('    digits[n] = 0;');
+  lines.push('    int exp = (int)strtol(q + 1, NULL, 10);');
+  lines.push('    if (v < 0) fputc(\'-\', stdout);');
+  lines.push('    if (exp >= -6 && exp <= 20) {');
+  lines.push('        if (exp < 0) {');
+  lines.push('            fputs("0.", stdout);');
+  lines.push('            for (int i = 0; i < -exp - 1; i++) fputc(\'0\', stdout);');
+  lines.push('            fputs(digits, stdout);');
+  lines.push('        } else if (exp + 1 >= n) {');
+  lines.push('            fputs(digits, stdout);');
+  lines.push('            for (int i = 0; i < exp + 1 - n; i++) fputc(\'0\', stdout);');
+  lines.push('        } else {');
+  lines.push('            printf("%.*s.", exp + 1, digits);');
+  lines.push('            fputs(digits + exp + 1, stdout);');
+  lines.push('        }');
+  lines.push('    } else if (n == 1) {');
+  lines.push('        printf("%se%c%d", digits, exp < 0 ? \'-\' : \'+\', exp < 0 ? -exp : exp);');
+  lines.push('    } else {');
+  lines.push('        printf("%c.%se%c%d", digits[0], digits + 1, exp < 0 ? \'-\' : \'+\', exp < 0 ? -exp : exp);');
+  lines.push('    }');
   lines.push('}');
   lines.push('static int eig_cmp(double a, double b, bool maximize) {');
   lines.push('    int c = (a < b) ? -1 : ((a > b) ? 1 : 0);');
@@ -1669,15 +1707,15 @@ export function compileC(ast, options = {}) {
       if (base === 'enum') lines.push(`        printf("\\"%s\\"", rows[rowi].${dim.ident});`);
       else if (base === 'int') lines.push(`        printf("%lld", (long long)rows[rowi].${dim.ident});`);
       else if (base === 'bool') lines.push(`        fputs(rows[rowi].${dim.ident} ? "true" : "false", stdout);`);
-      else lines.push(`        eig_pf64(rows[rowi].${dim.ident});`);
+      else lines.push(`        eig_json_f64(rows[rowi].${dim.ident});`);
     });
     lines.push('        fputs("},\\"objective\\":", stdout);');
-    lines.push(`        eig_pf64(${N > 0 ? `vals[rowi * ${N}]` : '0.0'});`);
+    lines.push(`        eig_json_f64(${N > 0 ? `vals[rowi * ${N}]` : '0.0'});`);
     lines.push('        fputs(",\\"objectives\\":{", stdout);');
     objectives.forEach((o, j) => {
       if (j > 0) lines.push('        fputc(\',\', stdout);');
       lines.push(`        fputs("\\"${cString(o.name)}\\":", stdout);`);
-      lines.push(`        eig_pf64(vals[rowi * ${N} + ${j}]);`);
+      lines.push(`        eig_json_f64(vals[rowi * ${N} + ${j}]);`);
     });
     lines.push('        fputs("},\\"constraint_results\\":[", stdout);');
     let evidenceOffset = 0;
