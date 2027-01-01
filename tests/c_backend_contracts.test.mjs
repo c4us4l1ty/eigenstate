@@ -19,8 +19,9 @@
 //     computed it.
 //
 // What this does not claim: that a proof replaces a check (`src/discharge.mjs`
-// settles some postconditions; the runtime check stays), or that the C backend
-// now lowers budgets or tasks.
+// settles some postconditions; the runtime check stays). (Tasks, which this
+// comment used to list alongside budgets, lower as of docs/ESIR-v0.2.md §1.30 —
+// tests/tasks.test.mjs is where that is claimed.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

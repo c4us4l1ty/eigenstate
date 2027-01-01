@@ -1876,6 +1876,73 @@ exactly this kind is still open and filed, found while writing this section:
 `round` rounds half away from zero in Rust (`round(-0.5)` is `-1`) and half
 toward `+inf` in the interpreter and in JavaScript (`-0`), issue #73.
 
+### 1.30 `task` in C: a declaration form is not an execution model
+
+The C backend refused `task` with the sentence *"task declarations (the C backend
+has no task scheduler)"*. There is no task scheduler in this language to have: a
+`task` carries no concurrency semantics. The checker binds it in the same branch
+as a `fn` (`src/check.mjs`, one signature table and one body walk for both kinds),
+the interpreter runs it as a function, the Rust backend has lowered it as a plain
+sequential function since the first native slice, and both kinds reach the
+emitters as `module.transforms`. The C emitter never branched on the distinction
+either — so the refusal was a row in a table, and the same program was admissible
+on two engines and inadmissible on the third. Refusing is only honest when the
+refusal names a real boundary; this one named a mechanism that does not exist.
+
+**What changed.** One row: `Task` left `BACKEND_SUPPORT.c.refusedKinds`,
+joined `lowersKinds`, and `loweredSummary` gained `task`. That is the whole
+change, and it is the point of the slice. The emitter, the checker and the IR are
+untouched, because a task was already a transform in every one of them; what was
+wrong was the *claim* the C backend made about itself. `docs/SUPPORT-MATRIX.md`
+is regenerated (`| Task | lowers |` where it said `refuses`), and the disposition
+now has a test rather than only a table cell.
+
+**Evidence it ships with.** `tests/tasks.test.mjs`, four claims, all of them
+behavioural:
+
+1. *A task in every position a function can take.* Nine programs — called from
+   `main`, called from another task, recursive with a base case, a record
+   parameter and a record return, an array parameter and an array return, a `void`
+   body that prints, under a `contract` that holds, with a `requires [net]` list,
+   and called from an eigenstate constraint and objective — whose printed values,
+   diagnostics and exit status are compared with the interpreter in both compiled
+   backends. Where the program runs a search, the record the two compiled
+   backends write is compared as bytes with `provenance.backend` normalised.
+2. *Memoization.* `@derive Memo` on a task is the one place a task's body changes
+   shape (the cache wrapper), and the evidence line it appends is compared as text
+   between the two binaries: `{"square":{"hits":1,"misses":2}}` for three calls,
+   and `{"area":{"hits":1,"misses":1}}` when the same task also carries a
+   `contract`, in which case the contract wrapper must sit *outermost* over the
+   cache — a cached value still passed its clauses on the call that computed it.
+   The interpreter does not append that line — the compiled backends do, for a
+   `fn` as for a task — so the values are compared on all three and the line on
+   the two.
+3. *A clause that breaks.* A contract violation is a runtime failure: the
+   sentence on stderr, the empty stdout and exit status 1 must match — for
+   `ensures` on the returned value and for `requires` before the call, the latter
+   through the memo wrapper. The interpreter prefixes its report with
+   `RuntimeError: ` and the binaries do not — the same difference a `fn` shows, so
+   the comparison drops the prefix and not the sentence.
+4. *The disposition itself*, which is also the falsifier: `Task` is in C's
+   `lowersKinds`, absent from `refusedKinds` and present in `loweredSummary`;
+   `backendRefusals` on a task program is empty for both backends, where before
+   it answered with the scheduler sentence; and the IR still says what the
+   declaration was (`transforms[].kind === 'task'`), because a disposition is not
+   a classification: the record's lineage still names `Task:name`.
+
+The kit carries the same obligation (`tests/backend_conformance.test.mjs`): a task
+program joined the shared value corpus — record parameter and return, recursion,
+a `requires` list, all in one program — and the refusal table's own test asserts
+that a task program is refused by *nothing* in C. With the row restored, all four
+claims in `tests/tasks.test.mjs` fail and none passes.
+
+**What this does not claim.** That anything runs concurrently. `race`, `par`, and
+`service` are still refused by name in both compiled backends, and a task is still
+a sequential function: the slice removes a divergence in what the engines *claim*,
+not a limitation in what they do. It also does not change the record: a search
+whose objective calls a task writes `Task:name` in its lineage closure, which it
+did before.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -1933,7 +2000,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 801 tests, native parity included
+npm test                                  # 805 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -1953,7 +2020,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **801/801 tests**, 200 fuzz
+Measured on this machine at the time of writing: **805/805 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

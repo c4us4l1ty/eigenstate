@@ -322,7 +322,13 @@ export const BACKEND_SUPPORT = Object.freeze({
     certifyOverIntervals: 'algebraic',
     layoutGrid: false,
     lowersKinds: Object.freeze([
-      'Fn', 'Contract', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
+      // `Task` joined on 2026-12-30 (docs/ESIR-v0.2.md §1.30): a `task` in this
+      // language carries no concurrency semantics — it is a function-shaped
+      // declaration, and the interpreter runs it exactly as it runs a `fn` — so
+      // refusing it here was a divergence, not a boundary. The emitter never
+      // branched on the distinction to begin with (both kinds arrive in
+      // `module.transforms`), which is why the row was the whole change.
+      'Task', 'Fn', 'Contract', 'Record', 'Space', 'Constraint', 'Law', 'Eigenstate', 'Profile',
       // `Budget` joined on 2026-12-30: the C backend carries the same
       // program-wide counter the Rust backend does, in the same loop position,
       // with the sentence from src/budget.mjs (tests/budgets.test.mjs).
@@ -351,7 +357,6 @@ export const BACKEND_SUPPORT = Object.freeze({
     ]),
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
-      Task: 'task declarations (the C backend has no task scheduler)',
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
@@ -365,6 +370,12 @@ export const BACKEND_SUPPORT = Object.freeze({
       // `Contract` left this row on 2026-12-30: the C backend now emits the
       // same checking wrapper the Rust backend does, with the same sentence and
       // exit status (src/codegen/c.mjs, tests/c_backend_contracts.test.mjs).
+      // `Task` left this row on 2026-12-30 (docs/ESIR-v0.2.md §1.30): the
+      // sentence said the C backend "has no task scheduler", which was never the
+      // reason — a `task` here is a function-shaped declaration with no
+      // concurrency semantics, the interpreter runs it as a `fn`, and the Rust
+      // backend has lowered it since the first native slice. Both kinds reach
+      // the emitter as transforms, so the row was the divergence.
       // `Derive` had a row here once; it was dead — `@derive` is a property
       // of a declaration (`decl.derives`), never a node kind, and the only
       // derive with semantics (`Memo`) is checked by the walk as a property
@@ -372,7 +383,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array', 'contract', 'budget', 'store']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});

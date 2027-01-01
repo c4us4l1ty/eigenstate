@@ -185,6 +185,29 @@ const VALUE_PROGRAMS = {
         print h[0][0]
         print g[2][1]
     }`,
+  // A `task` carries no concurrency semantics: the checker binds it in the same
+  // branch as a `fn` and both kinds reach the IR as transforms, so "a task is a
+  // function" is an obligation every backend shares, not a feature of one
+  // (docs/ESIR-v0.2.md §1.30). The C backend refused it by name until this row
+  // existed, which made the same program admissible on two engines and not the
+  // third.
+  'a task in every position a function can take': `
+    record Point { x: real, y: real }
+    capability net { connect(url) }
+    task norm2(p: Point) -> real { return p.x * p.x + p.y * p.y }
+    task shift(p: Point, k: real) -> Point { return Point { x: p.x + k, y: p.y + k } }
+    task fact(n: int) -> int {
+        if n <= 1 { return 1 }
+        return n * fact(n - 1)
+    }
+    task label(url: string) requires [net] -> int { return len(url) }
+    fn main {
+        let q: Point = shift(Point { x: 1.5, y: 2.5 }, 1.0)
+        print norm2(q)
+        print q
+        print fact(6)
+        print label("abcd")
+    }`,
   'a record holding an array': `
     record Bag { xs: [real; 3], tag: int }
     fn bump(b: Bag) -> real { return b.xs[0] + b.xs[2] }
@@ -381,16 +404,22 @@ for (const backend of BACKENDS) {
     assert.match(refusals[0], /certify/);
     if (backend.name === 'c') {
       assert.match(refusals[0], /search strategy 'certify'/);
-      // Functions, records and memoized functions lower in C now
-      // (statement emitter, value structs, wrapper caches); what still
-      // refuses by name is tasks and the rest of the refusal table (see
-      // tests/c_backend_fns.test.mjs).
+      // Functions, records, memoized functions and tasks lower in C now
+      // (statement emitter, value structs, wrapper caches, the same transform
+      // path); what still refuses by name is the rest of the refusal table
+      // (see tests/c_backend_fns.test.mjs and tests/tasks.test.mjs).
       const records = `
         record Point { x: real y: real }
         space s { x: real in [0.0, 1.0] }
         eigenstate { space s minimize cfg.x as err strategy grid mode one }`;
       assert.deepEqual(backendRefusals(parse(records), 'c'), []);
       assert.deepEqual(backendRefusals(parse(fns), 'c'), []);
+      // A `task` is a function-shaped declaration, not concurrency: it is an
+      // obligation of every backend, and the row that refused it was a hole.
+      const tasks = `
+        task add(a: int, b: int) -> int { return a + b }
+        fn main { print add(1, 2) }`;
+      assert.deepEqual(backendRefusals(parse(tasks), 'c'), []);
       // And a grid search with no functions is not refused: the subset is a
       // statement about what the backend can do, not a blanket warning.
       assert.deepEqual(backendRefusals(parse(PROGRAMS['a real space, mode all with a limit']), 'c'), []);

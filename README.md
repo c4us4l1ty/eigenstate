@@ -296,9 +296,13 @@ expression, or a builtin outside the supported interval set.
 There are two backends, and the second one exists to test the first's claim. The
 Rust backend lowers spaces, constraints, profiles, records, functions, tasks,
 arrays, budgets, contracts, stores and all three strategies; `src/codegen/c.mjs`
-emits C99 for the grid path — spaces, constraints, laws, profiles, `grid` with
+emits C99 for the same declarations — spaces, constraints, laws, profiles,
+`fn`/`task`, records, arrays, contracts, budgets, stores, and `grid` with
 `all`/`one`/`pareto` and a limit — from the same IR, and refuses the rest by name
-(`compile <file> --support --backend c`). `tests/backend_conformance.test.mjs` is
+(`compile <file> --support --backend c`). A `task` is a function-shaped
+declaration with no concurrency semantics, so it lowers there exactly as a `fn`
+does (docs/ESIR-v0.2.md §1.30); `race`, `par` and `service` are what is still
+refused. `tests/backend_conformance.test.mjs` is
 the kit: one table of obligations (the interpreter's record field for field,
 refusal-by-name, two-run byte equality, the non-finite refusal) that every
 backend must pass, so "a backend can be written against ESIR alone" is a

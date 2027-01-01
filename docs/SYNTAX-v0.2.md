@@ -20,8 +20,9 @@ A v0.2 program is a sequence of declarations:
 
 - `space`, `constraint`, `eigenstate` — the design-space core;
 - `record` — a named product type with typed fields;
-- `fn` / `task` — functions (in the native backend both lower to plain
-  sequential Rust functions; `task` carries no concurrency semantics);
+- `fn` / `task` — functions (both lower to plain sequential functions in every
+  compiled backend; `task` carries no concurrency semantics, and is a
+  declaration form rather than a different execution model — ESIR-v0.2 §1.30);
 - `service` — a named table of methods, callable in the interpreter as
   `svc.method(args)` (see §4.6); the native backend refuses it by name;
 - `quantity` — names one dimension and its canonical unit, and declares
