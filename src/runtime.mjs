@@ -4,6 +4,7 @@
 // execution semantics.
 
 import { contractMessage } from './contract.mjs';
+import { intArithmeticMessage, intModuloMessage } from './int-range.mjs';
 import { bitsForType } from './thermo.mjs';
 import { headAsInt } from './store.mjs';
 import { NodeMemo } from './node-memo.mjs';
@@ -308,14 +309,26 @@ async function evalBinary(node, env, services, rt) {
   // 0 in Rust, which made the engines print different digits for the same
   // integer result. Integer-typed results are canonicalized so that zero is
   // +0; real results keep the sign (both engines print "-0" for -0.0).
+  // An `int` is an integer in ±(2^53 - 1) (§1.31), and `+`/`-`/`*` can leave
+  // that range: the interpreter's answer was a double past it — a value the
+  // type does not have — Rust's was a panic, and C's a wrap, so the same
+  // program was three programs (docs/ESIR-v0.2.md §1.32, src/int-range.mjs).
+  // `%` cannot leave it — the remainder of two ints is no larger than the
+  // divisor, which is an int — so it keeps the plain canonicalisation.
   const canon = (v) => (node._type?.base === 'int' && v === 0 ? 0 : v);
+  const checked = (v, op) => {
+    if (node._type?.base === 'int' && (v > 9007199254740991 || v < -9007199254740991)) {
+      throw new RuntimeError(intArithmeticMessage(op));
+    }
+    return canon(v);
+  };
   switch (node.op) {
-    case '+': return canon(l + r);
-    case '-': return canon(l - r);
-    case '*': return canon(l * r);
+    case '+': return checked(l + r, '+');
+    case '-': return checked(l - r, '-');
+    case '*': return checked(l * r, '*');
     case '/': return l / r;
     case '%':
-      if (r === 0) throw new RuntimeError('integer modulo by zero');
+      if (r === 0) throw new RuntimeError(intModuloMessage());
       return canon(l % r);
     case '==': return valuesEqual(l, r);
     case '!=': return !valuesEqual(l, r);

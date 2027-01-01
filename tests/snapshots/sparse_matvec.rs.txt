@@ -2,6 +2,24 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+fn eig_int_mul(a: i64, b: i64) -> i64 {
+    let r = (a as f64) * (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a * b
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_blocking { rows: &'static str }
 
@@ -46,12 +64,12 @@ fn y_dense() -> [i64; 4] {
         let mut j: i64 = 0i64;
         eig_thermo_charge(3, 64u64);
         while (j < 4i64) {
-            { let __es_i = i; let __es_v = (eig_index_get(&y, i) + (eig_index_get(&dense, ((i * 4i64) + j)) * eig_index_get(&x, j))); eig_index_set(&mut y, __es_i, __es_v); }
+            { let __es_i = i; let __es_v = eig_int_add(eig_index_get(&y, i), eig_int_mul(eig_index_get(&dense, eig_int_add(eig_int_mul(i, 4i64), j)), eig_index_get(&x, j))); eig_index_set(&mut y, __es_i, __es_v); }
             eig_thermo_charge(1, 64u64);
-            j = (j + 1i64);
+            j = eig_int_add(j, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return y;
@@ -68,19 +86,19 @@ fn y_csr(rows: &'static str) -> [i64; 4] {
     while (ii < 4i64) {
         let mut i: i64 = ii;
         eig_thermo_charge(3, 64u64);
-        while (i < (ii + rs)) {
+        while (i < eig_int_add(ii, rs)) {
             let mut k: i64 = eig_index_get(&row_ptr, i);
             eig_thermo_charge(3, 64u64);
-            while (k < eig_index_get(&row_ptr, (i + 1i64))) {
-                { let __es_i = i; let __es_v = (eig_index_get(&y, i) + (eig_index_get(&val, k) * eig_index_get(&x, eig_index_get(&col, k)))); eig_index_set(&mut y, __es_i, __es_v); }
+            while (k < eig_index_get(&row_ptr, eig_int_add(i, 1i64))) {
+                { let __es_i = i; let __es_v = eig_int_add(eig_index_get(&y, i), eig_int_mul(eig_index_get(&val, k), eig_index_get(&x, eig_index_get(&col, k)))); eig_index_set(&mut y, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
-                k = (k + 1i64);
+                k = eig_int_add(k, 1i64);
                 eig_thermo_charge(0, 64u64);
             }
-            i = (i + 1i64);
+            i = eig_int_add(i, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        ii = (ii + rs);
+        ii = eig_int_add(ii, rs);
         eig_thermo_charge(0, 64u64);
     }
     return y;
@@ -90,9 +108,9 @@ fn checksum(y: [i64; 4]) -> i64 {
     let mut total: i64 = 0i64;
     let mut i: i64 = 0i64;
     while (i < 4i64) {
-        total = (total + eig_index_get(&y, i));
+        total = eig_int_add(total, eig_index_get(&y, i));
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return total;
@@ -129,7 +147,7 @@ fn eig_grid_at_blocking(g: &EigGrid_blocking, mut i: usize) -> EigSpace_blocking
     EigSpace_blocking { rows: g.rows[i_rows].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize].clone()

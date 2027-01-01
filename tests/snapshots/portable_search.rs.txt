@@ -48,7 +48,7 @@ fn eig_grid_at_plate(g: &EigGrid_plate, mut i: usize) -> EigSpace_plate {
     EigSpace_plate { thickness: g.thickness[i_thickness].clone(), width: g.width[i_width].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
     match (a.is_nan(), b.is_nan()) {

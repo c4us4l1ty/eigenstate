@@ -15,7 +15,7 @@ fn eig_user_main() {
     println!("{}", burn_time(7.8f64, 9.81f64));
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 
 struct EigCert {
     method: &'static str,

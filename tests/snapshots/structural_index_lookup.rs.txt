@@ -5,6 +5,24 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+fn eig_int_mul(a: i64, b: i64) -> i64 {
+    let r = (a as f64) * (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a * b
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Lookup { work: i64, found: i64, checksum: i64 }
 
@@ -82,15 +100,15 @@ fn queries() -> i64 {
 }
 
 fn key(i: i64) -> i64 {
-    return eig_mod((i * 37i64), 64i64);
+    return eig_mod(eig_int_mul(i, 37i64), 64i64);
 }
 
 fn value(i: i64) -> i64 {
-    return eig_mod((i * 11i64), 64i64);
+    return eig_mod(eig_int_mul(i, 11i64), 64i64);
 }
 
 fn query(k: i64) -> i64 {
-    return eig_mod((k * 29i64), 64i64);
+    return eig_mod(eig_int_mul(k, 29i64), 64i64);
 }
 
 fn zero_64() -> [i64; 64] {
@@ -115,21 +133,21 @@ fn scan_lookup__es_body() -> Lookup {
         eig_thermo_charge(3, 1u64);
         while (i < entries()) {
             if (done == false) {
-                work = (work + 1i64);
+                work = eig_int_add(work, 1i64);
                 eig_thermo_charge(0, 64u64);
                 if (key(i) == q) {
-                    checksum = (checksum + value(i));
+                    checksum = eig_int_add(checksum, value(i));
                     eig_thermo_charge(0, 64u64);
-                    found = (found + 1i64);
+                    found = eig_int_add(found, 1i64);
                     eig_thermo_charge(0, 64u64);
                     done = true;
                     eig_thermo_charge(0, 1u64);
                 }
             }
-            i = (i + 1i64);
+            i = eig_int_add(i, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        k = (k + 1i64);
+        k = eig_int_add(k, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return Lookup { work: work, found: found, checksum: checksum };
@@ -156,18 +174,18 @@ fn indexed_lookup__es_body(mut b: &'static str) -> Lookup {
     while (b < buckets) {
         { let __es_i = b; let __es_v = 0i64; eig_index_set(&mut count, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
-        b = (b + 1i64);
+        b = eig_int_add(b, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     let mut i: i64 = 0i64;
     while (i < entries()) {
-        { let __es_i = eig_mod(key(i), buckets); let __es_v = (eig_index_get(&count, eig_mod(key(i), buckets)) + 1i64); eig_index_set(&mut count, __es_i, __es_v); }
+        { let __es_i = eig_mod(key(i), buckets); let __es_v = eig_int_add(eig_index_get(&count, eig_mod(key(i), buckets)), 1i64); eig_index_set(&mut count, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     let mut acc: i64 = 0i64;
@@ -178,11 +196,11 @@ fn indexed_lookup__es_body(mut b: &'static str) -> Lookup {
         eig_thermo_charge(1, 64u64);
         { let __es_i = b; let __es_v = acc; eig_index_set(&mut cursor, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        acc = (acc + eig_index_get(&count, b));
+        acc = eig_int_add(acc, eig_index_get(&count, b));
         eig_thermo_charge(0, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
-        b = (b + 1i64);
+        b = eig_int_add(b, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     { let __es_i = buckets; let __es_v = acc; eig_index_set(&mut start, __es_i, __es_v); }
@@ -192,11 +210,11 @@ fn indexed_lookup__es_body(mut b: &'static str) -> Lookup {
     while (i < entries()) {
         { let __es_i = eig_index_get(&cursor, eig_mod(key(i), buckets)); let __es_v = i; eig_index_set(&mut order, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        { let __es_i = eig_mod(key(i), buckets); let __es_v = (eig_index_get(&cursor, eig_mod(key(i), buckets)) + 1i64); eig_index_set(&mut cursor, __es_i, __es_v); }
+        { let __es_i = eig_mod(key(i), buckets); let __es_v = eig_int_add(eig_index_get(&cursor, eig_mod(key(i), buckets)), 1i64); eig_index_set(&mut cursor, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     let mut found: i64 = 0i64;
@@ -207,29 +225,29 @@ fn indexed_lookup__es_body(mut b: &'static str) -> Lookup {
         eig_thermo_charge(3, 64u64);
         let mut bq: i64 = eig_mod(q, buckets);
         eig_thermo_charge(3, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
         let mut j: i64 = eig_index_get(&start, bq);
         eig_thermo_charge(3, 64u64);
         let mut done: bool = false;
         eig_thermo_charge(3, 1u64);
-        while (j < eig_index_get(&start, (bq + 1i64))) {
+        while (j < eig_index_get(&start, eig_int_add(bq, 1i64))) {
             if (done == false) {
-                work = (work + 1i64);
+                work = eig_int_add(work, 1i64);
                 eig_thermo_charge(0, 64u64);
                 if (key(eig_index_get(&order, j)) == q) {
-                    checksum = (checksum + value(eig_index_get(&order, j)));
+                    checksum = eig_int_add(checksum, value(eig_index_get(&order, j)));
                     eig_thermo_charge(0, 64u64);
-                    found = (found + 1i64);
+                    found = eig_int_add(found, 1i64);
                     eig_thermo_charge(0, 64u64);
                     done = true;
                     eig_thermo_charge(0, 1u64);
                 }
             }
-            j = (j + 1i64);
+            j = eig_int_add(j, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        k = (k + 1i64);
+        k = eig_int_add(k, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return Lookup { work: work, found: found, checksum: checksum };
@@ -273,7 +291,7 @@ fn eig_grid_at_indexing(g: &EigGrid_indexing, mut i: usize) -> EigSpace_indexing
     EigSpace_indexing { buckets: g.buckets[i_buckets].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize].clone()

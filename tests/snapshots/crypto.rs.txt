@@ -11,6 +11,29 @@ fn eig_int_floor(x: f64) -> i64 {
     x as i64
 }
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+fn eig_int_sub(a: i64, b: i64) -> i64 {
+    let r = (a as f64) - (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '-' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a - b
+}
+fn eig_int_mul(a: i64, b: i64) -> i64 {
+    let r = (a as f64) * (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a * b
+}
+
 fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
     let hits: usize = stats.iter().map(|s| s.0).sum();
     let misses: usize = stats.iter().map(|s| s.1).sum();
@@ -64,17 +87,17 @@ fn xor32(a: i64, b: i64) -> i64 {
     let mut place: i64 = 1i64;
     let mut i: i64 = 0i64;
     while (i < 32i64) {
-        let mut bit: i64 = eig_mod((eig_mod(x, 2i64) + eig_mod(y, 2i64)), 2i64);
+        let mut bit: i64 = eig_mod(eig_int_add(eig_mod(x, 2i64), eig_mod(y, 2i64)), 2i64);
         eig_thermo_charge(3, 64u64);
-        out = (out + (bit * place));
+        out = eig_int_add(out, eig_int_mul(bit, place));
         eig_thermo_charge(0, 64u64);
         x = eig_int_floor((((x as f64) / (2i64 as f64))).floor());
         eig_thermo_charge(0, 64u64);
         y = eig_int_floor((((y as f64) / (2i64 as f64))).floor());
         eig_thermo_charge(0, 64u64);
-        place = (place * 2i64);
+        place = eig_int_mul(place, 2i64);
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return out;
@@ -85,11 +108,11 @@ fn popcount32(v0: i64) -> i64 {
     let mut count: i64 = 0i64;
     let mut i: i64 = 0i64;
     while (i < 32i64) {
-        count = (count + eig_mod(v, 2i64));
+        count = eig_int_add(count, eig_mod(v, 2i64));
         eig_thermo_charge(0, 64u64);
         v = eig_int_floor((((v as f64) / (2i64 as f64))).floor());
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return count;
@@ -99,24 +122,24 @@ fn pow2(k: i64) -> i64 {
     let mut out: i64 = 1i64;
     let mut i: i64 = 0i64;
     while (i < k) {
-        out = (out * 2i64);
+        out = eig_int_mul(out, 2i64);
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return out;
 }
 
 fn round_key(i: i64) -> i64 {
-    return eig_mod((48879i64 + (i * 40503i64)), 65536i64);
+    return eig_mod(eig_int_add(48879i64, eig_int_mul(i, 40503i64)), 65536i64);
 }
 
 fn fval(r16: i64, kr: i64, fmode: &'static str) -> i64 {
-    let mut x: i64 = eig_mod(((r16 * 251i64) + kr), 65536i64);
+    let mut x: i64 = eig_mod(eig_int_add(eig_int_mul(r16, 251i64), kr), 65536i64);
     if (fmode == "heavy") {
         x = xor32(x, eig_int_floor((((x as f64) / (256i64 as f64))).floor()));
         eig_thermo_charge(0, 64u64);
-        x = eig_mod((x * 40503i64), 65536i64);
+        x = eig_mod(eig_int_mul(x, 40503i64), 65536i64);
         eig_thermo_charge(0, 64u64);
         x = xor32(x, eig_int_floor((((x as f64) / (256i64 as f64))).floor()));
         eig_thermo_charge(0, 64u64);
@@ -135,16 +158,16 @@ fn encrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
         eig_thermo_charge(0, 64u64);
         r = t;
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
-    return ((l * 65536i64) + r);
+    return eig_int_add(eig_int_mul(l, 65536i64), r);
 }
 
 fn decrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
     let mut l: i64 = eig_int_floor((((packed as f64) / (65536i64 as f64))).floor());
     let mut r: i64 = eig_mod(packed, 65536i64);
-    let mut i: i64 = (rounds - 1i64);
+    let mut i: i64 = eig_int_sub(rounds, 1i64);
     while (i >= 0i64) {
         let mut prev_r: i64 = l;
         eig_thermo_charge(3, 64u64);
@@ -154,22 +177,22 @@ fn decrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
         eig_thermo_charge(0, 64u64);
         r = prev_r;
         eig_thermo_charge(0, 64u64);
-        i = (i - 1i64);
+        i = eig_int_sub(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
-    return ((l * 65536i64) + r);
+    return eig_int_add(eig_int_mul(l, 65536i64), r);
 }
 
 fn plaintext() -> i64 {
-    return ((17737i64 * 65536i64) + 18245i64);
+    return eig_int_add(eig_int_mul(17737i64, 65536i64), 18245i64);
 }
 
 fn flip_bit(packed: i64, b: i64) -> i64 {
     let mut d: i64 = pow2(b);
     if (eig_mod(eig_int_floor((((packed as f64) / (d as f64))).floor()), 2i64) == 1i64) {
-        return (packed - d);
+        return eig_int_sub(packed, d);
     }
-    return (packed + d);
+    return eig_int_add(packed, d);
 }
 
 fn diffusion(rounds: i64, fmode: &'static str) -> i64 {
@@ -178,9 +201,9 @@ fn diffusion(rounds: i64, fmode: &'static str) -> i64 {
     let mut total: i64 = 0i64;
     let mut b: i64 = 0i64;
     while (b < 32i64) {
-        total = (total + popcount32(xor32(base, encrypt(flip_bit(p, b), rounds, fmode))));
+        total = eig_int_add(total, popcount32(xor32(base, encrypt(flip_bit(p, b), rounds, fmode))));
         eig_thermo_charge(0, 64u64);
-        b = (b + 1i64);
+        b = eig_int_add(b, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return total;
@@ -188,9 +211,9 @@ fn diffusion(rounds: i64, fmode: &'static str) -> i64 {
 
 fn work(rounds: i64, fmode: &'static str) -> i64 {
     if (fmode == "light") {
-        return (2i64 * rounds);
+        return eig_int_mul(2i64, rounds);
     }
-    return (5i64 * rounds);
+    return eig_int_mul(5i64, rounds);
 }
 
 fn eig_user_main() {
@@ -217,7 +240,7 @@ fn eig_grid_at_cipher(g: &EigGrid_cipher, mut i: usize) -> EigSpace_cipher {
     EigSpace_cipher { rounds: g.rounds[i_rounds].clone(), fmode: g.fmode[i_fmode].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
     match (a.is_nan(), b.is_nan()) {

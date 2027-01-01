@@ -43,7 +43,7 @@ import { buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 import { contractMessage } from '../contract.mjs';
-import { intRangeMessage } from '../int-range.mjs';
+import { intArithmeticMessage, intModuloMessage, intRangeMessage } from '../int-range.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget, budgetMessage } from '../budget.mjs';
 import { certifyPrelude, emitCertifySearch, ivExpr } from './c_certify.mjs';
@@ -162,8 +162,15 @@ export function compileC(ast, options = {}) {
   // name gets the conversion helper emitted below, so a program that never calls
   // one carries nothing.
   const intBuiltins = new Set();
+  // Integer arithmetic that can leave the int range (docs/ESIR-v0.2.md §1.32),
+  // by operator: each used one gets a checked helper below.
+  const intOps = new Set();
   walkIr(m, (node) => {
-    if (!node || node.k !== 'builtin') return;
+    if (!node) return;
+    if (node.k === 'binary' && node.t && node.t.base === 'int' && ['+', '-', '*', '%'].includes(node.op)) {
+      intOps.add(node.op);
+    }
+    if (node.k !== 'builtin') return;
     if (['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
     if (['floor', 'ceil', 'round'].includes(node.name)) intBuiltins.add(node.name);
   });
@@ -465,7 +472,7 @@ export function compileC(ast, options = {}) {
       if (!(lt && lt.base === 'int' && rt && rt.base === 'int')) {
         throw new Error("codegen: '%' on non-integer operands has no C lowering");
       }
-      return `(${emitExpr(node.l, ctx)} % ${emitExpr(node.r, ctx)})`;
+      return `eig_mod(${emitExpr(node.l, ctx)}, ${emitExpr(node.r, ctx)})`;
     }
     if (['<', '<=', '>', '>=', '==', '!='].includes(op)) {
       // Record/array equality is fieldwise/elementwise (helpers above);
@@ -493,7 +500,10 @@ export function compileC(ast, options = {}) {
     }
     if (op === '/') return `((double)(${emitExpr(node.l, ctx)}) / (double)(${emitExpr(node.r, ctx)}))`;
     if (['+', '-', '*'].includes(op)) {
-      if (lt?.base === 'int' && rt?.base === 'int') return `(${emitExpr(node.l, ctx)} ${op} ${emitExpr(node.r, ctx)})`;
+      if (lt?.base === 'int' && rt?.base === 'int') {
+        const name = { '+': 'add', '-': 'sub', '*': 'mul' }[op];
+        return `eig_int_${name}(${emitExpr(node.l, ctx)}, ${emitExpr(node.r, ctx)})`;
+      }
       return `((double)(${emitExpr(node.l, ctx)}) ${op} (double)(${emitExpr(node.r, ctx)}))`;
     }
     throw new Error(`codegen: operator '${op}' has no C lowering`);
@@ -822,6 +832,32 @@ export function compileC(ast, options = {}) {
       lines.push(`    if (x != x) { fprintf(stderr, "%s\\n", "${cString(intRangeMessage(name, 'nan'))}"); exit(1); }`);
       lines.push(`    if (!(x >= -9007199254740991.0 && x <= 9007199254740991.0)) { fprintf(stderr, "%s\\n", "${cString(intRangeMessage(name, 'range'))}"); exit(1); }`);
       lines.push('    return (int64_t)x;');
+      lines.push('}');
+    }
+    lines.push('');
+  }
+  if (intOps.size > 0) {
+    lines.push('// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter');
+    lines.push('// has and the one every `int` conversion enforces — so a `+`/`-`/`*` that');
+    lines.push('// leaves it is refused here rather than wrapping (as C would) or panicking');
+    lines.push('// (as Rust would) while the interpreter printed a double');
+    lines.push('// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in');
+    lines.push('// double precision: an in-range exact result is representable, and an');
+    lines.push('// out-of-range one rounds to a double at least 2^53, so the comparison');
+    lines.push('// cannot miss and cannot fire falsely.');
+    if (intOps.has('%')) {
+      lines.push('// A zero divisor that is a value is a failure like any other, not a signal:');
+      lines.push('// `a % 0` raised SIGFPE here while the interpreter reported a sentence and');
+      lines.push('// Rust panicked (docs/ESIR-v0.2.md §1.32). A literal zero divisor is a');
+      lines.push('// checker error (ES0301); this is the one that is a value.');
+      lines.push(`static int64_t eig_mod(int64_t a, int64_t b) { if (b == 0) { fprintf(stderr, "%s\\n", "${cString(intModuloMessage())}"); exit(1); } return a % b; }`);
+    }
+    for (const [op, name] of [['+', 'add'], ['-', 'sub'], ['*', 'mul']]) {
+      if (!intOps.has(op)) continue;
+      lines.push(`static int64_t eig_int_${name}(int64_t a, int64_t b) {`);
+      lines.push(`    double r = (double)a ${op} (double)b;`);
+      lines.push(`    if (r > 9007199254740991.0 || r < -9007199254740991.0) { fprintf(stderr, "%s\\n", "${cString(intArithmeticMessage(op))}"); exit(1); }`);
+      lines.push(op === '*' ? '    return a * b;' : `    return a ${op} b;`);
       lines.push('}');
     }
     lines.push('');

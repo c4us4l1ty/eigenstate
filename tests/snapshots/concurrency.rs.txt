@@ -11,6 +11,29 @@ fn eig_int_floor(x: f64) -> i64 {
     x as i64
 }
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+fn eig_int_sub(a: i64, b: i64) -> i64 {
+    let r = (a as f64) - (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '-' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a - b
+}
+fn eig_int_mul(a: i64, b: i64) -> i64 {
+    let r = (a as f64) * (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a * b
+}
+
 fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
     let hits: usize = stats.iter().map(|s| s.0).sum();
     let misses: usize = stats.iter().map(|s| s.1).sum();
@@ -58,28 +81,28 @@ fn eig_print_thermo_stats() {
 }
 
 fn a_cell(k: i64) -> i64 {
-    return eig_mod((k * 2i64), 16i64);
+    return eig_mod(eig_int_mul(k, 2i64), 16i64);
 }
 
 fn a_delta(k: i64) -> i64 {
-    return (eig_mod(k, 3i64) + 1i64);
+    return eig_int_add(eig_mod(k, 3i64), 1i64);
 }
 
 fn b_cell(k: i64) -> i64 {
-    return eig_mod(((k * 3i64) + 1i64), 16i64);
+    return eig_mod(eig_int_add(eig_int_mul(k, 3i64), 1i64), 16i64);
 }
 
 fn b_delta(k: i64) -> i64 {
-    return -((eig_mod(k, 4i64) + 1i64));
+    return -(eig_int_add(eig_mod(k, 4i64), 1i64));
 }
 
 fn weighted_sum(cells: [i64; 16]) -> i64 {
     let mut total: i64 = 0i64;
     let mut k: i64 = 0i64;
     while (k < 16i64) {
-        total = (total + ((k + 1i64) * eig_index_get(&cells, k)));
+        total = eig_int_add(total, eig_int_mul(eig_int_add(k, 1i64), eig_index_get(&cells, k)));
         eig_thermo_charge(0, 64u64);
-        k = (k + 1i64);
+        k = eig_int_add(k, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return total;
@@ -89,16 +112,16 @@ fn serial() -> [i64; 16] {
     let mut cells: [i64; 16] = [-(4i64), 1i64, -(3i64), 2i64, -(2i64), 3i64, -(1i64), 4i64, 0i64, -(4i64), 1i64, -(3i64), 2i64, -(2i64), 3i64, -(1i64)];
     let mut k: i64 = 0i64;
     while (k < 8i64) {
-        { let __es_i = a_cell(k); let __es_v = (eig_index_get(&cells, a_cell(k)) + a_delta(k)); eig_index_set(&mut cells, __es_i, __es_v); }
+        { let __es_i = a_cell(k); let __es_v = eig_int_add(eig_index_get(&cells, a_cell(k)), a_delta(k)); eig_index_set(&mut cells, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        k = (k + 1i64);
+        k = eig_int_add(k, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     let mut m: i64 = 0i64;
     while (m < 8i64) {
-        { let __es_i = b_cell(m); let __es_v = (eig_index_get(&cells, b_cell(m)) + b_delta(m)); eig_index_set(&mut cells, __es_i, __es_v); }
+        { let __es_i = b_cell(m); let __es_v = eig_int_add(eig_index_get(&cells, b_cell(m)), b_delta(m)); eig_index_set(&mut cells, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
-        m = (m + 1i64);
+        m = eig_int_add(m, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return cells;
@@ -130,16 +153,16 @@ fn simulate(chunk: i64, order: &'static str) -> [i64; 16] {
                         eig_thermo_charge(0, 64u64);
                     }
                     if (phase == 1i64) {
-                        areg = (areg + a_delta(item));
+                        areg = eig_int_add(areg, a_delta(item));
                         eig_thermo_charge(0, 64u64);
                     }
                     if (phase == 2i64) {
                         { let __es_i = a_cell(item); let __es_v = areg; eig_index_set(&mut cells, __es_i, __es_v); }
                         eig_thermo_charge(1, 64u64);
                     }
-                    apos = (apos + 1i64);
+                    apos = eig_int_add(apos, 1i64);
                     eig_thermo_charge(0, 64u64);
-                    n = (n + 1i64);
+                    n = eig_int_add(n, 1i64);
                     eig_thermo_charge(0, 64u64);
                 }
             }
@@ -157,28 +180,28 @@ fn simulate(chunk: i64, order: &'static str) -> [i64; 16] {
                         eig_thermo_charge(0, 64u64);
                     }
                     if (phase == 1i64) {
-                        breg = (breg + b_delta(item));
+                        breg = eig_int_add(breg, b_delta(item));
                         eig_thermo_charge(0, 64u64);
                     }
                     if (phase == 2i64) {
                         { let __es_i = b_cell(item); let __es_v = breg; eig_index_set(&mut cells, __es_i, __es_v); }
                         eig_thermo_charge(1, 64u64);
                     }
-                    bpos = (bpos + 1i64);
+                    bpos = eig_int_add(bpos, 1i64);
                     eig_thermo_charge(0, 64u64);
-                    n = (n + 1i64);
+                    n = eig_int_add(n, 1i64);
                     eig_thermo_charge(0, 64u64);
                 }
             }
         }
-        turn_a = (1i64 - turn_a);
+        turn_a = eig_int_sub(1i64, turn_a);
         eig_thermo_charge(0, 64u64);
     }
     return cells;
 }
 
 fn work(chunk: i64) -> i64 {
-    return (48i64 + (4i64 * eig_int_floor((((48i64 as f64) / (chunk as f64))).floor())));
+    return eig_int_add(48i64, eig_int_mul(4i64, eig_int_floor((((48i64 as f64) / (chunk as f64))).floor())));
 }
 
 fn eig_user_main() {
@@ -205,7 +228,7 @@ fn eig_grid_at_schedule(g: &EigGrid_schedule, mut i: usize) -> EigSpace_schedule
     EigSpace_schedule { chunk: g.chunk[i_chunk].clone(), order: g.order[i_order].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize].clone()

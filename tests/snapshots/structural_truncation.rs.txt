@@ -5,6 +5,19 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+
 fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
     let hits: usize = stats.iter().map(|s| s.0).sum();
     let misses: usize = stats.iter().map(|s| s.1).sum();
@@ -114,7 +127,7 @@ fn term(i: i64) -> f64 {
     while (j < i) {
         t = (t * 0.5f64);
         eig_thermo_charge(0, 64u64);
-        j = (j + 1i64);
+        j = eig_int_add(j, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return t;
@@ -127,9 +140,9 @@ fn full_sum__es_body() -> Partial {
     while (i < total_terms()) {
         sum = (sum + term(i));
         eig_thermo_charge(0, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return Partial { work: work, sum: sum, tail_bound: 0.0f64 };
@@ -152,13 +165,13 @@ fn prefix_sum__es_body(d: &'static str) -> Partial {
     while (i < k) {
         sum = (sum + term(i));
         eig_thermo_charge(0, 64u64);
-        work = (work + 1i64);
+        work = eig_int_add(work, 1i64);
         eig_thermo_charge(0, 64u64);
-        i = (i + 1i64);
+        i = eig_int_add(i, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     let mut tail: f64 = (2.0f64 * term(k));
-    work = (work + 1i64);
+    work = eig_int_add(work, 1i64);
     eig_thermo_charge(0, 64u64);
     return Partial { work: work, sum: sum, tail_bound: tail };
 }
@@ -199,7 +212,7 @@ fn eig_grid_at_truncation(g: &EigGrid_truncation, mut i: usize) -> EigSpace_trun
     EigSpace_truncation { depth: g.depth[i_depth].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 
 fn eig_cmp(a: f64, b: f64, maximize: bool) -> std::cmp::Ordering {
     match (a.is_nan(), b.is_nan()) {

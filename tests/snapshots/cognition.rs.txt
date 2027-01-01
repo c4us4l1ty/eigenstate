@@ -2,6 +2,29 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+fn eig_int_sub(a: i64, b: i64) -> i64 {
+    let r = (a as f64) - (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '-' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a - b
+}
+fn eig_int_mul(a: i64, b: i64) -> i64 {
+    let r = (a as f64) * (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a * b
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_learner { epochs: i64, features: &'static str }
 
@@ -38,9 +61,9 @@ fn feats_of(features: &'static str) -> i64 {
 }
 
 fn feat(s: i64, j: i64, held: bool) -> f64 {
-    let mut base: f64 = (((eig_mod(((s * 7i64) + (j * 13i64)), 17i64) - 8i64) as f64) / 8.0f64);
+    let mut base: f64 = ((eig_int_sub(eig_mod(eig_int_add(eig_int_mul(s, 7i64), eig_int_mul(j, 13i64)), 17i64), 8i64) as f64) / 8.0f64);
     if held {
-        base = (((eig_mod((((s * 5i64) + (j * 11i64)) + 3i64), 23i64) - 11i64) as f64) / 8.0f64);
+        base = ((eig_int_sub(eig_mod(eig_int_add(eig_int_add(eig_int_mul(s, 5i64), eig_int_mul(j, 11i64)), 3i64), 23i64), 11i64) as f64) / 8.0f64);
         eig_thermo_charge(0, 64u64);
     }
     if (j < 4i64) {
@@ -65,7 +88,7 @@ fn predict(w: [f64; 6], s: i64, feats: i64, held: bool) -> i64 {
     while (j < feats) {
         score = (score + (eig_index_get(&w, j) * feat(s, j, held)));
         eig_thermo_charge(0, 64u64);
-        j = (j + 1i64);
+        j = eig_int_add(j, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     if (score < 0.0f64) {
@@ -88,7 +111,7 @@ fn train(epochs: i64, feats: i64) -> [f64; 6] {
             while (j < feats) {
                 score = (score + (eig_index_get(&w, j) * feat(s, j, false)));
                 eig_thermo_charge(0, 64u64);
-                j = (j + 1i64);
+                j = eig_int_add(j, 1i64);
                 eig_thermo_charge(0, 64u64);
             }
             let mut err: f64 = ((label(s, false) as f64) - score);
@@ -98,13 +121,13 @@ fn train(epochs: i64, feats: i64) -> [f64; 6] {
             while (j2 < feats) {
                 { let __es_i = j2; let __es_v = (eig_index_get(&w, j2) + ((0.25f64 * err) * feat(s, j2, false))); eig_index_set(&mut w, __es_i, __es_v); }
                 eig_thermo_charge(1, 64u64);
-                j2 = (j2 + 1i64);
+                j2 = eig_int_add(j2, 1i64);
                 eig_thermo_charge(0, 64u64);
             }
-            s = (s + 1i64);
+            s = eig_int_add(s, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        e = (e + 1i64);
+        e = eig_int_add(e, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return w;
@@ -121,19 +144,19 @@ fn accuracy(w: [f64; 6], feats: i64, held: bool) -> i64 {
     }
     let mut correct: i64 = 0i64;
     let mut s: i64 = start;
-    while (s < (start + n)) {
+    while (s < eig_int_add(start, n)) {
         if (predict(w, s, feats, held) == label(s, held)) {
-            correct = (correct + 1i64);
+            correct = eig_int_add(correct, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        s = (s + 1i64);
+        s = eig_int_add(s, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return correct;
 }
 
 fn work(epochs: i64, features: &'static str) -> i64 {
-    return ((epochs * 16i64) * feats_of(features));
+    return eig_int_mul(eig_int_mul(epochs, 16i64), feats_of(features));
 }
 
 fn eig_user_main() {
@@ -160,7 +183,7 @@ fn eig_grid_at_learner(g: &EigGrid_learner, mut i: usize) -> EigSpace_learner {
     EigSpace_learner { epochs: g.epochs[i_epochs].clone(), features: g.features[i_features].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize].clone()

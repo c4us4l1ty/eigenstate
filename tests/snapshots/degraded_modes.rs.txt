@@ -586,7 +586,7 @@ fn eig_grid_at_bus(g: &EigGrid_bus, mut i: usize) -> EigSpace_bus {
     EigSpace_bus { panels: g.panels[i_panels].clone(), battery: g.battery[i_battery].clone(), tilt: g.tilt[i_tilt].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 thread_local! { static EIG_BUDGET_USED: std::cell::Cell<u64> = std::cell::Cell::new(0); }
 fn eig_budget_take() -> u64 { EIG_BUDGET_USED.with(|c| { c.set(c.get() + 1); c.get() }) }
 fn eig_budget_message(used: u64) -> String { format!("budget '{}': configuration limit {} reached (the program would evaluate configuration {})", "work", 1200u64, used) }
