@@ -20,6 +20,7 @@ import { checkProgram } from '../src/check.mjs'; // registers the checker with E
 import { BACKENDS as BACKEND_DESCRIPTORS } from '../src/codegen/backend.mjs';
 import { backendRefusals } from '../src/esir.mjs';
 import { intArithmeticMessage, intModuloMessage, intRangeMessage } from '../src/int-range.mjs';
+import { indexBoundsMessage } from '../src/array-bounds.mjs';
 import { nonCanonicalNumbers } from './record_text.mjs';
 
 const workDir = mkdtempSync(join(tmpdir(), 'es-conformance-'));
@@ -221,6 +222,32 @@ const VALUE_PROGRAMS = {
         let m: int = 2000000
         print n * m
         print n - m * 2
+    }`,
+  // An index outside the array is a refusal in every engine (docs/ESIR-v0.2.md
+  // §1.33): the interpreter reported it, Rust `panic!`ed and C read past the
+  // struct. The in-range forms are the corpus here; the failure has its own
+  // obligation below, as every refusal in this kit does.
+  'array subscripts in every position': `
+    record P { xs: [int; 2], k: int }
+    fn at(a: [int; 3], i: int) -> int { return a[i] }
+    fn main {
+        let m: [[int; 2]; 3] = [[1, 2], [3, 4], [5, 6]]
+        let i: int = 1
+        let j: int = 1
+        print m[i][j]
+        m[i][j] = 9
+        print m[i][j]
+        let p: P = P { xs: [7, 8], k: 0 }
+        p.xs[1] = 5
+        print p.xs[1]
+        let a: [int; 3] = [1, 2, 3]
+        a[0] = a[1] + 1
+        print a[0]
+        print at(a, 2)
+        let k: int = 0
+        while k < 3 { a[k] = a[k] * 10  k = k + 1 }
+        print a[0]
+        print a[2]
     }`,
   'a task in every position a function can take': `
     record Point { x: real, y: real }
@@ -449,6 +476,30 @@ for (const backend of BACKENDS) {
     assert.equal(out.status, 1, `${backend.name}: the run must fail`);
     assert.equal(out.stdout.trim(), '0', `${backend.name}: nothing after the refusal`);
     assert.equal(out.stderr.trim(), intModuloMessage(), `${backend.name}: the sentence`);
+  });
+}
+
+// An index outside the array is not a value and not a signal: one sentence and
+// exit 1, in every backend (docs/ESIR-v0.2.md §1.33). C used to read past the
+// struct (exit 0, whatever memory held) and Rust used to panic (exit 101).
+const INDEX_BOUNDS_PROGRAM = `fn main { print 0 let a: [int; 3] = [1, 2, 3] let i: int = 3 print a[i] }`;
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): an index outside the array is refused by name`, () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    const name = `${backend.name}-indexbounds-${counter++}`;
+    const ast = parse(INDEX_BOUNDS_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8 });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    let out;
+    try {
+      out = { status: 0, stdout: execFileSync(binary, { encoding: 'utf8' }), stderr: '' };
+    } catch (e) {
+      out = { status: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
+    }
+    assert.equal(out.status, 1, `${backend.name}: the run must fail`);
+    assert.equal(out.stdout.trim(), '0', `${backend.name}: nothing after the refusal`);
+    assert.equal(out.stderr.trim(), indexBoundsMessage(3, 3), `${backend.name}: the sentence`);
   });
 }
 

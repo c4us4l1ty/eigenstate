@@ -200,8 +200,10 @@ Rules, all enforced in `src/check.mjs`:
   guess `real<km> + real<m>` refuses.
 - **Indices are `int`, and every access is checked.** A constant index outside
   `0..N-1` is a compile-time error for both reads and writes. A computed index
-  is checked at run time, and the error is the same sentence in both engines:
-  `index 5 is out of bounds for an array of length 2`.
+  is checked at run time, in every engine: `index 5 is out of bounds for an
+  array of length 2` on stderr, exit status 1 (one sentence, one owner,
+  `src/array-bounds.mjs`; ESIR-v0.2 §1.33). It used to be a panic in Rust and an
+  unchecked read past the struct in C.
 - **An array is a value, not a reference.** Assignment, argument passing and
   `return` copy it, so a callee cannot change its caller's array — and that
   holds for an element that is itself a record, a string or another array (the
@@ -1223,12 +1225,14 @@ not claim otherwise:
 
 - `min`/`max` on NaN: JavaScript propagates NaN; Rust `f64::min/max`
   returns the non-NaN operand.
-- `i64` overflow wraps in optimized builds; the interpreter computes in
-  f64. Programs near the i64 boundary will diverge.
 - `race`/`par` are interpreter-only and are not lowered at all.
-- Out-of-bounds array access: the interpreter reports a `RuntimeError`, the
-  binary panics with the same sentence. Same failure, same wording, different
-  transport (exit status vs exception).
+
+Two entries left this list, because the divergence was closed rather than
+described: an `int` past ±(2^53 − 1) — from a conversion, from `+`/`-`/`*`, or a
+`%` divisor that is zero — is a refusal with one sentence and exit 1 in every
+engine (ESIR-v0.2 §1.31, §1.32), and an index outside an array is the same
+failure everywhere rather than a panic in one engine and an unchecked read in
+the other (ESIR-v0.2 §1.33).
 
 ## 7. Native binary output contract
 

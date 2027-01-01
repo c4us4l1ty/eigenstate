@@ -23,6 +23,7 @@ import { dimSamples } from './sampling.mjs';
 import { ESIR_VERSION, buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
 import { intArithmeticMessage, intModuloMessage, intRangeMessage } from '../int-range.mjs';
+import { indexBoundsMessage } from '../array-bounds.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
@@ -1202,14 +1203,14 @@ export function compileRust(ast, options = {}) {
   // equally fatal but says something different, and a divergence in an error
   // message is still a divergence. Emitted only for programs that index, so
   // the prelude of every other program stays byte-identical.
-  const stmtUsesArray = (stmts) => (stmts || []).some((st) => {
-    if (!st || typeof st !== 'object') return false;
-    if (st.k === 'index' || st.k === 'indexassign' || st.k === 'arraylit') return true;
-    const kids = [st.e, st.idx, st.expr, st.test, st.obj, st.l, st.r]
-      .concat(st.then || [], st.else || [], st.body || [], st.elems || [])
-      .concat(st.k === 'pathassign' ? st.path.map((step) => step.e).filter(Boolean) : []);
-    if (st.k === 'pathassign' && st.path.some((step) => step.k === 'idx')) return true;
-    return kids.some((x) => (x && x.k ? stmtUsesArray([x]) : false));
+  // Any subscript anywhere in the module needs the helpers — not only one in a
+  // transform body. A search objective may index an array literal
+  // (`minimize [9, 3, 7, 1][cfg.i]`), and gating this on `transforms` alone left
+  // `eig_index_get` undeclared, so that program did not compile at all
+  // (docs/ESIR-v0.2.md §1.33).
+  let needsIndex = false;
+  walkIr(module, (node) => {
+    if (node.k === 'index' || node.k === 'indexassign' || node.k === 'arraylit' || node.k === 'idx') needsIndex = true;
   });
   // The aggregate renderers, in registration order. Emitted only for types a
   // program prints, so every other program's prelude is byte-identical.
@@ -1218,18 +1219,23 @@ export function compileRust(ast, options = {}) {
     if (!t) continue;
     lines.push(...putBodyFor(t));
   }
-  const needsIndex = transforms.some((t) => stmtUsesArray(t.body));
   if (needsIndex) {
+    // An index outside the array is a refusal with one sentence and exit 1, not
+    // a panic (docs/ESIR-v0.2.md §1.33, src/array-bounds.mjs). The wording comes
+    // from the shared module with `format!` placeholders, so the sentence has one
+    // owner and this prelude only supplies the two values.
+    const bounds = `eprintln!("${escString(indexBoundsMessage('{}', '{}'))}", i, a.len()); std::process::exit(1);`;
+    const check = `    if i < 0 || i as usize >= a.len() { ${bounds} }`;
     lines.push('fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {');
-    lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
+    lines.push(check);
     lines.push('    a[i as usize].clone()');
     lines.push('}');
     lines.push('fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {');
-    lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
+    lines.push(check);
     lines.push('    a[i as usize] = v;');
     lines.push('}');
     lines.push('fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {');
-    lines.push('    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }');
+    lines.push(check);
     lines.push('    &mut a[i as usize]');
     lines.push('}');
   }
