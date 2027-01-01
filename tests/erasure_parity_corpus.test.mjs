@@ -16,9 +16,12 @@
 // frame), and the two engines agree on every accepted program below.
 //
 // Not covered, and not claimed: a program the C backend refuses is not compared
-// (it has no binary), `admit`/`refuse` are refused by name in both native
-// backends so no shared program contains those sites, and the calibration is
-// still `declared-width` — storage widths, not measured energy.
+// (it has no binary) — `observe`, `fit`, `provide`, `scope`, `service` and
+// `race`/`par` are still refused by name there, so no shared program contains
+// them. `admit`/`refuse` are compared since docs/ESIR-v0.2.md §1.35: both
+// backends lower them and charge the interpreter's one bit at the interpreter's
+// site names. The calibration is still `declared-width` — storage widths, not
+// measured energy.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -37,7 +40,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const work = mkdtempSync(join(tmpdir(), 'es-erasure-corpus-'));
 const CC = detectCc();
 
-const SITES = ['rebind', 'element', 'field', 'loop_let', 'unaccounted'];
+const SITES = ['rebind', 'element', 'field', 'loop_let', 'admit', 'refuse', 'unaccounted'];
 const DIRS = ['examples', 'bench/workloads'];
 
 function programs() {
@@ -108,6 +111,8 @@ async function compared() {
       element: t.erasure_sites.element,
       field: t.erasure_sites.field,
       loop_let: t.erasure_sites.loop_let,
+      admit: t.erasure_sites.admit,
+      refuse: t.erasure_sites.refuse,
       unaccounted: t.erasure_sites.unaccounted,
     };
     // A program with no destroy-site emits no line at all; that is the stated

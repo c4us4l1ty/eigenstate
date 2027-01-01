@@ -639,7 +639,17 @@ export function compileRust(ast, options = {}) {
   const charge = (node, site) => {
     charges += 1;
     const bits = writeBits(node);
-    if (bits === null) return 'eig_thermo_charge(8, 0);';
+    if (bits === null) return 'eig_thermo_charge(12, 0);';
+    return `eig_thermo_charge(${site}, ${bits}u64);`;
+  };
+  // `admit`/`refuse` are not width-charged: the interpreter charges them one bit
+  // each (`recordErasure(1, T, site)` in src/runtime.mjs — admitting a fact
+  // erases the unknown state, and refusing one erases the branch it held), so
+  // the emitted binary charges the same one bit at the same site. Using
+  // `charge()` here would charge the width of the bound value and the two
+  // engines would disagree by construction (docs/ESIR-v0.2.md §1.35).
+  const chargeFixed = (site, bits) => {
+    charges += 1;
     return `eig_thermo_charge(${site}, ${bits}u64);`;
   };
   // Loop depth is a property of where a statement is emitted, so it is tracked
@@ -647,18 +657,18 @@ export function compileRust(ast, options = {}) {
   let loopDepth = 0;
   const thermoHelpers = [
     'thread_local! {',
-    // Slots 0..3 are bits destroyed per site (rebind, element, field,
-    // loop_let), slots 4..7 are the site counts, slot 8 is the unaccounted
-    // count. A site added here must be added in src/runtime.mjs (the
+    // Slots 0..5 are bits destroyed per site (rebind, element, field,
+    // loop_let, admit, refuse), slots 6..11 are the site counts, slot 12 is the
+    // unaccounted count. A site added here must be added in src/runtime.mjs (the
     // interpreter's `erasure_sites`), in src/codegen/c.mjs, and in the parity
     // corpus — the three reports are compared key by key.
-    '    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);',
+    '    static EIG_THERMO: std::cell::Cell<[u64; 13]> = std::cell::Cell::new([0; 13]);',
     '}',
     'fn eig_thermo_charge(site: usize, bits: u64) {',
     '    EIG_THERMO.with(|c| {',
     '        let mut v = c.get();',
-    '        if site == 8 { v[8] += 1; } else {',
-    '            v[site] += bits; v[site + 4] += 1;',
+    '        if site == 12 { v[12] += 1; } else {',
+    '            v[site] += bits; v[site + 6] += 1;',
     '        }',
     '        c.set(v);',
     '    });',
@@ -670,8 +680,8 @@ export function compileRust(ast, options = {}) {
     // string is a place to get the count wrong, and the JSON has to be exact.
     '        let b = "{";',
     '        let e = "}";',
-    String.raw`        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",`,
-    '            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);',
+    String.raw`        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"admit\":{},\"refuse\":{},\"unaccounted\":{}{e}{e}",`,
+    '            v[0] + v[1] + v[2] + v[3] + v[4] + v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]);',
     '    });',
     '}',
     '',
@@ -686,6 +696,24 @@ export function compileRust(ast, options = {}) {
         const line = `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
         return loopDepth > 0 && node.t ? `${line}\n${pad}${charge(node, 3)}` : line;
       }
+      // `admit` and `refuse` are the two primitives of the journal
+      // (docs/SYNTAX-v0.2.md §4.3). The interpreter records an admission and
+      // binds the name (`admit`), or records a refusal and does *not* bind it
+      // (`refuse` — the checker refuses a later use, so no engine has to invent
+      // a value). Both charge one bit. Lowering them here is the whole promise:
+      // the statements were journal entries with no executable meaning in either
+      // backend, and the sentence said so instead of quietly dropping them
+      // (docs/ESIR-v0.2.md §1.35).
+      case 'admit': {
+        const t = node.e && node.e.t ? rustTypeOf(node.e.t, `admit '${node.name}'`) : '';
+        const line = `${pad}let mut ${escIdent(node.name)}${t ? `: ${t}` : ''} = ${expr(node.e)};`;
+        return `${line}\n${pad}${chargeFixed(4, 1)}`;
+      }
+      case 'refuse':
+        // Evaluated for its effects, then discarded: refusing a value is a
+        // statement about the program, not a binding. `let _ = …` keeps a call
+        // with work to do (and silences the unused-value lint for a literal).
+        return `${pad}{ let _ = ${expr(node.e)}; ${chargeFixed(5, 1)} }`;
       case 'assign':
         return `${pad}${escIdent(node.name)} = ${expr(node.e)};\n${pad}${charge(node, 0)}`;
       case 'indexassign':

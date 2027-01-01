@@ -154,13 +154,21 @@ test('native: --out may be any file name, not only an identifier', () => {
 });
 
 test('codegen: constructs without a native lowering are refused by name', () => {
+  // `admit` used to be the program here. It lowers since docs/ESIR-v0.2.md §1.35
+  // (tests/admission.test.mjs), so the row now stands on a construct that is
+  // *still* refused by name: `observe`, whose structure no backend emits.
   const src = `
     fn main {
         let x = 1
-        admit y = 2
+        observe run: a = 1.5
+        print x
     }
   `;
-  assert.throws(() => compileRust(parse(src), {}), /does not yet lower: admit/);
+  assert.throws(() => compileRust(parse(src), {}), /does not yet lower: observe/);
+  // `refuse` is in the same position `admit` was: it compiles now, and its
+  // erasure line is the evidence that it was not dropped.
+  const refuse = compileRust(parse('fn main { refuse y = 2 print 1 }'), {});
+  assert.match(refuse, /eig_thermo_charge\(5, 1u64\)/);
 });
 
 test('memo: interpreter and native agree on @derive Memo hits/misses (fib)', async () => {

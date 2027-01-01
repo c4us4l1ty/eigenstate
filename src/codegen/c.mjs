@@ -686,6 +686,26 @@ export function compileC(ast, options = {}) {
         if ((ctx.loopDepth ?? 0) > 0 && node.t) out.push(chargeLine(pad, node, 'loop_let'));
         return;
       }
+      // The journal primitives, lowered (docs/ESIR-v0.2.md §1.35). `admit`
+      // binds the name the checker lets the rest of the body use and charges one
+      // bit; `refuse` evaluates its expression for its effects, binds nothing
+      // (the checker refuses a later use of the name, so there is nothing to
+      // bind), and charges one bit. Neither is charged a `loop_let` slot when it
+      // appears in a loop: that rule belongs to `let` statements, and the
+      // interpreter's rule is per statement kind.
+      case 'admit': {
+        const code = emitExpr(node.e, ctx);
+        const cname = bindName(ctx, node.name);
+        ctx.locals.set(node.name, { t: node.e.t, cname });
+        out.push(`${pad}${cTypeOfFull(node.e.t, `admit '${node.name}'`)} ${cname} = ${code};`);
+        out.push(chargeFixedLine(pad, 'admit', 1));
+        return;
+      }
+      case 'refuse': {
+        out.push(`${pad}(void)(${emitExpr(node.e, ctx)});`);
+        out.push(chargeFixedLine(pad, 'refuse', 1));
+        return;
+      }
       case 'assign': {
         out.push(`${pad}${localCName(ctx, node.name, 'assignment target')} = ${emitExpr(node.e, ctx)};`);
         out.push(chargeLine(pad, node, 'rebind'));
@@ -1241,6 +1261,13 @@ export function compileC(ast, options = {}) {
     if (bits === null) return `${pad}eig_thermo_unaccounted += 1;`;
     return `${pad}eig_thermo_${site}_bits += ${bits}u; eig_thermo_${site}_sites += 1;`;
   };
+  // `admit`/`refuse` charge a fixed one bit, not a declaration width: that is
+  // what the interpreter charges (src/runtime.mjs), and the two reports are
+  // compared (docs/ESIR-v0.2.md §1.35).
+  const chargeFixedLine = (pad, site, bits) => {
+    charges += 1;
+    return `${pad}eig_thermo_${site}_bits += ${bits}u; eig_thermo_${site}_sites += 1;`;
+  };
   // Emitted only when a program has a destroy-site, so a program that erases
   // nothing keeps its earlier output (and reports nothing: there is nothing).
   const thermoHelpers = [
@@ -1254,14 +1281,23 @@ export function compileC(ast, options = {}) {
     'static unsigned long long eig_thermo_field_sites = 0;',
     'static unsigned long long eig_thermo_loop_let_bits = 0;',
     'static unsigned long long eig_thermo_loop_let_sites = 0;',
+    // `admit x = e` and `refuse x = e` each charge one bit, at their own site:
+    // the interpreter counts them in `erasure_sites` and the binaries must too,
+    // or the two reports describe different programs (docs/ESIR-v0.2.md §1.35).
+    'static unsigned long long eig_thermo_admit_bits = 0;',
+    'static unsigned long long eig_thermo_admit_sites = 0;',
+    'static unsigned long long eig_thermo_refuse_bits = 0;',
+    'static unsigned long long eig_thermo_refuse_sites = 0;',
     'static unsigned long long eig_thermo_unaccounted = 0;',
     'static void eig_print_thermo_stats(void) {',
     '    printf("{\\"thermo\\":{\\"bits_erased\\":%llu,\\"rebind\\":%llu,'
-      + '\\"element\\":%llu,\\"field\\":%llu,\\"loop_let\\":%llu,\\"unaccounted\\":%llu}}\\n",',
+      + '\\"element\\":%llu,\\"field\\":%llu,\\"loop_let\\":%llu,\\"admit\\":%llu,'
+      + '\\"refuse\\":%llu,\\"unaccounted\\":%llu}}\\n",',
     '        eig_thermo_rebind_bits + eig_thermo_element_bits + eig_thermo_field_bits'
-      + ' + eig_thermo_loop_let_bits,',
+      + ' + eig_thermo_loop_let_bits + eig_thermo_admit_bits + eig_thermo_refuse_bits,',
     '        eig_thermo_rebind_sites, eig_thermo_element_sites, eig_thermo_field_sites,',
-    '        eig_thermo_loop_let_sites, eig_thermo_unaccounted);',
+    '        eig_thermo_loop_let_sites, eig_thermo_admit_sites, eig_thermo_refuse_sites,',
+    '        eig_thermo_unaccounted);',
     '}',
     '',
   ];

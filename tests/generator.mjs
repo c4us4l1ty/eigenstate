@@ -24,7 +24,12 @@ function mulberry32(a) {
 // `replay`/`store` left this list with the persistence slice: both engines keep
 // the chain now, so a store program is compared for *agreement* (shape
 // 'store'), not for an asymmetric refusal.
-export const EFFECT_VARIANTS = ['admit', 'observe', 'fit', 'service', 'all'];
+// `admit` left this list on 2026-12-31 (docs/ESIR-v0.2.md §1.35): both native
+// backends emit it now, so an `admit` program is compared for *agreement* (shape
+// 'admission') instead of for a refusal. What remains here is the set of
+// statements no backend lowers yet — `observe`, `fit`, and the `service` a scope
+// would need.
+export const EFFECT_VARIANTS = ['observe', 'fit', 'service', 'all'];
 
 export const SHAPES = [
   'arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo',
@@ -44,6 +49,10 @@ export const SHAPES = [
   // declaration order, a record inside a record, an array of records, and a
   // record whose field is a nested array — the recursion, under seed control.
   'aggregate_text',
+  // The journal primitives, lowered (docs/ESIR-v0.2.md §1.35): a program that
+  // admits, refuses, and rebinds what it admitted. Both engines must print the
+  // same numbers, which is what moved `admit` out of the refusal shapes.
+  'admission',
 ];
 
 /** Generate one program from a seed. */
@@ -75,6 +84,7 @@ export function generate(seed) {
     case 'array_surface': return generateArraySurface(rnd, pick, int, seed);
     case 'aggregate_text': return generateAggregateText(rnd, pick, int, seed);
     case 'store': return generateStore(rnd, pick, int, seed);
+    case 'admission': return generateAdmission(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
 }
@@ -698,10 +708,6 @@ function generateEffects(rnd, pick, int, seed) {
   const constructs = new Set();
   let store = '';
   const value = int(1, 9);
-  if (use === 'admit' || use === 'all') {
-    stmts.push(`admit reading = ${value}`, 'print reading');
-    constructs.add('admit');
-  }
   if (use === 'observe' || use === 'all') {
     stmts.push(`observe run1: a = ${value}.5, b = ${int(1, 5)}`, 'print "observed"');
     constructs.add('observe');
@@ -731,6 +737,56 @@ function generateEffects(rnd, pick, int, seed) {
     shape: 'effects',
     constructs: [...constructs],
     src: `${header(seed, `effects: ${use}`)}${store}fn main {
+    ${stmts.join('\n    ')}
+}
+`,
+  };
+}
+
+/**
+ * `admit` and `refuse`, compared for agreement (docs/ESIR-v0.2.md §1.35).
+ *
+ * The shape exists because the accounting, not only the value, is the claim: an
+ * admission binds the name for the rest of the body, a refusal evaluates its
+ * expression and binds nothing, and both charge one bit — which both binaries
+ * report in the same `{"thermo":...}` document when asked. The differential
+ * harness compares stdout, so a program whose admission *bound the wrong value*
+ * (the failure mode of a statement that used to be a comment) would print a
+ * different number here.
+ */
+function generateAdmission(rnd, pick, int, seed) {
+  const a = int(1, 9);
+  const b = int(1, 9);
+  const stmts = [
+    `admit reading = ${a} + ${b}`,
+    'print reading',
+  ];
+  if (rnd() < 0.5) {
+    // Rebind what was admitted: the admitted name is an ordinary local.
+    stmts.push(`reading = reading * 2`, 'print reading');
+  }
+  if (rnd() < 0.5) {
+    // A refusal of a call keeps the call's effect and binds nothing.
+    stmts.push(`refuse discarded = bump(${a})`, 'print reading');
+  }
+  if (rnd() < 0.5) {
+    // An admission inside a loop, charged once per execution.
+    stmts.push(
+      'let i: int = 0',
+      'while i < 2 {',
+      '    admit q = i + reading',
+      '    print q',
+      '    i = i + 1',
+      '}',
+    );
+  }
+  return {
+    shape: 'admission',
+    src: `${header(seed, 'admission')}fn bump(k: int) -> int {
+    print k
+    return k + 1
+}
+fn main {
     ${stmts.join('\n    ')}
 }
 `,

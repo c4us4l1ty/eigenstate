@@ -185,7 +185,7 @@ shapes:
 | `memo` | `@derive Memo` chains: values **and** the per-function hit/miss record must match |
 | `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
 | `enum_search` | enum dimensions with a variant named as a literal in a constraint |
-| `effects` | `admit`/`observe`/`fit`/`replay`/`service`/`store`: the interpreter executes them all (including service-method and sibling calls); both backends lower `replay`/`store` (§1.23) and refuse `admit`/`observe`/`fit`/`service` by name |
+| `effects` | `admit`/`observe`/`fit`/`replay`/`service`/`store`: the interpreter executes them all (including service-method and sibling calls); both backends lower `replay`/`store` (§1.23) and `admit`/`refuse` (§1.35), and refuse `observe`/`fit`/`service` by name |
 
 **Effect totality (F6).** `effects`/`serviceCalls` on a transform are its
 *own-body* facts; `effectsClosure`/`serviceCallsClosure` fold in callees
@@ -216,9 +216,13 @@ transform can actually reach (FRONTIER Appendix A.2, slice F6).
   about a value;
 - **`effects` shape:** the contract is an *asymmetry* — the interpreter must run
   the program, and the native backend must refuse to compile it, naming every
-  construct it cannot lower (`admit`, `observe`, `fit`, `replay`, `service`,
-  `store`). Each of the six variants is generated at least once, asserted by a
-  coverage test. A
+  construct it cannot lower (`observe`, `fit`, `service`; `admit`/`refuse` left
+  this shape for §1.35, `replay`/`store` for §1.23). Each variant is generated at
+  least once, asserted by a coverage test.
+- **`admission` shape:** the counterpart the §1.35 slice added — `admit`,
+  `refuse` and a rebinding of an admitted name, compared for *agreement*: both
+  engines must print the same numbers, which is what a statement that used to be
+  an interpreter-only journal entry could not be held to before. A
   compiler that starts accepting one of these silently, or a refusal that stops
   naming the construct, is the defect this guards against.
 
@@ -405,9 +409,10 @@ only route to gate 1 that did not require rewriting expression emission in the
 same commit. It is now taken:
 
 - **One refusal table.** `src/esir.mjs` owns `BACKEND_SUPPORT` — the set of
-  declaration kinds and builtins the native backend refuses (`admit`, `refuse`,
-  `observe`, `fit`, `replay`, `provide`, `scope`, `race`, `par`, `service`,
-  `store`, and the `len`/`push` builtins over them) — plus
+  declaration kinds and builtins the native backend refuses (`observe`, `fit`,
+  `provide`, `scope`, `race`, `par`, `service`, and the `push` builtin; `admit`,
+  `refuse`, `replay`, `store`, `budget`, `contract` and `task` have all left the
+  row since) — plus
   `backendRefusals(ast, backend)`, which returns the refused names in
   first-use order, deduplicated, and keeps the range-value check that refuses a
   range used as a value rather than as an iteration bound. The codegen module
@@ -421,7 +426,7 @@ same commit. It is now taken:
 - **`compile --support`** answers the question without compiling: it builds the
   IR, prints the same three lines, and exits 0. `compile` on a program with a
   refused construct still exits non-zero with the unchanged message
-  `codegen: the native backend does not yet lower: admit, observe. Run the
+  `codegen: the native backend does not yet lower: observe, fit. Run the
   program with the interpreter …` — the text is stability the tests rely on;
   only the *decision* moved.
 - **What the backend reads from ESIR now**: the refusal set, and for each
@@ -527,8 +532,8 @@ lowers them into a normalized tree, and `src/codegen/rust.mjs` emits from that:
   Constraint predicates carry the source text of each check, because the
   evidence record names a check by what the author wrote.
 - **Totality.** Every construct the parser can produce lowers or throws by name.
-  That includes what the native backend refuses (`admit`, `observe`, `fit`,
-  `replay`, `refuse`, `provide`, service calls, range): ESIR describes the
+  That includes what the native backend refuses (`observe`, `fit`, `provide`,
+  service calls, range): ESIR describes the
   language, and a backend's refusal is a backend decision — which is why
   `support.native.refused` is data on top of a complete description rather than a
   hole in it.
@@ -2344,6 +2349,101 @@ operation; `pow` with a non-literal exponent is refused by the C backend by
 name). Nor that a NaN *objective* is a value: a search that evaluates to NaN is
 refused by name, which is a different rule with its own evidence.
 
+### 1.35 `admit` and `refuse`: a journal entry that executes
+
+`admit x = e` and `refuse x = e` are the two journal primitives
+(docs/SYNTAX-v0.2.md §3, §4.11). They were the last *statements* whose meaning
+existed in one engine only: the interpreter bound the admission, recorded the
+refusal, charged a bit for each, and both native backends refused the statement
+by name (`codegen: the native backend does not yet lower: admit`), so a program
+that used one had no binary at all. Refusing by name is honest — it is what kept
+the H0b defect (a statement that reached the emitter and was dropped as a
+comment) from coming back — but it left the accounting one-sided: `erasure_sites`
+in src/runtime.mjs has carried `admit` and `refuse` keys since §1.16, and no
+binary could ever report them.
+
+The rule both backends now emit, which is the interpreter's rule and not a
+second one:
+
+| statement | binds? | what runs | charged |
+|---|---|---|---|
+| `admit x = e` | yes — the checker puts `x` in scope for the rest of the body | `e` evaluated once, bound to a local | **one bit**, site `admit` |
+| `refuse x = e` | no — the checker refuses a later use of `x` (`ES0201`) | `e` evaluated for its effects and discarded | **one bit**, site `refuse` |
+
+Three details are load-bearing, and each is pinned by a test:
+
+1. **One bit, not a width.** `admit n = 7` costs one bit and
+   `admit p = P { x: 1, y: 2.0 }` costs one bit too, while *rebinding* that
+   record costs 128 (§1.16). An admission is a statement about knowledge — it
+   erases the unknown state — and the interpreter has charged it that way since
+   the accounting existed; charging the value's storage width instead would have
+   been a new rule invented for the emitters.
+2. **No `loop_let` slot.** An `admit` in a loop body is charged once per
+   execution and nothing more. The loop rule belongs to `let` statements and is
+   applied per statement kind by src/runtime.mjs; adding a second charge for a
+   different statement kind is how the two reports would start to drift.
+3. **`refuse` binds nothing.** No engine has to invent a value for `x`, because
+   the checker (`ES0201`) is where the decision lives: the IR node carries the
+   name as a label only, and the C emitter declares no variable for it.
+
+The emitted documents name the sites, so a reader does not need the emitter to
+know what a count means:
+
+```text
+{"thermo":{"bits_erased":3,"rebind":0,"element":0,"field":0,
+           "loop_let":0,"admit":2,"refuse":1,"unaccounted":0}}
+```
+
+— the same seven site keys the interpreter's `erasure_sites` carries (§1.16),
+produced by the same one-bit rule in all three engines. The Rust
+`EIG_THERMO` counter grew from nine slots to thirteen (bits for six sites, counts
+for six, unaccounted last), which is a mechanical change to every golden that
+carries the helper: 21 files, the thermo block only, reviewed line by line.
+
+**The parser bug this slice found.** `admit` could not be written in a `for`
+body, and the reason was not the loop: `parseAdmit` accepted *any* identifier
+after the expression as a unit suffix (`admit g = 9.81 m`), so
+
+```text
+admit d = i + i
+total = total + d
+```
+
+was read as `admit d = (i + i) total` and failed at the `=` on the next line
+(`ES0100`). The statement was unparseable in an ordinary loop body, and the
+failure named a token the author could see nowhere near the cause. The fix is
+the rule the number lexer already states for `0 s`: a suffix is a unit only if it
+is a **known unit on the same line as the statement** (`src/parser.mjs`), so a
+name on a later line starts a new statement — and `admit g = 9.81 m` still
+adopts its dimension, in all three engines.
+
+**Evidence.** `tests/admission.test.mjs` (seven agreement programs — ints,
+reals, bools, strings, records, a rebinding of an admitted name, an admission in
+a `while` and in a `for`, a refusal of a call whose effect must survive, and two
+admissions inside a function called twice — each compared as stdout and as a
+parsed erasure document across interpreter, Rust and C; the one-bit-versus-width
+contrast; the `ES0201` rule; the support record, which must have lost exactly two
+rows; and the emitted charge lines); three rows in
+`tests/erasure_parity.test.mjs` (`admit`, `admit_in_loop`, `refuse`) with the two
+new sites in `SITES`, which is where the three reports are compared key by key;
+`tests/erasure_parity_corpus.test.mjs` now compares the two sites over the whole
+example corpus instead of excluding them; a seeded differential shape `admission`
+that replaced `admit` in the *refusal* shapes (the asymmetry test is now
+`observe`/`fit`/`service` only); and `tests/native_parity.test.mjs`'s
+"refused by name" test, which now stands on `observe`. With the emitters
+reverted, three of the five claims in that file fail (the support record, the
+emitted charge lines, and the three-engine agreement) and both binary halves of
+the erasure-parity test fail — the two that keep passing are the interpreter's
+own rules, which is the shape of the claim: what is new is the binary side, and a
+refused program is not a compared one.
+
+**What this does not claim.** That `observe`, `fit`, `provide`, `scope` or
+`service` are closer to lowering: they are refused by name in both backends, and
+`docs/SUPPORT-MATRIX.md` still has a row for each. Nor that an admission is
+*evidence*: the interpreter records the admitted values and the refusals in its
+runtime journal, and neither binary writes one — the erasure line says how many
+bits an admission cost, not what was admitted.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2364,12 +2464,12 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | §13 gate | Status |
 |---|---|
 | 1. ESIR construction | **Done.** Construction is total (every construct lowers or throws by name), and the Rust backend consumes ESIR alone: expressions and statements are IR nodes (§1.12), as are the support contract, objective names, strategy, sample budget, guarantee, cost model, dimension bounds and type information. Exit condition met twice over: byte-identical output against the last AST-walking generator on five programs, and byte-identical output when compiling from the IR while the AST's declarations are emptied. Five golden snapshots pin it. |
-| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, functions (statements, calls, fixed-size arrays and records as value structs, `@derive Memo` wrapper caches, user `main`), `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c` (tasks, services, `admit`/`refuse`/`observe`/`fit`/`provide`, `scope`, `race`/`par`; budgets, contracts and `subsample` left that list on 2026-12-30, `certify` on 2026-12-31, and `store`/`replay` with §1.23's C port). It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
+| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, functions (statements, calls, fixed-size arrays and records as value structs, `@derive Memo` wrapper caches, user `main`), `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c` (services, `observe`/`fit`/`provide`, `scope`, `race`/`par`; tasks, budgets, contracts and `subsample` left that list on 2026-12-30, `certify` on 2026-12-31, `store`/`replay` with §1.23's C port, and `admit`/`refuse` with §1.35). It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
 | 2. Status lattice | **Done** for printing, and done twice over for refusal-by-name. The refusals are derived from positive capability records (`BACKEND_SUPPORT.lowersKinds`/`inertKinds`/`unreachedKinds`/`expressionKinds`/`structuralKinds`/`refusedKinds`), not a private negative list: a kind with no recorded disposition is **fail-closed-refused** with a default sentence and fails `tests/support_matrix.test.mjs` until classified. Membership in `GRAMMAR_KINDS.expressions` or `.structural` is not itself a pass; synthetic future expression and structural kinds prove that both the walk and matrix stay unclassified until each backend records a decision. The probation rule reads the S1 status lattice entry: a backend does not emit a declaration whose status is `registered` (inert kinds exempt — registering intent is their declared role). `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, and CI asserts the committed file equals the regeneration (M0 slice c). The dead-key test found two rows that had never fired: `Derive` (a `@derive` is a declaration property, never a node kind) and the capitalized `Race`/`Par` keys — the parser produces lowercase kinds, so a checker-admitted race/par statement crashed IR construction ("no mapping for statement kind 'race'") instead of being refused by name. Both fixed: the IR maps race/par (`src/esir-expr.mjs` — the IR describes the whole language), both backends refuse them by name, and the reference interpreter now executes what it admits (`evalStmt` gained the lowercase cases; `runRace`/`runPar` existed all along). |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence, including measured provenance: a calibrated declaration must carry `measured_on`/`method`/`samples`/`uncertainty` (`ES0408`), and the four fields travel in ESIR, the interpreter's `cost_model` and native evidence (`tests/cost_calibration.test.mjs`). The flagship's `work_model` is calibrated against measured wall time (`calibration: "affine-held-out"` with provenance) from `bench/orbital_calibration.mjs`, a benchmark-local affine timing calibration with held-out evidence; no canonical objective is calibrated against energy, and the label travels with its machine/method provenance rather than implying a portable time model. The Crucible (`bench/crucible_orbital.mjs --out <file>`) writes machine-readable JSON with T/B/V/P reported as separate dimensions and M/E explicitly `null` (not measured by that driver; RSS comes from `eigenstate measure`). |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. `exp`/`log`/`sin`/`cos` are enclosed in both engines through the embedded V8 fdlibm scalar translation and the same outward-rounding rules (§1.13). Constraints now *narrow* boxes as well as prune them in both engines: forward box consistency is reported as `narrowed`, and the supported arithmetic HC4-style inverse pass is reported as `revised` (§1.13). `floor`/`ceil` enclosures and any gradient-based strategy remain absent. |
-| 6. Differential testing | **Done** across nineteen program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores (compared across all three engines by `tests/persistence.test.mjs`, including the log file's bytes), and — with array slice 2 — arrays of records, arrays of strings, nested arrays, and record/string copies): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for interpreter-only constructs. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
+| 6. Differential testing | **Done** across the generated program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores (compared across all three engines by `tests/persistence.test.mjs`, including the log file's bytes), arrays of records, arrays of strings, nested arrays, record/string copies, and — with §1.35 — admissions and refusals compared for agreement rather than for a refusal): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for the constructs no backend lowers. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
 sense — parent candidate, transformation history, promotion state inside the
@@ -2401,7 +2501,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 831 tests, native parity included
+npm test                                  # 836 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2421,7 +2521,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **831/831 tests**, 200 fuzz
+Measured on this machine at the time of writing: **836/836 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

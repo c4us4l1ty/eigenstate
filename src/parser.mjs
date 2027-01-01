@@ -1064,12 +1064,27 @@ class Parser {
   }
 
   parseAdmit() {
-    this.expectKw('admit');
+    const start = this.expectKw('admit');
     const name = this.expect(TT.IDENT).value;
     this.expectPunct('=');
     const expr = this.parseExpr();
+    // A unit suffix belongs to *this* statement: `admit g = 9.81 m`. Both tests
+    // are needed. Without them the parser read the first identifier of the next
+    // statement as a unit, so
+    //
+    //     admit d = i + i
+    //     total = total + d
+    //
+    // became `admit d = i + i total` and failed at the '=' on the next line
+    // (`ES0100 unexpected token PUNCT '='`) — a program no engine could run and
+    // no author could see, in a construct that ran only in the interpreter until
+    // docs/ESIR-v0.2.md §1.35. The rule is the one the number lexer already
+    // states for `0 s`: a *known* unit, on the same line as the statement.
     let unit = null;
-    if (this.at(TT.IDENT)) unit = this.eat().value;
+    if (this.at(TT.IDENT) && KNOWN_UNITS.has(this.cur().value)
+        && this.src.slice(start.pos, this.cur().pos).indexOf(String.fromCharCode(10)) === -1) {
+      unit = this.eat().value;
+    }
     this.optSemi();
     return { kind: 'Admit', name, expr, unit };
   }

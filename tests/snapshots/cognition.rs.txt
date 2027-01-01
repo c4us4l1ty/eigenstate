@@ -29,13 +29,13 @@ fn eig_int_mul(a: i64, b: i64) -> i64 {
 struct EigSpace_learner { epochs: i64, features: &'static str }
 
 thread_local! {
-    static EIG_THERMO: std::cell::Cell<[u64; 9]> = std::cell::Cell::new([0; 9]);
+    static EIG_THERMO: std::cell::Cell<[u64; 13]> = std::cell::Cell::new([0; 13]);
 }
 fn eig_thermo_charge(site: usize, bits: u64) {
     EIG_THERMO.with(|c| {
         let mut v = c.get();
-        if site == 8 { v[8] += 1; } else {
-            v[site] += bits; v[site + 4] += 1;
+        if site == 12 { v[12] += 1; } else {
+            v[site] += bits; v[site + 6] += 1;
         }
         c.set(v);
     });
@@ -45,8 +45,8 @@ fn eig_print_thermo_stats() {
         let v = c.get();
         let b = "{";
         let e = "}";
-        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"unaccounted\":{}{e}{e}",
-            v[0] + v[1] + v[2] + v[3], v[4], v[5], v[6], v[7], v[8]);
+        println!("{b}\"thermo\":{b}\"bits_erased\":{},\"rebind\":{},\"element\":{},\"field\":{},\"loop_let\":{},\"admit\":{},\"refuse\":{},\"unaccounted\":{}{e}{e}",
+            v[0] + v[1] + v[2] + v[3] + v[4] + v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]);
     });
 }
 

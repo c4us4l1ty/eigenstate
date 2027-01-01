@@ -47,8 +47,9 @@ A v0.2 program is a sequence of declarations:
 
 Statements: `let` (optionally annotated), assignment, `if`/`else`,
 `while`, `for x in lo..hi` (inclusive range), `return`, `print`,
-expression statements, plus `admit`/`refuse`/`observe`/`fit`/`replay`/
-`provide`/`race`/`par` (interpreter-only, §6).
+expression statements, plus `admit`/`refuse` (lowered in every engine, §4.11),
+`replay` (lowered, §4.10), and `observe`/`fit`/`provide`/`race`/`par`
+(interpreter-only, §6).
 
 Expressions: numeric/string/bool literals, identifiers, field access,
 record literals (§2), calls, unary `-`/`!`, and binary
@@ -1051,6 +1052,47 @@ same bytes and refuse an edit or a deletion with the same sentences.
   are the two things a log gets wrong; it does not claim to detect a rewrite by
   someone who can rewrite the chain too.
 
+### 4.11 The journal primitives: an admission binds, a refusal does not
+
+`admit x = e` and `refuse x = e` are statements, and both run in all three
+engines (docs/ESIR-v0.2.md §1.35):
+
+```text
+fn main {
+  admit reading = 2 + 3        // binds `reading`; one bit charged at site `admit`
+  print reading                // 5
+  refuse spike = 9.5           // evaluates 9.5, binds nothing; one bit at `refuse`
+  print 1
+}
+```
+
+- **`admit` binds.** The checker puts `x` in scope with the type of `e`, so the
+  rest of the body may use it, and may rebind it like any other local — and a
+  rebinding is its own destroy-site, charged the declared width of the value
+  (`docs/ESIR-v0.2.md` §1.16).
+- **`refuse` binds nothing.** `e` is evaluated — a call inside it still prints,
+  still returns — and its value is discarded. A later use of the name is a
+  checker error in every engine (`ES0201 unbound identifier`), so no engine has
+  to invent a value and no program can observe one.
+- **Both charge one bit**, whatever the value's width: an admission is a
+  statement about knowledge, not about storage. `admit p = P { x: 1, y: 2.0 }`
+  costs one bit; *rebinding* that record costs 128. An admission in a loop body
+  is charged once per execution and is not also charged a `let`-in-a-loop slot —
+  that rule belongs to `let` statements.
+- **The accounting is reported by every engine.** With `EIG_THERMO` set, a
+  compiled binary prints the same document the interpreter's report carries,
+  with `admit` and `refuse` among the sites:
+  `{"thermo":{"bits_erased":N,"rebind":N,"element":N,"field":N,"loop_let":N,"admit":N,"refuse":N,"unaccounted":N}}`.
+- **A unit suffix belongs to its statement.** `admit g = 9.81 m` adopts the
+  dimension of `m`, and the suffix is read only when it is a *known unit on the
+  same line* as the `admit` — the rule the number lexer already applies to
+  `0 s`. Without it, `admit d = i + i` followed by `total = total + d` was read
+  as `admit d = (i + i) total` and failed at the `=` (a parser fix in this
+  slice).
+- What an admission is *not*: evidence. The interpreter records admitted values
+  and refusals in its runtime journal; neither compiled binary writes one. The
+  erasure line says how many bits an admission cost, not what was admitted.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -1140,12 +1182,14 @@ Limits, stated plainly:
   sentences, and the same seeding rule (`--store <dir>` is baked in at compile
   time);
 
-Refused by name at compile time (never silently dropped): `admit`,
-`refuse`, `observe`, `fit`, `provide`, `race`, `par`,
-`service`, `len`, `push`, non-range `for` iterables, and named types
-with no meaning (`named` types other than records/enums). Indexing is no longer
-refused; what the checker refuses instead is an array the backend cannot copy
-element-wise (§3).
+Refused by name at compile time (never silently dropped): `observe`, `fit`,
+`provide`, `race`, `par`, `service`, `len`, `push`, non-range `for`
+iterables, and named types with no meaning (`named` types other than
+records/enums). Indexing is no longer refused; what the checker refuses instead
+is an array the backend cannot copy element-wise (§3). `admit` and `refuse` left
+this list on 2026-12-31 (§4.11): both backends emit the binding, the evaluation
+and the one-bit charge, and `observe`/`fit`/`service` are what is left of the
+journal.
 Inert declarations (`capability`) are accepted and ignored — it registers
 intent in the interpreter and has no executable effect in either engine's main
 path. A `contract` is not inert: it lowers to a check around the function it
@@ -1231,8 +1275,11 @@ not claim otherwise:
 
 - `race`/`par` are interpreter-only and are not lowered at all.
 
-Three entries left this list, because the divergence was closed rather than
-described: `min`/`max` on NaN (JavaScript propagated NaN and Rust's
+Four entries left this list, because the divergence was closed rather than
+described: `admit`/`refuse` (a statement the interpreter ran and both backends
+refused by name, so a program that used one had no binary — both now emit the
+binding, the evaluation and the one-bit charge, ESIR-v0.2 §1.35); `min`/`max`
+on NaN (JavaScript propagated NaN and Rust's
 `f64::min/max` returned the non-NaN operand, and C's comparison was wrong for
 signed zeros in both argument orders — real `min`/`max` are now IEEE 754's
 `minimum`/`maximum` numbers in every engine, ESIR-v0.2 §1.34); an `int` past ±(2^53 − 1) — from a conversion, from `+`/`-`/`*`, or a

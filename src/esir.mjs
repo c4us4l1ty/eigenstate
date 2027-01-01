@@ -343,6 +343,10 @@ export const BACKEND_SUPPORT = Object.freeze({
       // the contract — same encoding, same four sentences, same pre-main open
       // (tests/persistence.test.mjs runs all three engines).
       'Replay', 'Store',
+      // `Admit` and `Refuse` joined on 2026-12-31 (docs/ESIR-v0.2.md §1.35):
+      // the C backend emits the binding and the one-bit charge the interpreter
+      // makes, at the same site names, so the erasure line agrees.
+      'Admit', 'Refuse',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -357,9 +361,14 @@ export const BACKEND_SUPPORT = Object.freeze({
     ]),
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
-      Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
+      Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
+      // `Admit`/`Refuse` left this row on 2026-12-31 (docs/ESIR-v0.2.md
+      // §1.35): both backends emitted neither statement and said so by name.
+      // They now emit what the interpreter does — a binding for `admit`, an
+      // evaluation for `refuse`, and one charged bit each at a site the
+      // erasure line names (`tests/admission.test.mjs`).
       // `Store`/`Replay` left this row on 2026-12-31 with src/codegen/c_store.mjs:
       // the emitted C implements the same FNV-1a chain, the same log file and the
       // same four refusal sentences as the interpreter and the Rust binary.
@@ -383,7 +392,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
@@ -421,6 +430,10 @@ export const BACKEND_SUPPORT = Object.freeze({
       // Statement kinds the emitted Rust executes inside fn/task bodies.
       'Let', 'Assign', 'PathAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
+      // The journal primitives (docs/ESIR-v0.2.md §1.35): `admit` binds and
+      // charges one bit, `refuse` evaluates and charges one bit, both at the
+      // site names src/runtime.mjs uses.
+      'Admit', 'Refuse',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -434,9 +447,14 @@ export const BACKEND_SUPPORT = Object.freeze({
     ]),
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
-      Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
+      Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
+      // `Admit`/`Refuse` left this row on 2026-12-31 (docs/ESIR-v0.2.md
+      // §1.35): both backends emitted neither statement and said so by name.
+      // They now emit what the interpreter does — a binding for `admit`, an
+      // evaluation for `refuse`, and one charged bit each at a site the
+      // erasure line names (`tests/admission.test.mjs`).
       // `store` and `replay` left this table with the persistence slice
       // (docs/ESIR-v0.2.md §1.23): the emitted binary keeps the same chained
       // log, in the same file, with the same sentences.
@@ -447,7 +465,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       // were dead and a race/par program crashed IR construction instead of
       // being refused by name.
     }),
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse']),
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({ push: "builtin 'push'" }),
     // Certified search is a whole algorithm (interval branch and bound), not a

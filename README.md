@@ -345,8 +345,11 @@ reporting a winner whose score the JSON cannot represent. The semantic IR this i
 What is *not* claimed: speedups over optimized Rust (both native
 binaries are rustc output; the Crucible checks result parity and reports
 local timings without turning them into language claims), proofs (constraints
-are executable evidence), or the interpreter-only constructs (`admit`,
-`race`, services), which the native backend refuses by name. Units have no
+are executable evidence), or the interpreter-only constructs (`race`/`par`,
+services, `observe`, `fit`, `provide`, `scope`), which the native backends
+refuse by name. `admit` and `refuse` are no longer on that list: both compiled
+backends run them and charge the interpreter's one bit
+(`docs/ESIR-v0.2.md` §1.35). Units have no
 offset form (`degC`) and no conversion function to call explicitly: a conversion
 exists only where a type declares one. Declaration lineage covers *declarations*
 and search-result reuse; the separate offline I4/I7 foundation in
