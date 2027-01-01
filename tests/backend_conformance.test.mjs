@@ -333,6 +333,30 @@ const VALUE_PROGRAMS = {
             print j
         }
     }`,
+  // `race`/`par` (docs/ESIR-v0.2.md §1.36). Both are statements whose values are
+  // discarded, so the obligation a backend owes is exactly the ordering rule: a
+  // `par` runs every branch in source order, a `race` stops between branches at
+  // the first that cannot fail. The branches print, so a backend that scans in
+  // the wrong order — or does not stop at all — prints a different program.
+  'the concurrency statements, on every branch type': `record P { x: int }
+    fn v1() { print 11 }
+    fn v2() { print 22 }
+    fn no() -> bool { print 33  return false }
+    fn yes() -> bool { print 44  return true }
+    fn pt() -> P { print 55  return P { x: 1 } }
+    fn main {
+        race { v1() v2() }
+        race { no() no() yes() v2() }
+        race { pt() v2() }
+        par { v1() pt() no() }
+        let i: int = 0
+        while i < 2 {
+            par { v1() }
+            race { no() yes() v2() }
+            i = i + 1
+        }
+        print 99
+    }`,
 };
 
 /** What the interpreter prints, captured rather than spawned. */

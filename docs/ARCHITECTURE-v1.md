@@ -75,7 +75,9 @@ interpreter's.
 What does **not** exist, and must not be described as existing: an independent
 machine-code backend; printing of arrays, `for`-over-array, `len`/`push`,
 dynamic or jagged arrays, generics, modules, or a standard library;
-concurrency (`race`/`par` are interpreter-only); capability grants, delegation
+threads (there is none: `race`/`par` are a deterministic scan and a sequence in
+every engine, §1.36 below and docs/ESIR-v0.2.md §1.36, and they are statements,
+not a scheduler); capability grants, delegation
 by value or revocation (`scope` narrows what a body may call and the interpreter
 runs it, but a grant is not a value and cannot be handed on); candidate
 promotion or rollback; branch-and-bound outside the interpreter; calibrated
@@ -843,7 +845,7 @@ integration and the I4 structural-discovery gate remain open; see
 | GPU / distributed / quantum lowerings | one workload with measured bottleneck and a semantics-preserving partition/protocol design |
 | Reversible lowering | erasure accounting (I5) exists and a workload shows erasure dominates cost |
 | SIMD + layout search | arrays/indexing in IR and both engines, with parity tests |
-| Concurrency (`race`/`par` native) | effect/ownership model for aliasing and cancellation |
+| Concurrency (threads; `race`/`par` today are a scan and a sequence) | effect/ownership model for aliasing and cancellation |
 | Dependent types / proof discharge | AnTT-class machinery is out of scope; `contract` stays an obligation until a prover is chosen and integrated |
 | Self-hosting | stable v1 spec + independent backend + package manager |
 | Open-ended evolution runtime | I7 promotion, capability isolation, and a novelty measure with a fixed evaluation rule |
@@ -1009,8 +1011,8 @@ C `small` within the evidence budget on **13 of 13** cases at
 14,536–26,960 B — `orbital-design` 26,960 B at a 4.19 ms median vs Rust
 `small` 398,072 B at 4.01 ms (nominally above within spawn noise, as
 before); Rust `small` over budget on all 13 at 336,544–398,072 B. No C
-refusal remains on the corpus; the C subset's open items are now tasks,
-stores, services, `scope` and `race`/`par` — budgets and contracts left the C
+refusal remains on the corpus; the C subset's open items are now services,
+`scope`, `observe`/`fit`/`provide` — budgets and contracts left the C
 refusal list on 2026-12-30 (ARCH §12, M4 row), `subsample` the same day, and
 `certify` on 2026-12-31, for the algebraic unconstrained fragment only (its own
 entry below).

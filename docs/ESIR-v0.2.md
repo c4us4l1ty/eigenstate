@@ -186,6 +186,7 @@ shapes:
 | `strategy` | explicit `grid` / `subsample k` searches: same sample, same `considered` |
 | `enum_search` | enum dimensions with a variant named as a literal in a constraint |
 | `effects` | `admit`/`observe`/`fit`/`replay`/`service`/`store`: the interpreter executes them all (including service-method and sibling calls); both backends lower `replay`/`store` (§1.23) and `admit`/`refuse` (§1.35), and refuse `observe`/`fit`/`service` by name |
+| `concurrency` | `race`/`par` statements whose branches print: the ordering rule (§1.36) is the whole observable, so a backend that scans in the wrong order, or does not stop at all, prints a different program |
 
 **Effect totality (F6).** `effects`/`serviceCalls` on a transform are its
 *own-body* facts; `effectsClosure`/`serviceCallsClosure` fold in callees
@@ -410,7 +411,7 @@ same commit. It is now taken:
 
 - **One refusal table.** `src/esir.mjs` owns `BACKEND_SUPPORT` — the set of
   declaration kinds and builtins the native backend refuses (`observe`, `fit`,
-  `provide`, `scope`, `race`, `par`, `service`, and the `push` builtin; `admit`,
+  `provide`, `scope`, `service`, and the `push` builtin; `admit`,
   `refuse`, `replay`, `store`, `budget`, `contract` and `task` have all left the
   row since) — plus
   `backendRefusals(ast, backend)`, which returns the refused names in
@@ -1939,10 +1940,11 @@ a `requires` list, all in one program — and the refusal table's own test asser
 that a task program is refused by *nothing* in C. With the row restored, all four
 claims in `tests/tasks.test.mjs` fail and none passes.
 
-**What this does not claim.** That anything runs concurrently. `race`, `par`, and
-`service` are still refused by name in both compiled backends, and a task is still
-a sequential function: the slice removes a divergence in what the engines *claim*,
-not a limitation in what they do. It also does not change the record: a search
+**What this does not claim.** That anything runs concurrently. A task is a
+sequential function in every engine, and `service` stayed refused here — the
+concurrency statements were lowered later, by §1.36, and they are a *scan*, not
+threads. The slice removed a divergence in what the engines claim, not a
+limitation in what they do. It also does not change the record: a search
 whose objective calls a task writes `Task:name` in its lineage closure, which it
 did before.
 
@@ -2444,6 +2446,72 @@ refused program is not a compared one.
 runtime journal, and neither binary writes one — the erasure line says how many
 bits an admission cost, not what was admitted.
 
+### 1.36 `race` and `par`: a scan, and a sequence
+
+`race { A B C }` and `par { A B C }` were the last entry on
+docs/SYNTAX-v0.2.md's divergence list, and the entry was not a value rule or a
+missing feature — it was a construct with no rule at all. Both native backends
+refused them by name ("no engine runs a branch today", said a comment in
+`src/esir-expr.mjs` that was not true), and the interpreter ran them, but the
+interpreter's answer was an artefact of the microtask queue:
+
+- `runRace` started every branch with `map` before any of them finished, so its
+  `settled` flag never stopped a branch from starting. A `race` whose first
+  branch printed `1` and returned `1` still ran the other two — which makes
+  `race` a synonym for `par`;
+- `runPar` was `Promise.all` over `map`, so two chatty branches interleaved
+  their output: `1 2 1 2`, where a sequence prints `1 1 2 2`. An interleaving
+  nothing but a JS engine's queue could reproduce is not a semantic rule.
+
+The rule both emitters now implement, and the interpreter now has:
+
+| construct | branches evaluated | stops | success |
+|---|---|---|---|
+| `par { A B C }` | all of them, **to completion, in source order** | never | — (values discarded) |
+| `race { A B C }` | in source order, to completion | **between** branches, at the first success | the value is neither `false` nor nothing |
+
+Three consequences, each pinned by a test:
+
+1. **No preemption.** A branch is either evaluated to completion or not started;
+   `race` decides *between* branches, never inside one. That is what makes the
+   rule implementable twice — both emitters emit a nested `if` per `bool` branch,
+   and a branch whose type cannot be `false` ends the scan statically, so the
+   branches after it are not emitted at all.
+2. **Both are statements.** The parser admits `race`/`par` only where a statement
+   goes (`let x = race { … }` and `print par { … }` are parse errors), so their
+   values are discarded and the *entire* observable is which branches ran and in
+   what order — branches that print are the corpus.
+3. **The success rule is stated, not inherited.** "Not `false` and not nothing"
+   is not JavaScript truthiness: `0` and `""` succeed, and a void call never does.
+   `branchSucceeded` in `src/runtime.mjs` is the one place it is written down, and
+   the emitter's `branchOutcome` derives the same three cases (`never`,
+   `dynamic`, `always`) from the IR type rather than guessing at run time.
+
+**Evidence.** `tests/concurrency.test.mjs` (five claims: the support record lost
+exactly two rows and no others; pinned outputs for the short-circuit and for the
+sequence, the second of which is the interleaving fix; the parser rules that keep
+the constructs value-less; the emitted shapes — one guard per `bool` branch, one
+`{ let _ = … }` per `par` branch, and no emission at all for branches that follow
+a statically-decided scan; and seven agreement programs compared as text across
+interpreter, Rust and C, covering every branch type, an empty brace list, a scan
+inside a loop, and a scan inside a function called from a `par`); the same
+ordering rule as an obligation in `tests/backend_conformance.test.mjs`; and a
+seeded differential shape `concurrency` whose branches print, so a scan that
+stopped in the wrong place would print a different program.
+
+**Falsifier.** With the two emitters reverted, every agreement claim fails at the
+compile step (`does not yet lower: race`). With the interpreter reverted, the
+pinned `par` claim fails — the old run prints `1 2 1 2` — which is the point of
+writing the expectation down as text.
+
+**What this does not claim.** That anything runs on more than one thread. `race`
+and `par` are a deterministic scan and a deterministic sequence; they are named
+after the intent a reader brings to them, and the language says plainly that the
+implementation is sequential. Nor that a `race` branch can be cancelled: a branch
+runs to completion or does not start. And `service`, `scope`, `observe`, `fit`
+and `provide` are still refused by name in both compiled backends — this slice
+moved the last *divergence*, not the last *refusal*.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2469,7 +2537,7 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence, including measured provenance: a calibrated declaration must carry `measured_on`/`method`/`samples`/`uncertainty` (`ES0408`), and the four fields travel in ESIR, the interpreter's `cost_model` and native evidence (`tests/cost_calibration.test.mjs`). The flagship's `work_model` is calibrated against measured wall time (`calibration: "affine-held-out"` with provenance) from `bench/orbital_calibration.mjs`, a benchmark-local affine timing calibration with held-out evidence; no canonical objective is calibrated against energy, and the label travels with its machine/method provenance rather than implying a portable time model. The Crucible (`bench/crucible_orbital.mjs --out <file>`) writes machine-readable JSON with T/B/V/P reported as separate dimensions and M/E explicitly `null` (not measured by that driver; RSS comes from `eigenstate measure`). |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. `exp`/`log`/`sin`/`cos` are enclosed in both engines through the embedded V8 fdlibm scalar translation and the same outward-rounding rules (§1.13). Constraints now *narrow* boxes as well as prune them in both engines: forward box consistency is reported as `narrowed`, and the supported arithmetic HC4-style inverse pass is reported as `revised` (§1.13). `floor`/`ceil` enclosures and any gradient-based strategy remain absent. |
-| 6. Differential testing | **Done** across the generated program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores (compared across all three engines by `tests/persistence.test.mjs`, including the log file's bytes), arrays of records, arrays of strings, nested arrays, record/string copies, and — with §1.35 — admissions and refusals compared for agreement rather than for a refusal): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for the constructs no backend lowers. Not yet generated: `race`/`par` blocks, `contract`-annotated functions, and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead). |
+| 6. Differential testing | **Done** across the generated program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores (compared across all three engines by `tests/persistence.test.mjs`, including the log file's bytes), arrays of records, arrays of strings, nested arrays, record/string copies, and — with §1.35 — admissions and refusals compared for agreement rather than for a refusal): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for the constructs no backend lowers. Not yet generated: `contract`-annotated functions and `requires`-gated programs (gating is covered by checker, runtime and ESIR tests instead); `race`/`par` joined with §1.36 as the `concurrency` shape. |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
 sense — parent candidate, transformation history, promotion state inside the
@@ -2494,14 +2562,15 @@ claiming coverage.
 The generator now covers every shape in the table above, including stores: with
 both engines keeping the same chain, a store program is compared for *agreement*
 (the head digest one engine prints must be the other's) rather than for the
-asymmetric refusal it used to be. What it still does not generate is `race`/`par`
-blocks, `contract`-annotated functions, and `requires`-gated programs — covered by
-checker, runtime and ESIR tests instead.
+asymmetric refusal it used to be, and `race`/`par` followed with §1.36 as the
+`concurrency` shape. What it still does not generate is `contract`-annotated
+functions and `requires`-gated programs — covered by checker, runtime and ESIR
+tests instead.
 
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 836 tests, native parity included
+npm test                                  # 841 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2521,7 +2590,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **836/836 tests**, 200 fuzz
+Measured on this machine at the time of writing: **841/841 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

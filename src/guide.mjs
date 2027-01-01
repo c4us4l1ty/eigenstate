@@ -105,8 +105,10 @@ Statements: let (optionally annotated) · assignment · path assignment —
 index is evaluated before the value, and a write into a copy stays in the copy) ·
 if/else · while · for x in lo..hi (inclusive) · return · print · expression
 statements, plus admit/refuse (lowered in every engine: an admission binds and
-charges one bit, a refusal evaluates and binds nothing), replay (lowered), and
-the interpreter-only observe/fit/provide/race/par.
+charges one bit, a refusal evaluates and binds nothing), replay (lowered),
+race/par (lowered: a par runs every branch in source order, a race stops between
+branches at the first that cannot fail — a scan, not threads), and the
+interpreter-only observe/fit/provide.
 
 Expressions: literals, identifiers, field access, record literals, array
 literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,
@@ -354,9 +356,9 @@ property of the source — so the binary answers "what is this number a function
 of" without a digest implementation of its own, and the block matches the
 interpreter's byte for byte.
 
-Refused by name, never silently dropped: observe, fit, provide, race, par,
-service, len, push, non-range for iterables, and the certified-search subset
-above (a discrete dimension, a second objective, an unenclosable expression).
+Refused by name, never silently dropped: observe, fit, provide, service, len,
+push, non-range for iterables, and the certified-search subset above (a discrete
+dimension, a second objective, an unenclosable expression).
 Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower, with any element
 type both engines store: int, real, bool, string, an enum variant, a record, or
 another array. Copying a record, a string or an array is a value copy in all

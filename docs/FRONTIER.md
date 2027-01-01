@@ -217,7 +217,7 @@ No claim in this section borrows evidence across ARCH §3’s regimes.
 | Execution | reference | native + wasm | verified backend ≈ LLVM O3 | parity with *itself* is proven (interpreter ⇄ Rust ⇄ C, field-by-field); parity/speed vs hand-written Rust is **not claimed** — the Crucible reports local timings without language claims |
 | Correctness evidence | types + borrow checker + tests | ownership (gaps stated) + property tests + model checking | end-to-end proof to x86 bytes, with stated holes | dimensional types, checked contracts/laws/budgets, interval discharge for a fragment, `certify` proofs about unsampled points; `formally_proven` deliberately unspent |
 | Effects/testability | traits, manual mocks | services named per function, substituted in tests | contracts over effects | checked capability gating; `scope` narrows authority statically |
-| Concurrency | threads/async ecosystem | structured `race`/scopes | proved SIMD/threads in demos | **interpreter-only** (`race`/`par`); native refused by name |
+| Concurrency | threads/async ecosystem | structured `race`/scopes | proved SIMD/threads in demos | **no threads.** `race`/`par` are statements with a stated sequential rule (a scan and a sequence), identical in every engine, and are named after the intent a reader brings to them |
 | Ecosystem | everything | batteries included (UI/SQL/HTTP) | Bazel monorepo, no registry | none: no modules, no stdlib, no package manager (deferred, ARCH §9) |
 
 The honest summary: Eigenstate today beats none of the three across the
@@ -855,8 +855,8 @@ Q4, pending the owner’s confirmation):
   physical state transitions. Proves event-driven execution, spatial
   locality, multiscale/fidelity switching — i.e. it is the workload that
   must *earn* the `fabric/event` and GPU/WASM triggers rather than assume
-  them. The interpreter-only status of `race`/`par` until a native
-  concurrency model exists is part of C’s recorded starting point.
+  them. `race`/`par` are deterministic statements, not a concurrency model, and
+  a real one is still C’s recorded starting point.
 
 The assessment’s warning is adopted as a regime-C truism: success on A alone
 demonstrates a scientific DSL, not a general substrate; the triangle’s
