@@ -126,6 +126,13 @@ const EXPECTED = {
   // records — printed as one value per line, identically in all three engines
   // (docs/ESIR-v0.2.md §1.27).
   'record_report.es': { ok: true, lowers: true },
+  // The four effecting statements that compile, in one file: `admit`/`refuse`
+  // (journal, one bit each, docs/ESIR-v0.2.md §1.11) and `race`/`par` (§1.36).
+  // Prints `3 4 5 6 7` in all three engines — `6` is the branch a `race` stops
+  // before — and erases the same bits. It is also the corpus's only program that
+  // performs `admit`, `refuse`, `race` and `par`, which the coverage half of the
+  // effects sweep gates (§1.37).
+  'journal_and_scan.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

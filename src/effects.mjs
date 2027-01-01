@@ -41,14 +41,37 @@
  */
 export const EFFECTS = Object.freeze({
   print: Object.freeze({ sink: 'stdout', describe: 'writes a value to stdout' }),
-  admit: Object.freeze({ sink: 'journal', describe: 'records an admitted candidate in the promotion journal' }),
-  refuse: Object.freeze({ sink: 'journal', describe: 'records a refusal in the promotion journal' }),
-  observe: Object.freeze({ sink: 'evidence', describe: 'attaches an observation to the run’s evidence' }),
-  fit: Object.freeze({ sink: 'evidence', describe: 'runs a fit over declared inputs and records it as evidence' }),
+  admit: Object.freeze({ sink: 'journal', describe: 'records an admission: the value is bound and one bit is charged' }),
+  refuse: Object.freeze({ sink: 'journal', describe: 'records a refusal: the value is evaluated, bound to nothing, and one bit is charged' }),
+  observe: Object.freeze({
+    sink: 'evidence',
+    describe: 'records named values in the interpreter’s observation table',
+    // `observe` fills `Runtime.observations`; no report carries the table yet, and
+    // no compiled backend runs the statement. The describe text used to say the
+    // observation was "attached to the run's evidence", which nothing does
+    // (docs/ESIR-v0.2.md §1.37). A vocabulary that overstates its effects is the
+    // same defect as one that omits them.
+    recordOnly: true,
+  }),
+  fit: Object.freeze({
+    sink: 'evidence',
+    describe: 'reads the observation table for its declared inputs',
+    // `Runtime.fit` is a placeholder: it returns the observations a fit *would*
+    // consider and computes nothing. Recorded as an effect because it is an
+    // interpreter statement with a sink, not because a fit exists.
+    recordOnly: true,
+  }),
   replay: Object.freeze({ sink: 'store', describe: 'reads or appends a store chain' }),
-  provide: Object.freeze({ sink: 'service', describe: 'replaces a service implementation' }),
-  race: Object.freeze({ sink: 'concurrency', describe: 'runs branches concurrently, first completed wins' }),
-  par: Object.freeze({ sink: 'concurrency', describe: 'runs branches concurrently, all complete' }),
+  provide: Object.freeze({
+    sink: 'service',
+    describe: 'records the intent to replace a service implementation',
+    // Nothing is replaced: the statement is recorded and returns. Calling it
+    // "replaces a service implementation" was a description of a feature no
+    // engine has.
+    recordOnly: true,
+  }),
+  race: Object.freeze({ sink: 'concurrency', describe: 'evaluates branches in source order until one succeeds (a scan, not threads)' }),
+  par: Object.freeze({ sink: 'concurrency', describe: 'evaluates every branch in source order (a sequence, not threads)' }),
   scope: Object.freeze({ sink: 'capability', describe: 'narrows the authority its body runs under' }),
 });
 

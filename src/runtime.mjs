@@ -271,8 +271,19 @@ async function evalExprNode(node, env, services, rt) {
     default:
       // `replay <store>` in expression position: the chain head as an int
       // (docs/SYNTAX-v0.2.md §4.10). The statement form below uses the same
-      // handler, so the two spellings cannot disagree about the chain.
-      if (node.kind === 'Replay') return rt.replay(node, env, services);
+      // handler, so the two spellings cannot disagree about the chain — and the
+      // *effect* is recorded here as well as there. It was not, for a while: the
+      // IR derives `replay` for the expression kind (`src/effects.mjs`'s
+      // EXPRESSION_EFFECT) and the trace only recorded the statement, so
+      // `print replay log` performed an effect that the run did not report. A
+      // derived effect the engine performs but does not observe is exactly the
+      // asymmetry the sweep exists to find, and it did not: the sweep checked
+      // observed ⊆ derived. The coverage half of F6 (docs/ESIR-v0.2.md §1.37)
+      // asked the converse question and the answer was this line.
+      if (node.kind === 'Replay') {
+        rt.recordEffect('replay');
+        return rt.replay(node, env, services);
+      }
       throw new RuntimeError(`Cannot evaluate node kind '${node.kind}'`);
   }
 }

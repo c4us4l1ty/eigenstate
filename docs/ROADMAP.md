@@ -227,8 +227,24 @@ flowchart LR
    `effects`/`effectsClosure` because the sweep found them unclaimed
    (docs/ESIR-v0.2.md §1.24). Remaining from F6: the `f : A → B ! ℰ`
    surface notation is proposal-only (FRONTIER App. A.2), not v0.2
-   syntax; and the corpus exercises two of the ten effects, the rest
-   covered by fixtures only.
+   syntax.
+   *Coverage landed 2026-12-30 (docs/ESIR-v0.2.md §1.37):* the corpus
+   exercised two of ten effects, which meant eight derivations were tested
+   by nothing — and a tracer that never fires for an effect is
+   indistinguishable from one with nothing to do. The sweep now gates the
+   converse direction (every name in `src/effects.mjs` must be performed by
+   some program it ran) on the default corpus, reports a per-effect list of
+   the programs that perform it, and prints the skipped programs with their
+   reasons. Closing the gap found a real defect the old sweep could not see:
+   `print replay log` **performed** `replay` and the trace did not record it,
+   because only the statement form called `recordEffect`; observed ⊆ derived
+   cannot notice an effect that is never observed. The corpus gained
+   `examples/journal_and_scan.es` (`admit`/`refuse`/`race`/`par`, lowering in
+   all three engines) and `bench/workloads/effect_vocabulary.es`
+   (`observe`/`fit`/`provide`, record-only), and `observe`'s unit suffix got
+   the same same-line rule `admit` needed (§1.35) — the corpus is what
+   writes two statements in a row.
+   Remaining from F6: the `f : A → B ! ℰ` surface notation.
    *Unblocks:* the demand-driven runtime (§9 of FRONTIER App. A) — you
    cannot include only reachable facilities until reachability is checked.
 3. **F3 — Fidelity morphism with ε (M5; regime B).** Appendix-B pair grows

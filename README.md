@@ -322,6 +322,14 @@ does not enforce (`capability`) print `registered`, not `checked`; a `scope`
 prints `statically_checked`, because its body is type-checked with the grant
 narrowed — see [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
+Every effect the IR derives is one the corpus actually performs: `node
+bench/effects_sweep.mjs` runs every example and workload with the interpreter's
+trace on and fails if a performed effect is outside the derived closure *or* if
+an effect in the vocabulary is performed by no program at all. The gate is what
+found `print replay log` performing an untraced `replay`, and what keeps a new
+construct from shipping with a derivation no program tests
+([`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md) §1.37).
+
 Capabilities the Rust-only workflow does not have, exercised by the example:
 the search discovers the least-work admissible configuration (and rejects
 coarse RK4 grids) from declarations alone, the checker refuses

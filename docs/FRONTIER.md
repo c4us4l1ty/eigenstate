@@ -777,8 +777,11 @@ measurement: `src/effects.mjs` holds the closed table and
 `assertEffectTotality`, `bench/effects_sweep.mjs` checks the engine's
 executed effects against the derived closures, and a `scope` body — the
 one executable block that is not a transform — carries its own effect set
-(docs/ESIR-v0.2.md §1.24). The surface notation `A → B ! ℰ` itself is
-still unbuilt. No other slice changes; no gate in ARCHITECTURE-v1.md is
+(docs/ESIR-v0.2.md §1.24). The corpus half is now gated in the other
+direction too: every effect in the vocabulary must be performed by some
+program the sweep ran, and all ten are (§1.37), which is how the untraced
+expression-position `replay` was found. The surface notation `A → B ! ℰ`
+itself is still unbuilt. No other slice changes; no gate in ARCHITECTURE-v1.md is
 renumbered, waived or reordered by this appendix.
 
 ---

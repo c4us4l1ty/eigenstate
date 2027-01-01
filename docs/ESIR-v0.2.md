@@ -2512,6 +2512,105 @@ runs to completion or does not start. And `service`, `scope`, `observe`, `fit`
 and `provide` are still refused by name in both compiled backends — this slice
 moved the last *divergence*, not the last *refusal*.
 
+### 1.37 The corpus performs every effect: a coverage gate, and the defect it found
+
+F6 landed two halves. The derivation half is a closed table (`src/effects.mjs`):
+ten effects, a statement table, an expression table, explicit pure lists, and
+`assertEffectTotality` refusing any kind the tables do not place. The measurement
+half is `bench/effects_sweep.mjs`, which ran the corpus with the interpreter's
+trace on and compared what the engine *did* against what the IR *derived*.
+
+That comparison has one direction: `observed ⊆ derived`. It catches an effect the
+engine performs that the IR forgot. It cannot catch two things:
+
+- an effect in the vocabulary that **no program performs**, because a derivation
+  with nothing to test it looks exactly like a correct one; and
+- an effect the engine performs that the tracer **never records**, because the
+  check begins from the recorded set.
+
+Both were true at once, and the sweep said so in a line nobody read as a failure:
+`observed: [print, scope]`, `unexercised: [admit, fit, observe, par, provide,
+race, refuse, replay]` — two of ten, over 35 programs. The slice is closing them.
+
+**The coverage gate.** With the default corpus, the sweep now fails (exit 1) if
+any name in the vocabulary was not performed by at least one program it ran; the
+JSON carries `coverage` (effect → the files that perform it), `coverage_gated`,
+`record_only` and `skipped_files` (with the reason each was skipped — a skipped
+program could have been the only one exercising an effect). A caller that names
+its own corpus with `--corpus DIR` gets the gaps reported but not gated, because
+it asked a question about those programs; `--require-coverage` gates anyway, and
+`--allow-gaps` turns the gate off for an ad-hoc run. The gate is the half that
+makes corpus rot visible: adding a construct to the language now requires a
+program that performs it, or the sweep says which effect is untested.
+
+**The corpus.** Two programs, chosen so the eight gaps are performed by something
+that runs:
+
+| program | effects it performs | why there |
+|---|---|---|
+| `examples/journal_and_scan.es` | `admit`, `refuse`, `race`, `par`, `print` | all four lower in Rust and C (§1.11, §1.36), so the program is an agreement claim in all three engines, not only an interpreter run |
+| `bench/workloads/effect_vocabulary.es` | `observe`, `fit`, `provide`, `print` | the record-only three, which no compiled backend runs (docs/SYNTAX-v0.2.md §6) |
+
+`store_chain.es` already performed `replay`; `scope` came from
+`capability_scope.es`. After the two additions the sweep reports all ten,
+`unexercised: []`, and the erasure-parity corpus compares the new example across
+interpreter and C (same stdout, same `bits_erased`).
+
+**The defect the gate found.** Once `store_chain.es` was the only program
+performing `replay`, one question was obvious: it performs it with
+`print replay log` — the *expression* form. Does the trace see it? It did not.
+`src/runtime.mjs` called `rt.replay(...)` from `evalExpr`'s `Replay` case without
+`recordEffect('replay')`; only the statement case recorded. The IR derives
+`replay` for both (`EXPRESSION_EFFECT.Replay`, §1.1), so the derivation was right
+and the observation was a strict subset — the one shape the old sweep could not
+see, because it never asks why a derived effect never appeared. Fixed by
+recording in the expression path too, with the test asserting both spellings
+against the same program.
+
+**The defect writing the corpus found.** `bench/workloads/effect_vocabulary.es`
+writes three statements in a row for the first time in the corpus, and
+`observe run: amp = 4` followed by another statement failed to parse: the pair's
+optional unit suffix ate the *next* statement's first identifier, exactly the
+`admit` defect §1.35 fixed. Both now share `unitSuffixAfter(startPos)`: a unit
+belongs to the statement that ends there only if it is a **known** unit **on the
+same line**. (A bare-number value carries its unit in the literal instead —
+`alt = 400 km` — which is the lexer's rule; the suffix path exists for
+expressions, `total = a + b m`.)
+
+**The descriptions were wrong too.** `src/effects.mjs` described `observe` as
+"attaches an observation to the run's evidence", `fit` as "runs a fit over
+declared inputs and records it as evidence", and `provide` as "replaces a service
+implementation". None of those is true: `observe` fills the interpreter's
+observation table and nothing carries it out of the run, `fit` is a placeholder
+that returns the pairs a fit would consider, and `provide` records an intent and
+returns. A vocabulary that overstates its effects is the same defect as one that
+omits them, so the three carry `recordOnly: true` (surfaced by the sweep's JSON)
+and describe what the engine does. `race`/`par` were re-described after §1.36:
+"runs branches concurrently" was false in both engines.
+
+**Evidence.** `tests/effects.test.mjs` grew four claims: the corpus test now
+asserts `unexercised: []` and `observed == Object.keys(EFFECTS).sort()` against
+the sweep's JSON (so coverage is a property the corpus must keep, not a fact
+about today's files); a gate test builds a two-effect corpus in a temp directory
+and requires the sweep to name the other eight and exit 1 under
+`--require-coverage` while exiting 0 without it; a trace test pins that
+`print replay log` observes `replay` while `replay log` observes it as a
+statement; and a parse test pins that a statement after `observe` parses as a
+statement while a same-line known unit is still adopted.
+
+**Falsifier.** Measured, three ways: with `src/runtime.mjs` reverted, 3 of 11
+claims fail (the corpus coverage assertion, the gate's expected observation set,
+and the expression-replay one); with `src/parser.mjs` reverted, 1 fails (the
+`observe` suffix claim); with the two corpus programs removed, 1 fails (coverage).
+No claim about the coding of a search, or about any numeric result, is affected —
+this slice is about what the corpus *exercises*.
+
+**What this does not claim.** That the programs are exhaustive: one program per
+effect is coverage, not thoroughness, and `observe`/`fit`/`provide` remain
+record-only — executable in the interpreter, refused by name in both compiled
+backends (docs/SYNTAX-v0.2.md §6), so their "coverage" is coverage of the
+interpreter. The `f : A → B ! ℰ` surface notation is still proposal-only.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2555,9 +2654,10 @@ backend as well (§1.13), including `exp`/`log`/`sin`/`cos`; the remaining
 asymmetries are the explicitly refused dimensions, objectives, calls and
 builtins listed above, not a missing transcendental enclosure. Effect sets are
 now derived per transform *and* per scope body and measured against the engine
-(§1.24), but the surface notation `f : A → B ! ℰ` does not exist, and the corpus
-exercises two of the ten effects — the sweep names the other eight rather than
-claiming coverage.
+(§1.24), and the corpus performs all ten — gated, so it cannot silently stop
+(§1.37) — but the surface notation `f : A → B ! ℰ` does not exist, and three of
+the ten (`observe`, `fit`, `provide`) remain record-only: the interpreter
+executes them, records the effect, and no compiled backend does either.
 
 The generator now covers every shape in the table above, including stores: with
 both engines keeping the same chain, a store program is compared for *agreement*
@@ -2570,17 +2670,17 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 841 tests, native parity included
+npm test                                  # 845 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 35 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 36 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md   # regenerate; CI asserts equality
 node bin/eigenstate.mjs esir --effects            # the F6 classification table (no program needed)
-node bench/effects_sweep.mjs                      # executed effects ⊆ derived closures, over the corpus
+node bench/effects_sweep.mjs                      # executed effects ⊆ derived closures, and every effect exercised (§1.37)
 node bin/eigenstate.mjs compile --support examples/orbital_design.es
 node bin/eigenstate.mjs check examples/orbital_design.es
 ```
@@ -2590,7 +2690,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **841/841 tests**, 200 fuzz
+Measured on this machine at the time of writing: **845/845 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate
