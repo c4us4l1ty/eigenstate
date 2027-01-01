@@ -54,7 +54,7 @@ profile reads and the transcendentals are refused per reason by
 | Construct | Disposition |
 |---|---|
 | `Fn` | lowers |
-| `Task` | refuses — task declarations (the C backend has no task scheduler) |
+| `Task` | lowers |
 | `Record` | lowers |
 | `Space` | lowers |
 | `Constraint` | lowers |
