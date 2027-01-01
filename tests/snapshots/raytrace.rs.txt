@@ -25,6 +25,21 @@ fn eig_int_mul(a: i64, b: i64) -> i64 {
     a * b
 }
 
+// `min`/`max` are the IEEE 754 `minimum`/`maximum` number operations, which
+// is what the interpreter's `Math.min`/`Math.max` implement: NaN
+// propagates, and -0 is below +0 (docs/ESIR-v0.2.md §1.34). `f64::min`
+// ignores NaN, so it was the other operand and not the rule.
+fn eig_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return a + b; }
+    if a == 0.0 && b == 0.0 { return if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 }; }
+    if a < b { a } else { b }
+}
+fn eig_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return a + b; }
+    if a == 0.0 && b == 0.0 { return if a.is_sign_negative() && b.is_sign_negative() { -0.0 } else { 0.0 }; }
+    if a > b { a } else { b }
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_render { bounces: &'static str, samples: i64 }
 
@@ -116,7 +131,7 @@ fn trace(ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, depth: i64) -> f6
     let mut ny: f64 = ((hy - eig_index_get(&cy, hit_i)) / eig_index_get(&rad, hit_i));
     let mut nz: f64 = ((hz - eig_index_get(&cz, hit_i)) / eig_index_get(&rad, hit_i));
     let mut diff: f64 = (((nx * -(0.5f64)) + (ny * -(0.8f64))) + (nz * -(0.6f64)));
-    let mut local: f64 = (0.25f64 + (0.75f64 * (0.0f64).max(diff)));
+    let mut local: f64 = (0.25f64 + (0.75f64 * eig_max(0.0f64, diff)));
     if (depth <= 0i64) {
         return local;
     }

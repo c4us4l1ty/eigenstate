@@ -838,8 +838,22 @@ export function compileC(ast, options = {}) {
   // M_PI is not exposed under -std=c99 on glibc, so the constant is ours.
   lines.push('#define EIG_PI 3.14159265358979323846');
   lines.push('');
-  lines.push('static double eig_min(double a, double b) { return a < b ? a : b; }');
-  lines.push('static double eig_max(double a, double b) { return a > b ? a : b; }');
+  // `min`/`max` are the IEEE 754 `minimum`/`maximum` *number* operations, which
+  // is what the interpreter's `Math.min`/`Math.max` implement: NaN propagates,
+  // and -0 is below +0 (docs/ESIR-v0.2.md §1.34). `a < b ? a : b` was wrong
+  // twice — it returned the second argument when the two were equal, so
+  // `max(0.0, -0.0)` printed `-0` and `min(-0.0, 0.0)` printed `0`; and with
+  // NaN in the first position it returned the second argument instead of NaN.
+  lines.push('static double eig_min(double a, double b) {');
+  lines.push('    if (isnan(a) || isnan(b)) return a + b;');
+  lines.push('    if (a == 0.0 && b == 0.0) return (signbit(a) || signbit(b)) ? -0.0 : 0.0;');
+  lines.push('    return a < b ? a : b;');
+  lines.push('}');
+  lines.push('static double eig_max(double a, double b) {');
+  lines.push('    if (isnan(a) || isnan(b)) return a + b;');
+  lines.push('    if (a == 0.0 && b == 0.0) return (signbit(a) && signbit(b)) ? -0.0 : 0.0;');
+  lines.push('    return a > b ? a : b;');
+  lines.push('}');
   // `pow` with a literal integer exponent is repeated multiplication, matching
   // the Rust backend's `powi` path and avoiding a libm call both engines could
   // round differently.

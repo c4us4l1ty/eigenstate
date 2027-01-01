@@ -170,6 +170,9 @@ export function compileRust(ast, options = {}) {
   // `int` has a range and one zero; each used name gets the conversion helper
   // below (docs/ESIR-v0.2.md §1.31).
   const intBuiltins = new Set();
+  // A real `min`/`max` (docs/ESIR-v0.2.md §1.34): `f64::min` ignores NaN and is
+  // not the language's rule, so these lower to helpers and not to the library.
+  let needsRealMinMax = false;
   // Integer arithmetic that can leave the int range (docs/ESIR-v0.2.md §1.32).
   // `%` has its own helper (`eig_mod`, below) emitted unconditionally, so it is
   // not in this set.
@@ -181,6 +184,7 @@ export function compileRust(ast, options = {}) {
     if (node.k !== 'builtin') return;
     if (['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
     if (['floor', 'ceil', 'round'].includes(node.name)) intBuiltins.add(node.name);
+    if (['min', 'max'].includes(node.name) && (node.argTypes || []).some((t) => t.base !== 'int')) needsRealMinMax = true;
   });
   if (measurePerConfig && searches.some((search) => search.strategy === 'certify')) {
     throw new Error('codegen: measurePerConfig is available only for grid and subsample searches; certified searches have no configuration timing record');
@@ -399,6 +403,23 @@ export function compileRust(ast, options = {}) {
     }
     lines.push('');
   }
+  if (needsRealMinMax) {
+    lines.push('// `min`/`max` are the IEEE 754 `minimum`/`maximum` number operations, which');
+    lines.push('// is what the interpreter\'s `Math.min`/`Math.max` implement: NaN');
+    lines.push('// propagates, and -0 is below +0 (docs/ESIR-v0.2.md §1.34). `f64::min`');
+    lines.push('// ignores NaN, so it was the other operand and not the rule.');
+    lines.push('fn eig_min(a: f64, b: f64) -> f64 {');
+    lines.push('    if a.is_nan() || b.is_nan() { return a + b; }');
+    lines.push('    if a == 0.0 && b == 0.0 { return if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 }; }');
+    lines.push('    if a < b { a } else { b }');
+    lines.push('}');
+    lines.push('fn eig_max(a: f64, b: f64) -> f64 {');
+    lines.push('    if a.is_nan() || b.is_nan() { return a + b; }');
+    lines.push('    if a == 0.0 && b == 0.0 { return if a.is_sign_negative() && b.is_sign_negative() { -0.0 } else { 0.0 }; }');
+    lines.push('    if a > b { a } else { b }');
+    lines.push('}');
+    lines.push('');
+  }
   if (anyNativeReuse) {
     lines.push('fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {');
     lines.push('    let hits: usize = stats.iter().map(|s| s.0).sum();');
@@ -556,8 +577,13 @@ export function compileRust(ast, options = {}) {
     const args = node.args.map(expr);
     switch (name) {
       case 'abs': return `(${args[0]}).abs()`;
-      case 'min': return `(${args[0]}).min(${args[1]})`;
-      case 'max': return `(${args[0]}).max(${args[1]})`;
+      // `i64::min`/`max` for ints (no NaN, no signed zero); the language's rule
+      // for reals, which `f64::min`/`max` is not — it ignores NaN
+      // (docs/ESIR-v0.2.md §1.34).
+      case 'min': case 'max': {
+        const ints = (node.argTypes || []).every((t) => t.base === 'int');
+        return ints ? `(${args[0]}).${name}(${args[1]})` : `eig_${name}(${args[0]}, ${args[1]})`;
+      }
       case 'floor': case 'ceil': {
         const inner = node.argTypes[0]?.base === 'int' ? `(${args[0]} as f64)` : `(${args[0]})`;
         return `eig_int_${name}(${inner}.${name}())`;

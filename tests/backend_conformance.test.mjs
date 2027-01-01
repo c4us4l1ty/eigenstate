@@ -249,6 +249,25 @@ const VALUE_PROGRAMS = {
         print a[0]
         print a[2]
     }`,
+  // `min`/`max` on reals are the IEEE 754 minimum/maximum numbers, which is what
+  // the interpreter does: NaN propagates and -0 orders below +0
+  // (docs/ESIR-v0.2.md §1.34). A backend that lowers them to a comparison, or to
+  // `f64::min`, answers differently for the zeroes and for NaN — and those are
+  // values, not failures, so they belong in this corpus.
+  'min and max at the ends of the real line': `
+    fn main {
+        print min(0.0 / 0.0, 1.0)
+        print min(1.0, 0.0 / 0.0)
+        print max(0.0 / 0.0, 1.0)
+        print min(0.0, 0.0 * (0.0 - 1.0))
+        print min(0.0 * (0.0 - 1.0), 0.0)
+        print max(0.0, 0.0 * (0.0 - 1.0))
+        print max(0.0 * (0.0 - 1.0), 0.0)
+        print min(1.0 / 0.0, 2.0)
+        print max(0.0 - 1.0 / 0.0, 2.0)
+        print min(3, 7)
+        print max(1.5, 2)
+    }`,
   'a task in every position a function can take': `
     record Point { x: real, y: real }
     capability net { connect(url) }

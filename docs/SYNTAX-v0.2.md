@@ -77,6 +77,12 @@ the range. A `%` divisor of zero is a checker error when it is a literal
 it is a value — a sentence and exit 1 in every engine, not a panic and not a
 signal.
 
+`min` and `max` on `real`s are IEEE 754's `minimum`/`maximum` *numbers*: a NaN
+argument makes the result `NaN` (in either position), and `-0` is below `+0`, so
+`min(0.0, -0.0)` and `min(-0.0, 0.0)` are both `-0` and `max` of either is `0`
+(ESIR-v0.2 §1.34). On `int` operands there is no NaN and no `-0`, and a mixed
+call is widened to `real` by the checker.
+
 The numeric builtins (`abs`/`min`/`max`/`floor`/`ceil`/`round`/`sqrt`/
 `pow`/`sin`/`cos`/`exp`/`log`) **fail closed**: a *known* non-numeric
 argument (string, bool, record, enum) is a checker error, and `min`/`max`
@@ -1223,12 +1229,13 @@ not claim otherwise:
 
 ### Known interpreter/native divergences
 
-- `min`/`max` on NaN: JavaScript propagates NaN; Rust `f64::min/max`
-  returns the non-NaN operand.
 - `race`/`par` are interpreter-only and are not lowered at all.
 
-Two entries left this list, because the divergence was closed rather than
-described: an `int` past ±(2^53 − 1) — from a conversion, from `+`/`-`/`*`, or a
+Three entries left this list, because the divergence was closed rather than
+described: `min`/`max` on NaN (JavaScript propagated NaN and Rust's
+`f64::min/max` returned the non-NaN operand, and C's comparison was wrong for
+signed zeros in both argument orders — real `min`/`max` are now IEEE 754's
+`minimum`/`maximum` numbers in every engine, ESIR-v0.2 §1.34); an `int` past ±(2^53 − 1) — from a conversion, from `+`/`-`/`*`, or a
 `%` divisor that is zero — is a refusal with one sentence and exit 1 in every
 engine (ESIR-v0.2 §1.31, §1.32), and an index outside an array is the same
 failure everywhere rather than a panic in one engine and an unchecked read in
