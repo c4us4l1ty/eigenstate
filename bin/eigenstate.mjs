@@ -894,7 +894,12 @@ async function compileCmd(args) {
     }
     let cSrc;
     try {
-      cSrc = descriptor.emit(ast, { resolution, source: files[0], constraintReuse: flags.constraintReuse, evidence: flags.evidence });
+      cSrc = descriptor.emit(ast, {
+        resolution, source: files[0], constraintReuse: flags.constraintReuse, evidence: flags.evidence,
+        // A store's log directory is baked into the binary exactly as it is for
+        // the Rust backend, so `--store` means the same thing on both.
+        storeDir: flags.store || null,
+      });
     } catch (e) {
       console.error(`COMPILE FAILED: ${e.message}`);
       process.exit(1);

@@ -982,7 +982,9 @@ fn main {
 rather than editorial: the chain lived inside `src/program.mjs` as JavaScript
 over JSON, so the emitted binary could not reproduce it and the backend refused
 `store` by name. One engine enforcing what the other refuses is not enforcement.
-`src/store.mjs` now owns the rule and both engines implement it.
+`src/store.mjs` now owns the rule and **every** engine implements it — the
+interpreter, the Rust binary and (since 2026-12-31) the C binary, which write the
+same bytes and refuse an edit or a deletion with the same sentences.
 
 - **The encoding carries tags and exact payloads, never a formatted float.** A
   record's value is an int (decimal digits), a bool (`true`/`false`) or a string

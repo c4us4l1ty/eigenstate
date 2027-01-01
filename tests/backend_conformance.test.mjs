@@ -10,7 +10,7 @@
 // it refuses must say so by name, and two runs must produce the same bytes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -219,6 +219,80 @@ for (const backend of BACKENDS) {
       const got = buildRecord(backend, src);
       assert.equal(got, want, `${what} (${backend.name})`);
     }
+  });
+}
+
+// A store is a file, so it is the one obligation no backend can satisfy alone: the
+// chain rule has to be the same arithmetic over the same bytes, or a log written by
+// one engine is unreadable to the next. The kit compares the file itself, not only
+// the head the program prints, because a head can agree while the log disagrees
+// (ESIR-v0.2 §1.23).
+const STORE_PROGRAM = `store log chained {
+  record x = 1
+  record y = 2
+  record label = "boot"
+}
+fn main { print replay log }
+`;
+
+/** The interpreter's run, in process, opening a real directory. */
+async function interpreterStore(storeDir) {
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => lines.push(args.map(String).join(' '));
+  try {
+    const report = await evaluateProgram(parse(STORE_PROGRAM), { resolution: 8, storeDir });
+    assert.deepEqual(report.errors, [], `the interpreter must accept it: ${report.errors.join(' | ')}`);
+    return `${lines.join('\n')}\n`;
+  } finally {
+    console.log = original;
+  }
+}
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): a store writes the interpreter's log, byte for byte`, async () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    const name = `${backend.name}-store-${counter++}`;
+    const logDir = join(workDir, `${name}-log`);
+    const interpDir = join(workDir, `${name}-interp`);
+    const want = await interpreterStore(interpDir);
+
+    const ast = parse(STORE_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8, storeDir: logDir });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    const first = execFileSync(binary, { encoding: 'utf8' });
+    assert.equal(first, want, `${backend.name}: the head the program prints`);
+    const second = execFileSync(binary, { encoding: 'utf8' });
+    assert.equal(second, want, `${backend.name}: a second run reads the chain rather than rewriting it`);
+
+    const log = readFileSync(join(logDir, 'log.log'), 'utf8');
+    assert.equal(log, readFileSync(join(interpDir, 'log.log'), 'utf8'),
+      `${backend.name}: the log is not the interpreter's, so the two engines would not read each other's files`);
+    assert.equal(log.trim().split('\n').length, 3, `${backend.name}: three records, not six`);
+  });
+
+  test(`conformance (${backend.name}): a store that does not verify stops the run before it prints`, async () => {
+    // The binding happens before `main`, so a tampered log must produce the same
+    // refusal and no output at all — a program that printed first and refused after
+    // would be a different program, not a different message.
+    assert.ok(backend.available(), `${backend.name}: no toolchain`);
+    const name = `${backend.name}-store-bad-${counter++}`;
+    const logDir = join(workDir, `${name}-log`);
+    const ast = parse(STORE_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8, storeDir: logDir });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    execFileSync(binary, { encoding: 'utf8' });
+    const path = join(logDir, 'log.log');
+    writeFileSync(path, readFileSync(path, 'utf8').replace(' int 2', ' int 9'));
+    let out;
+    try {
+      out = { status: 0, stdout: execFileSync(binary, { encoding: 'utf8' }), stderr: '' };
+    } catch (e) {
+      out = { status: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
+    }
+    assert.equal(out.status, 1, `${backend.name}: a tampered log is a failure`);
+    assert.equal(out.stdout, '', `${backend.name}: nothing may be printed before the store is opened`);
+    assert.equal(out.stderr.trim(), "store 'log': an edit was detected at record 2", backend.name);
   });
 }
 

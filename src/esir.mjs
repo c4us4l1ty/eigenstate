@@ -332,6 +332,11 @@ export const BACKEND_SUPPORT = Object.freeze({
       // by the walk's fail-closed default or the printer, by name).
       'Let', 'Assign', 'PathAssign', 'ExprStmt', 'PrintStmt', 'Return',
       'If', 'While', 'For',
+      // `Replay` on its own line, and a `Store` declaration: the C backend now
+      // carries the chain from src/store.mjs the way it carries the budget and
+      // the contract — same encoding, same four sentences, same pre-main open
+      // (tests/persistence.test.mjs runs all three engines).
+      'Replay', 'Store',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -350,7 +355,9 @@ export const BACKEND_SUPPORT = Object.freeze({
       Admit: 'admit', Refuse: 'refuse', Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
       race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
-      Store: 'store', Replay: 'replay',
+      // `Store`/`Replay` left this row on 2026-12-31 with src/codegen/c_store.mjs:
+      // the emitted C implements the same FNV-1a chain, the same log file and the
+      // same four refusal sentences as the interpreter and the Rust binary.
       // `Budget` left this row on 2026-12-30, with the counter that made the
       // sentence true: the C backend increments before reading a configuration
       // and stops with `src/budget.mjs`'s wording, as the Rust backend does
@@ -365,7 +372,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array', 'contract', 'budget']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'record', 'array', 'contract', 'budget', 'store']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
