@@ -2,6 +2,15 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// A real-to-int conversion is an `int`: NaN and a magnitude past
+// ±(2^53 - 1) have no int value, so the engines refuse with one sentence
+// rather than saturating differently (src/int-range.mjs, §1.31).
+fn eig_int_floor(x: f64) -> i64 {
+    if x != x { eprintln!("builtin 'floor': the value is NaN, which has no int value"); std::process::exit(1); }
+    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("builtin 'floor': the value is outside the int range ±(2^53 - 1), so it has no int value"); std::process::exit(1); }
+    x as i64
+}
+
 fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
     let hits: usize = stats.iter().map(|s| s.0).sum();
     let misses: usize = stats.iter().map(|s| s.1).sum();
@@ -112,7 +121,7 @@ fn simulate(chunk: i64, order: &'static str) -> [i64; 16] {
                 let mut n: i64 = 0i64;
                 eig_thermo_charge(3, 64u64);
                 while ((n < chunk) && (apos < 24i64)) {
-                    let mut item: i64 = (((apos as f64) / (3i64 as f64))).floor() as i64;
+                    let mut item: i64 = eig_int_floor((((apos as f64) / (3i64 as f64))).floor());
                     eig_thermo_charge(3, 64u64);
                     let mut phase: i64 = eig_mod(apos, 3i64);
                     eig_thermo_charge(3, 64u64);
@@ -139,7 +148,7 @@ fn simulate(chunk: i64, order: &'static str) -> [i64; 16] {
                 let mut n: i64 = 0i64;
                 eig_thermo_charge(3, 64u64);
                 while ((n < chunk) && (bpos < 24i64)) {
-                    let mut item: i64 = (((bpos as f64) / (3i64 as f64))).floor() as i64;
+                    let mut item: i64 = eig_int_floor((((bpos as f64) / (3i64 as f64))).floor());
                     eig_thermo_charge(3, 64u64);
                     let mut phase: i64 = eig_mod(bpos, 3i64);
                     eig_thermo_charge(3, 64u64);
@@ -169,7 +178,7 @@ fn simulate(chunk: i64, order: &'static str) -> [i64; 16] {
 }
 
 fn work(chunk: i64) -> i64 {
-    return (48i64 + (4i64 * (((48i64 as f64) / (chunk as f64))).floor() as i64));
+    return (48i64 + (4i64 * eig_int_floor((((48i64 as f64) / (chunk as f64))).floor())));
 }
 
 fn eig_user_main() {

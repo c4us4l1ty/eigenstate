@@ -3,6 +3,7 @@
 // top-level `eigenstate` directives, and returns a structured report.
 
 import { Runtime, evalStmt, evalExpr, RuntimeError, ReturnSignal, formatValue } from './runtime.mjs';
+import { intRangeMessage } from './int-range.mjs';
 import { solveEigenstate } from './solver.mjs';
 import { foldConstant } from './fold.mjs';
 import { thermoReport } from './thermo.mjs';
@@ -629,14 +630,36 @@ function makeDefaultService(rt, decl) {
   return impl;
 }
 
+/**
+ * The `int` a real-to-int conversion produced, or a refusal.
+ *
+ * `floor`/`ceil`/`round` are typed `int` by the checker, so their result has to
+ * be one: a NaN has no int value, a magnitude past ±(2^53 - 1) has none either,
+ * and neither zero is spelled `-0` (docs/ESIR-v0.2.md §1.31, src/int-range.mjs).
+ * The interpreter's numbers are doubles, so this is also the one place the range
+ * is enforced: the compiled backends hold an `i64` and would otherwise saturate.
+ */
+function intResult(name, x) {
+  if (Number.isNaN(x)) throw new RuntimeError(intRangeMessage(name, 'nan'));
+  if (x > 9007199254740991 || x < -9007199254740991) {
+    throw new RuntimeError(intRangeMessage(name, 'range'));
+  }
+  return x === 0 ? 0 : x;
+}
+
 function registerBuiltins(rt) {
   const builtins = {
     abs: (x) => Math.abs(x),
     min: (a, b) => Math.min(a, b),
     max: (a, b) => Math.max(a, b),
-    floor: (x) => Math.floor(x),
-    ceil: (x) => Math.ceil(x),
-    round: (x) => Math.round(x),
+    floor: (x) => intResult('floor', Math.floor(x)),
+    ceil: (x) => intResult('ceil', Math.ceil(x)),
+    // `Math.round` is the rule the language has: the nearest integer, ties
+    // toward +inf, so `round(-0.5)` is 0 and `round(-1.5)` is -1. Rust's
+    // `f64::round` ties away from zero and C's `round` does too, so neither is
+    // this function; both backends emit the rule rather than the library's
+    // (src/codegen/{rust,c}.mjs, docs/ESIR-v0.2.md §1.31).
+    round: (x) => intResult('round', Math.round(x)),
     sqrt: (x) => Math.sqrt(x),
     pow: (x, y) => Math.pow(x, y),
     sin: (x) => Math.sin(x),

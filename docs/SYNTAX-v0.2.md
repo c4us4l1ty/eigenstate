@@ -59,6 +59,14 @@ Built-in functions: `abs`, `min`, `max`, `floor`, `ceil`, `round`,
 `sqrt`, `pow`, `sin`, `cos`, `exp`, `log`, `print` (checker + native),
 and `len`, `push` (interpreter only).
 
+`floor`, `ceil` and `round` return an **`int`**: the nearest integer, and for
+`round` a tie goes toward `+inf` (`round(-0.5)` is `0`, `round(1.5)` is `2`).
+An `int` is exact in ±(2^53 − 1) — the same range the checker refuses integer
+literals outside — so a result past it, or a `NaN`, has no int value and the
+program fails at that point with `builtin 'floor': the value is outside the int
+range ±(2^53 - 1), so it has no int value` (one sentence for all three engines,
+`src/int-range.mjs`; ESIR-v0.2 §1.31). `-0` is not an int: the result is `0`.
+
 The numeric builtins (`abs`/`min`/`max`/`floor`/`ceil`/`round`/`sqrt`/
 `pow`/`sin`/`cos`/`exp`/`log`) **fail closed**: a *known* non-numeric
 argument (string, bool, record, enum) is a checker error, and `min`/`max`

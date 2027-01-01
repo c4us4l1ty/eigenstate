@@ -1867,14 +1867,12 @@ zero differing bit patterns for all four functions. That was the check that the
 translation is a translation and not a paraphrase; the tests above are the check
 that the emitter emits it.
 
-**What this does not claim.** The C backend still refuses `round` by name (it
-lowers `floor` and `ceil` only), which is a stated boundary and not a silent
-divergence. `pow` with a non-literal exponent is refused in C for the same
-reason: two libraries' `pow` are not required to agree in the last bit, so
+**What this does not claim.** `pow` with a non-literal exponent is refused in
+C: two libraries' `pow` are not required to agree in the last bit, so
 implementing one would be a claim this slice cannot make. And one divergence of
-exactly this kind is still open and filed, found while writing this section:
-`round` rounds half away from zero in Rust (`round(-0.5)` is `-1`) and half
-toward `+inf` in the interpreter and in JavaScript (`-0`), issue #73.
+exactly this kind was found while writing this section and closed one slice
+later: `round` rounded half away from zero in Rust and half toward `+inf` in the
+interpreter, and C refused it — §1.31, issue #73.
 
 ### 1.30 `task` in C: a declaration form is not an execution model
 
@@ -1943,6 +1941,106 @@ not a limitation in what they do. It also does not change the record: a search
 whose objective calls a task writes `Task:name` in its lineage closure, which it
 did before.
 
+### 1.31 `floor`, `ceil`, `round`: an `int` is an integer
+
+`floor`, `ceil` and `round` are the only builtins the checker types `int`, and
+three engines disagreed about what that means in three separate ways at once:
+
+| | interpreter | Rust before | C before |
+|---|---|---|---|
+| `round(-0.5)` | `0` | `-1` | refused |
+| `round(-1.5)` | `-1` | `-2` | refused |
+| `ceil(-0.5)` | `-0` | `0` | `0` |
+| `floor(0.0 / 0.0)` | `NaN` | `0` | `-9223372036854775808` |
+| `floor(1e300)` | `1e300` | `9223372036854775807` | `-9223372036854775808` |
+
+Each row is a different bug with the same cause — the result is an `int`, and
+nothing said what an `int` is:
+
+- **`round` was two functions.** The interpreter is JavaScript, and `Math.round`
+  rounds a half toward `+inf`; the Rust lowering was `f64::round`, which rounds a
+  half away from zero; the C backend refused `round` by name ("the C backend
+  lowers floor and ceil only"). `round(-0.5)` is the smallest program that tells
+  them apart.
+- **`-0` was two spellings.** `Math.ceil(-0.5)` and `Math.round(-0.4)` are `-0`,
+  and the interpreter printed `-0` for a value whose type is `int`, while both
+  compiled backends converted to `i64` and printed `0`.
+- **A result with no integer value was three answers.** `floor(NaN)` printed
+  `NaN` in the interpreter, `0` in Rust (its `as i64` maps NaN to zero), and
+  `-9223372036854775808` in C — through a cast of a NaN to `int64_t`, which is
+  undefined behaviour and happened to produce that on x86-64. `floor(1e300)` was
+  `1e300`, `i64::MAX` and `-9223372036854775808` respectively, the same three
+  bugs at once.
+
+**The rule.** `floor`, `ceil` and `round` return the nearest integer, with a tie
+going toward `+inf` for `round`; an `int` is exact in ±(2^53 − 1) — the range the
+checker already refuses integer *literals* outside, and the last range in which a
+double and an `i64` agree about digits *and* about arithmetic (`floor(1e18) + 1`
+is `floor(1e18)` in the interpreter, because 1e18 + 1 is not a double); a `NaN`
+and a value past that range have no int value and are **refused**, with one
+sentence from a new module, `src/int-range.mjs`; and the result is never `-0`.
+
+Refusing rather than clamping is the same decision `src/contract.mjs` records for
+values in sentences: a saturated answer is a value the program did not ask for,
+and three engines would have to agree on which wrong value to print. The sentence
+names the builtin and the cause and no value — formatting a float identically in
+JavaScript, Rust and C is a parity hazard, which is why contract messages omit
+values too.
+
+**What shipped.**
+
+- *Interpreter* (`src/program.mjs`): the three builtins pass their result through
+  `intResult`, which refuses NaN and out-of-range values with the shared sentence
+  and normalises `-0` to `0`. `Math.round` stays the rule for `round` — it was
+  the other two engines that were wrong.
+- *Rust* (`src/codegen/rust.mjs`): `eig_round` emits the rule (`floor` plus the
+  exact fractional part compared against `0.5`, not `f64::round` and not
+  `(x + 0.5).floor()`, which is `1` for `0.49999999999999994`), and each used
+  builtin gets an `eig_int_*` conversion that checks the two refusals before the
+  cast.
+- *C* (`src/codegen/c.mjs`): `round` left the refusal table and lowers to the
+  same two functions; `floor` and `ceil` keep libm's (exact) rounding and gain
+  the same conversion helper, so the C backend no longer casts a `double` to
+  `int64_t` anywhere the value might be out of range — the UB is gone, not just
+  papered over.
+- Both preludes are emitted only for a program that calls one of the three, and
+  only for the names it calls (`floor` in a program that never rounds emits one
+  helper, not three).
+
+**Evidence it ships with.** `tests/rounding.test.mjs`, four claims:
+
+1. *The digits.* `floor`, `ceil` and `round` at 466 arguments — both halves at
+   both signs, the two neighbours of a half, `0.49999999999999994`,
+   `0.5000000000000001`, both zeroes, subnormals, the edge of the int range on
+   both sides of both boundaries (`±(2^53 − 1)`, `±2^52`, `2^52 ± 0.5`, `±1e15`),
+   and 400 seeded doubles scaled into range — compared line by line, as text,
+   with the interpreter in both compiled backends.
+2. *Pinned values.* The table above as literal expectations (`round(-0.5)` is
+   `0`, `round(-1.5)` is `-1`, `ceil(-0.5)` is `0`, `floor(-0.0)` is `0`, and
+   `±(2^53 − 1)` is the widest int printed), so a change of rule has to move
+   this list instead of agreeing on both sides.
+3. *The refusal.* Ten cases — NaN, `±inf`, `1e300`, `±(2^53)`, `1e18` — each of
+   the three builtins, in all three engines: exit status 1, empty output after
+   the failure, and the same sentence from `src/int-range.mjs`.
+4. *The disposition.* `round` is absent from C's refusal table, `push` is the
+   only refused builtin, and a program that calls all three is refused by
+   nothing.
+
+The kit carries the same obligation (`tests/backend_conformance.test.mjs`): a
+rounding program joined the shared value corpus, and a new per-backend test
+asserts that a result with no int value fails the run with the shared sentence —
+so a third backend owes this rule rather than being compared to the second.
+
+With the four source changes reverted, all four claims fail and none passes.
+`docs/SUPPORT-MATRIX.md` is regenerated (the `round` row is gone) and six Rust
+goldens moved — every one of them the intended `floor(…) as i64` →
+`eig_int_floor(floor(…))` rewrite plus the helper, reviewed line by line.
+
+**What this does not claim.** That an out-of-range conversion is fine to write:
+it is a runtime failure, not a compile error, because the argument is a value.
+It also does not widen `int`: the language's integers stay exact in ±(2^53 − 1),
+which is what the checker's literal rule already said.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2000,7 +2098,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 805 tests, native parity included
+npm test                                  # 811 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2020,7 +2118,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **805/805 tests**, 200 fuzz
+Measured on this machine at the time of writing: **811/811 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate
