@@ -89,10 +89,10 @@ profile reads and the transcendentals are refused per reason by
 | `Fit` | refuses — fit |
 | `Provide` | refuses — provide |
 | `Replay` | lowers |
-| `race` | refuses — race |
-| `par` | refuses — par |
-| `Race` | refuses — race |
-| `Par` | refuses — par |
+| `race` | lowers |
+| `par` | lowers |
+| `Race` | lowers |
+| `Par` | lowers |
 | `Scope` | refuses — scope |
 | `Space` | lowers |
 | `Constraint` | lowers |
@@ -197,10 +197,10 @@ by `certifyNativeBlockers`, before any toolchain runs.
 | `Fit` | refuses — fit |
 | `Provide` | refuses — provide |
 | `Replay` | lowers |
-| `race` | refuses — race |
-| `par` | refuses — par |
-| `Race` | refuses — race |
-| `Par` | refuses — par |
+| `race` | lowers |
+| `par` | lowers |
+| `Race` | lowers |
+| `Par` | lowers |
 | `Scope` | refuses — scope |
 | `Space` | lowers |
 | `Constraint` | lowers |

@@ -580,28 +580,54 @@ export async function evalStmt(node, env, services, rt) {
 // Structured concurrency — race / par
 // ---------------------------------------------------------------------------
 
-async function runRace(branches, env, services, rt) {
-  let firstValue = undefined;
-  let firstSet = false;
-  const settled = { value: false };
-  const results = branches.map(async (b) => {
-    if (settled.value) return undefined;
-    const v = await evalExpr(b, env, services, rt);
-    if (!firstSet && v !== undefined && v !== null && v !== false) {
-      firstSet = true;
-      firstValue = v;
-      settled.value = true;
-    }
-    return v;
-  });
-  await Promise.all(results);
-  return firstValue;
+/**
+ * A branch *succeeds* when it evaluated to a value that is neither `false` nor
+ * nothing. This is the whole success rule for `race`, and it is stated here
+ * rather than left to JavaScript truthiness: `0` and `""` succeed (they are
+ * values), `false` and a void call do not.
+ */
+function branchSucceeded(v) {
+  return v !== undefined && v !== null && v !== false;
 }
 
+/**
+ * `race { A B C }` (docs/SYNTAX-v0.2.md §4.12, docs/ESIR-v0.2.md §1.36):
+ * evaluate the branches **in source order, to completion**, and stop at the
+ * first one that succeeds. There is no preemption — `race` decides *between*
+ * branches, never inside one — which is why the loop below is a scan and not a
+ * scheduler.
+ *
+ * It used to be neither: each branch was started by `map` before any of them
+ * finished, so the `settled` flag never stopped a branch from starting, and a
+ * `race` whose first branch printed `1` and returned `1` still ran the other two
+ * (the first program in tests/concurrency.test.mjs is exactly that). A race that
+ * runs every branch is a synonym for `par`, and the only thing the interpreter
+ * was actually demonstrating was the order in which JS promises resolve.
+ */
+async function runRace(branches, env, services, rt) {
+  for (const b of branches) {
+    const v = await evalExpr(b, env, services, rt);
+    if (branchSucceeded(v)) return v;
+  }
+  return undefined;
+}
+
+/**
+ * `par { A B C }`: every branch, to completion, in source order. The values are
+ * collected and discarded (a `par` is a statement — the parser admits it only
+ * where a statement goes), so what a reader can observe is which branches ran
+ * and in what order.
+ *
+ * `Promise.all` over `map` *started* every branch before the first one finished,
+ * so two chatty branches interleaved their output (`1 2 1 2`, not `1 1 2 2`) —
+ * an artefact of the microtask queue, not a scheduling rule anything could
+ * implement twice. Both compiled backends evaluate a `par` as a sequence, so the
+ * reference semantics is the sequence.
+ */
 async function runPar(branches, env, services, rt) {
-  return await Promise.all(
-    branches.map((b) => evalExpr(b, env, services, rt))
-  );
+  const values = [];
+  for (const b of branches) values.push(await evalExpr(b, env, services, rt));
+  return values;
 }
 
 // ---------------------------------------------------------------------------

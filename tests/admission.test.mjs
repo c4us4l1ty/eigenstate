@@ -233,12 +233,13 @@ test('admission: the support record moved for both backends, and nothing else di
   }
   // The static table (the one `compile --support` prints and CI checks against
   // docs/SUPPORT-MATRIX.md): the two rows are gone, and the rows this slice did
-  // not touch are still there.
+  // not touch are still there. `race`/`par` left that table with
+  // docs/ESIR-v0.2.md §1.36, which is why they are not in this list.
   const matrix = renderSupportMatrix();
   for (const kind of ['Admit', 'Refuse', 'admit', 'refuse']) {
     assert.ok(!matrix.includes(`| \`${kind}\` | refuses`), `${kind} still has a refusal row`);
   }
-  for (const [kind, sentence] of [['Scope', 'scope'], ['Service', 'service'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit'], ['race', 'race'], ['par', 'par']]) {
+  for (const [kind, sentence] of [['Scope', 'scope'], ['Service', 'service'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
     assert.ok(matrix.includes(`| \`${kind}\` | refuses — ${sentence} |`), `${kind} lost its refusal row`);
   }
 });

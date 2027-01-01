@@ -200,29 +200,33 @@ constraint c1 { cfg.n >= 0 }
 eigenstate { space s minimize cfg.n mode one }
 `;
 
-test('race/par: checker admits, IR constructs, backends refuse by name', () => {
+test('race/par: checker admits, IR constructs, both backends lower', () => {
+  // This test used to pin the *refusal*: `race`/`par` were refused by name in
+  // both backends, and the pair was the case that proved the IR describes the
+  // whole language (construction is total even for what a backend will not
+  // emit). docs/ESIR-v0.2.md §1.36 lowered them, so the positive half is what is
+  // left to check — and the IR still constructs both nodes.
   const ast = parse(RACE_PAR_PROGRAM);
   const chk = checkProgram(ast);
   assert.deepEqual(chk.errors, [], 'the checker admits race/par (it always did)');
-  // Before the mapping, buildEsir threw `no mapping for statement kind 'race'`
-  // — so `--support` crashed instead of answering. Construction is total now.
   const ir = buildEsir(chk.ast ?? ast, { checked: true });
-  const nativeRefusals = ir.support.native.refused.join(' ');
-  assert.match(nativeRefusals, /\brace\b/);
-  assert.match(nativeRefusals, /\bpar\b/);
-  assert.match(ir.support.c.refused.join(' '), /\brace\b/);
+  for (const engine of ['native', 'c']) {
+    assert.deepEqual(ir.support[engine].refused, [], `${engine}: nothing refused here any more`);
+    assert.ok(ir.support[engine].lowered.includes('race'), `${engine}: race not lowered`);
+    assert.ok(ir.support[engine].lowered.includes('par'), `${engine}: par not lowered`);
+  }
 });
 
-test('race/par: compile --support answers by name instead of crashing', () => {
+test('race/par: compile --support says they lower, and the binary runs them', () => {
   const workDir = mkdtempSync(join(tmpdir(), 'es-support-matrix-'));
   try {
     const file = join(workDir, 'race_par.es');
     writeFileSync(file, RACE_PAR_PROGRAM);
+    delete process.env.EIGENSTATE_BACKEND;
     const out = execFileSync(process.execPath, [CLI, 'compile', file, '--support', '--json'], { encoding: 'utf8' });
     const parsed = JSON.parse(out);
-    assert.equal(parsed.lowers, false);
-    assert.ok(parsed.refused.includes('race'), `refusals must name 'race': ${JSON.stringify(parsed.refused)}`);
-    assert.ok(parsed.refused.includes('par'), `refusals must name 'par': ${JSON.stringify(parsed.refused)}`);
+    assert.equal(parsed.lowers, true);
+    assert.deepEqual(parsed.refused, [], `nothing may be refused: ${JSON.stringify(parsed.refused)}`);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

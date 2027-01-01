@@ -706,6 +706,39 @@ export function compileC(ast, options = {}) {
         out.push(chargeFixedLine(pad, 'refuse', 1));
         return;
       }
+      // `par` / `race`, lowered (docs/ESIR-v0.2.md §1.36): every branch of a
+      // `par`, in source order, to completion; a `race` stops between branches
+      // at the first one that cannot fail. The values are discarded — both are
+      // statements — so `(void)(…)` is the whole evaluation.
+      case 'par': {
+        for (const b of node.branches) out.push(`${pad}(void)(${emitExpr(b, ctx)});`);
+        return;
+      }
+      case 'race': {
+        const opened = [];
+        let level = depth;
+        const P = () => '    '.repeat(level);
+        for (let i = 0; i < node.branches.length; i += 1) {
+          const b = node.branches[i];
+          const last = i === node.branches.length - 1;
+          const outcome = branchOutcome(b);
+          if (last || outcome === 'always') {
+            out.push(`${P()}(void)(${emitExpr(b, ctx)});`);
+            break;
+          }
+          if (outcome === 'never') {
+            out.push(`${P()}(void)(${emitExpr(b, ctx)});`);
+            continue;
+          }
+          const name = `__es_win_${stmtUniq++}`;
+          out.push(`${P()}bool ${name} = ${emitExpr(b, ctx)};`);
+          out.push(`${P()}if (!${name}) {`);
+          opened.push(level);
+          level += 1;
+        }
+        for (let k = opened.length - 1; k >= 0; k -= 1) out.push(`${'    '.repeat(opened[k])}}`);
+        return;
+      }
       case 'assign': {
         out.push(`${pad}${localCName(ctx, node.name, 'assignment target')} = ${emitExpr(node.e, ctx)};`);
         out.push(chargeLine(pad, node, 'rebind'));
@@ -1260,6 +1293,16 @@ export function compileC(ast, options = {}) {
     const bits = writeBits(node);
     if (bits === null) return `${pad}eig_thermo_unaccounted += 1;`;
     return `${pad}eig_thermo_${site}_bits += ${bits}u; eig_thermo_${site}_sites += 1;`;
+  };
+  // What a `race` branch does to the scan (docs/ESIR-v0.2.md §1.36): a branch
+  // whose value cannot be `false` ends it, a `bool` branch ends it only when it
+  // is `true`, and a void call has no value at all so it never ends it. The
+  // decision comes from the IR type, exactly as in src/codegen/rust.mjs.
+  const branchOutcome = (b) => {
+    const base = b && b.t && b.t.base ? b.t.base : 'void';
+    if (base === 'void') return 'never';
+    if (base === 'bool') return 'dynamic';
+    return 'always';
   };
   // `admit`/`refuse` charge a fixed one bit, not a declaration width: that is
   // what the interpreter charges (src/runtime.mjs), and the two reports are

@@ -347,6 +347,10 @@ export const BACKEND_SUPPORT = Object.freeze({
       // the C backend emits the binding and the one-bit charge the interpreter
       // makes, at the same site names, so the erasure line agrees.
       'Admit', 'Refuse',
+      // `race`/`par` joined with the concurrency slice (§1.36): the parser's
+      // lowercase statement kinds, and the capitalized spellings the checker
+      // tolerates, all reach the emitter as the same two nodes.
+      'race', 'par', 'Race', 'Par',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -363,7 +367,11 @@ export const BACKEND_SUPPORT = Object.freeze({
     refusedKinds: Object.freeze({
       Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
-      race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
+      Service: 'service',
+      // `race`/`par` left this row on 2026-12-31 (docs/ESIR-v0.2.md §1.36):
+      // both are statements with no value, so lowering them is exactly the
+      // question "which branches ran, and in what order" — and both backends now
+      // answer it the way the interpreter does.
       // `Admit`/`Refuse` left this row on 2026-12-31 (docs/ESIR-v0.2.md
       // §1.35): both backends emitted neither statement and said so by name.
       // They now emit what the interpreter does — a binding for `admit`, an
@@ -392,7 +400,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse', 'race', 'par']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
@@ -434,6 +442,8 @@ export const BACKEND_SUPPORT = Object.freeze({
       // charges one bit, `refuse` evaluates and charges one bit, both at the
       // site names src/runtime.mjs uses.
       'Admit', 'Refuse',
+      // `race`/`par` (§1.36): a scan and a sequence, in every engine.
+      'race', 'par', 'Race', 'Par',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -449,7 +459,11 @@ export const BACKEND_SUPPORT = Object.freeze({
     refusedKinds: Object.freeze({
       Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
-      race: 'race', par: 'par', Race: 'race', Par: 'par', Service: 'service',
+      Service: 'service',
+      // `race`/`par` left this row on 2026-12-31 (docs/ESIR-v0.2.md §1.36):
+      // both are statements with no value, so lowering them is exactly the
+      // question "which branches ran, and in what order" — and both backends now
+      // answer it the way the interpreter does.
       // `Admit`/`Refuse` left this row on 2026-12-31 (docs/ESIR-v0.2.md
       // §1.35): both backends emitted neither statement and said so by name.
       // They now emit what the interpreter does — a binding for `admit`, an
@@ -465,7 +479,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       // were dead and a race/par program crashed IR construction instead of
       // being refused by name.
     }),
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse', 'race', 'par']),
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({ push: "builtin 'push'" }),
     // Certified search is a whole algorithm (interval branch and bound), not a

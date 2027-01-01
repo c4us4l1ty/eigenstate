@@ -276,9 +276,9 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         // Concurrency branches are expressions (`parseConcurrency` pushes
         // `parseExpr` results); the parser produces the lowercase spellings
         // and the checker tolerates the capitalized ones, so both normalize
-        // to one IR shape. These lower into the IR — it describes the whole
-        // language, not one backend's subset — and every backend refuses them
-        // by name (`BACKEND_SUPPORT`): no engine runs a branch today.
+        // to one IR shape. Both backends lower them as of docs/ESIR-v0.2.md
+        // §1.36: a `par` is every branch in source order, a `race` stops
+        // between branches at the first that cannot fail.
         return {
           k: node.kind.toLowerCase(),
           branches: (node.branches || []).map((b) => expr(b)),

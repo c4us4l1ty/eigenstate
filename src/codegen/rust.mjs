@@ -652,6 +652,19 @@ export function compileRust(ast, options = {}) {
     charges += 1;
     return `eig_thermo_charge(${site}, ${bits}u64);`;
   };
+
+  // What a `race` branch does to the scan (docs/ESIR-v0.2.md §1.36): a branch
+  // whose value cannot be `false` ends it, a `bool` branch ends it only when it
+  // is `true`, and a void call has no value at all so it never ends it. The
+  // decision is made from the IR type, not guessed at run time, so both backends
+  // dispose of a branch identically — and a branch that can only succeed leaves
+  // the rest of the scan unreachable, which is why it is emitted without them.
+  const branchOutcome = (b) => {
+    const base = b && b.t && b.t.base ? b.t.base : 'void';
+    if (base === 'void') return 'never';
+    if (base === 'bool') return 'dynamic';
+    return 'always';
+  };
   // Loop depth is a property of where a statement is emitted, so it is tracked
   // while walking the body rather than passed through every call site.
   let loopDepth = 0;
@@ -714,6 +727,42 @@ export function compileRust(ast, options = {}) {
         // statement about the program, not a binding. `let _ = …` keeps a call
         // with work to do (and silences the unused-value lint for a literal).
         return `${pad}{ let _ = ${expr(node.e)}; ${chargeFixed(5, 1)} }`;
+      // `par` / `race` (docs/ESIR-v0.2.md §1.36). Both are statements, so the
+      // branch values are discarded and the observable part is *which branches
+      // ran*; the emission makes that the same set in every engine.
+      case 'par':
+        // Every branch, to completion, in source order.
+        return node.branches.map((b) => `${pad}{ let _ = ${expr(b)}; }`).join('\n');
+      case 'race': {
+        // A scan, not a scheduler: branches are evaluated to completion in
+        // source order, and the scan stops between them at the first success.
+        const parts = [];
+        const opened = [];
+        let level = 0;
+        const P = () => pad + '    '.repeat(level);
+        for (let i = 0; i < node.branches.length; i += 1) {
+          const b = node.branches[i];
+          const last = i === node.branches.length - 1;
+          const outcome = branchOutcome(b);
+          if (last || outcome === 'always') {
+            parts.push(`${P()}{ let _ = ${expr(b)}; }`);
+            break;
+          }
+          if (outcome === 'never') {
+            parts.push(`${P()}{ let _ = ${expr(b)}; }`);
+            continue;
+          }
+          const name = `__es_win_${uniq++}`;
+          parts.push(`${P()}{ let ${name} = ${expr(b)};`);
+          parts.push(`${P()}  if !${name} {`);
+          opened.push(level);
+          level += 1;
+        }
+        for (let k = opened.length - 1; k >= 0; k -= 1) {
+          parts.push(`${pad}${'    '.repeat(opened[k])}} }`);
+        }
+        return parts.join('\n');
+      }
       case 'assign':
         return `${pad}${escIdent(node.name)} = ${expr(node.e)};\n${pad}${charge(node, 0)}`;
       case 'indexassign':

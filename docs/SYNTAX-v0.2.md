@@ -48,8 +48,8 @@ A v0.2 program is a sequence of declarations:
 Statements: `let` (optionally annotated), assignment, `if`/`else`,
 `while`, `for x in lo..hi` (inclusive range), `return`, `print`,
 expression statements, plus `admit`/`refuse` (lowered in every engine, §4.11),
-`replay` (lowered, §4.10), and `observe`/`fit`/`provide`/`race`/`par`
-(interpreter-only, §6).
+`replay` (lowered, §4.10), `race`/`par` (lowered, §4.12), and
+`observe`/`fit`/`provide` (interpreter-only, §6).
 
 Expressions: numeric/string/bool literals, identifiers, field access,
 record literals (§2), calls, unary `-`/`!`, and binary
@@ -1093,6 +1093,49 @@ fn main {
   and refusals in its runtime journal; neither compiled binary writes one. The
   erasure line says how many bits an admission cost, not what was admitted.
 
+### 4.12 `race` and `par`: a scan and a sequence, not threads
+
+`race` and `par` are **statements** whose branches are expressions:
+
+```text
+fn v() { print 11 }
+fn no() -> bool { print 22  return false }
+fn main {
+  race { v() no() }        // prints 11 22: a void branch is not a success
+  par { v() v() }          // prints 11 11: every branch, in source order
+}
+```
+
+- **`par { A B C }`** evaluates every branch **to completion, in source order**.
+  The values are discarded.
+- **`race { A B C }`** evaluates the same sequence and stops **between** branches
+  at the first one that *succeeds*: a branch succeeds when its value is neither
+  `false` nor nothing. So a `bool` branch wins on `true`, any other value wins
+  outright (`0` and `""` are values, not failures), and a void call never wins.
+  The branches after the winner are not evaluated at all.
+- **There is no preemption.** A branch runs to completion or does not start;
+  `race` decides between branches, never inside one. Both compiled backends emit
+  one guarded step per `bool` branch, and a branch whose type cannot be `false`
+  ends the scan at compile time.
+- **Neither has a value.** The parser admits them only where a statement goes, so
+  `let x = race { … }` and `print par { … }` are parse errors and no engine has
+  to invent an Option type. What a program can observe is *which branches ran and
+  in what order* — which is exactly what the corpus compares, with branches that
+  print.
+
+**What this replaced.** The interpreter used to start every branch of a `race`
+before any finished (so its `settled` flag never fired and `race` ran every
+branch, making it a synonym for `par`), and it interleaved the branches of a
+`par` on the microtask queue (`1 2 1 2` where a sequence prints `1 1 2 2`).
+Neither was a rule any other engine could implement; both are gone
+(ESIR-v0.2 §1.36). The names describe the intent a reader brings to them — first
+success wins, all of them run — and the language says plainly that the
+implementation is sequential.
+
+**What they are not.** Threads. Nothing here runs on more than one thread, no
+branch can be cancelled, and no scheduling claim is made. `race`/`par` are
+deterministic or they are nothing.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -1183,13 +1226,13 @@ Limits, stated plainly:
   time);
 
 Refused by name at compile time (never silently dropped): `observe`, `fit`,
-`provide`, `race`, `par`, `service`, `len`, `push`, non-range `for`
+`provide`, `service`, `len`, `push`, non-range `for`
 iterables, and named types with no meaning (`named` types other than
 records/enums). Indexing is no longer refused; what the checker refuses instead
 is an array the backend cannot copy element-wise (§3). `admit` and `refuse` left
-this list on 2026-12-31 (§4.11): both backends emit the binding, the evaluation
-and the one-bit charge, and `observe`/`fit`/`service` are what is left of the
-journal.
+this list on 2026-12-31 (§4.11), and `race`/`par` left it with §4.12: both
+backends emit the binding, the evaluation and the one-bit charge for the first
+pair, and the scan and the sequence for the second.
 Inert declarations (`capability`) are accepted and ignored — it registers
 intent in the interpreter and has no executable effect in either engine's main
 path. A `contract` is not inert: it lowers to a check around the function it
@@ -1267,26 +1310,36 @@ everything else is a documented divergence, listed below.
   `integer modulo by zero` in the interpreter and panics with the same text
   in a compiled binary (nonzero exit).
 
-**Divergences that remain, by design.** A program whose *result or selection*
-depends on one of these is outside the v0.2 contract; the parity suite does
-not claim otherwise:
-
 ### Known interpreter/native divergences
 
-- `race`/`par` are interpreter-only and are not lowered at all.
+**None.** The list is empty for the first time, and that is a statement with a
+date on it rather than a slogan: every entry that stood here was closed by a
+change to the engines, never by a better description.
 
-Four entries left this list, because the divergence was closed rather than
-described: `admit`/`refuse` (a statement the interpreter ran and both backends
-refused by name, so a program that used one had no binary — both now emit the
-binding, the evaluation and the one-bit charge, ESIR-v0.2 §1.35); `min`/`max`
-on NaN (JavaScript propagated NaN and Rust's
-`f64::min/max` returned the non-NaN operand, and C's comparison was wrong for
-signed zeros in both argument orders — real `min`/`max` are now IEEE 754's
-`minimum`/`maximum` numbers in every engine, ESIR-v0.2 §1.34); an `int` past ±(2^53 − 1) — from a conversion, from `+`/`-`/`*`, or a
-`%` divisor that is zero — is a refusal with one sentence and exit 1 in every
-engine (ESIR-v0.2 §1.31, §1.32), and an index outside an array is the same
-failure everywhere rather than a panic in one engine and an unchecked read in
-the other (ESIR-v0.2 §1.33).
+- `race`/`par` were the last entry: the interpreter ran them, both native
+  backends refused them by name, and the interpreter's own answer was an
+  artefact of promise scheduling (`race` ran every branch; `par` interleaved
+  two chatty branches as `1 2 1 2`). They are a scan and a sequence now, in all
+  three engines, with one success rule (§4.12, ESIR-v0.2 §1.36);
+- `admit`/`refuse` before them: a statement the interpreter ran and both
+  backends refused, so a program that used one had no binary — both emit the
+  binding, the evaluation and the one-bit charge (§4.11, ESIR-v0.2 §1.35);
+- `min`/`max` on NaN: JavaScript propagated NaN, Rust's `f64::min/max` returned
+  the non-NaN operand, and C's comparison was wrong for signed zeros in both
+  argument orders — real `min`/`max` are IEEE 754's `minimum`/`maximum` numbers
+  in every engine (ESIR-v0.2 §1.34);
+- an `int` past ±(2^53 − 1) — from a conversion, from `+`/`-`/`*`, or a `%`
+  divisor that is zero — is a refusal with one sentence and exit 1 in every
+  engine (ESIR-v0.2 §1.31, §1.32), and an index outside an array is the same
+  failure everywhere rather than a panic in one engine and an unchecked read in
+  the other (ESIR-v0.2 §1.33).
+
+What this does **not** mean: that every construct runs. `observe`, `fit`,
+`provide`, `service` and `scope` are still refused by name in both compiled
+backends, and §6 lists them — a *refusal* is a backend saying "not yet", with
+the same sentence everywhere; a *divergence* was two engines disagreeing about a
+program they both accept. The differential suite is what holds the line, and the
+distinction is the reason it exists.
 
 ## 7. Native binary output contract
 

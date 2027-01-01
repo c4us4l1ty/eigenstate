@@ -53,6 +53,10 @@ export const SHAPES = [
   // admits, refuses, and rebinds what it admitted. Both engines must print the
   // same numbers, which is what moved `admit` out of the refusal shapes.
   'admission',
+  // `race`/`par`, lowered (docs/ESIR-v0.2.md §1.36). The seed decides which
+  // branches print and which succeed, so the shape compares the ordering rule
+  // itself: a scan that stops in the wrong place prints the wrong program.
+  'concurrency',
 ];
 
 /** Generate one program from a seed. */
@@ -85,6 +89,7 @@ export function generate(seed) {
     case 'aggregate_text': return generateAggregateText(rnd, pick, int, seed);
     case 'store': return generateStore(rnd, pick, int, seed);
     case 'admission': return generateAdmission(rnd, pick, int, seed);
+    case 'concurrency': return generateConcurrency(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
 }
@@ -788,6 +793,57 @@ function generateAdmission(rnd, pick, int, seed) {
 }
 fn main {
     ${stmts.join('\n    ')}
+}
+`,
+  };
+}
+
+/**
+ * `race` and `par`, compared for agreement (docs/ESIR-v0.2.md §1.36).
+ *
+ * Every branch prints its tag, so the seed-to-output map is the ordering rule:
+ * a `par` prints all its tags in source order, a `race` prints tags until the
+ * first branch that cannot fail. The generator mixes void branches (never a
+ * success), `bool` branches (success only on `true`) and value branches (always
+ * a success), and puts a `par` inside a loop so the scan is exercised more than
+ * once.
+ */
+function generateConcurrency(rnd, pick, int, seed) {
+  const a = int(11, 19);
+  const b = int(21, 29);
+  const c = int(31, 39);
+  const d = int(41, 49);
+  const no = `fn no${seed % 7}() -> bool {
+    print ${a}
+    return false
+}
+fn yes${seed % 7}() -> bool {
+    print ${b}
+    return true
+}
+fn say${seed % 7}(k: int) {
+    print k
+}
+`;
+  const tag = seed % 7;
+  const branches = pick([
+    `race { say${tag}(${c}) no${tag}() yes${tag}() }`,
+    `race { no${tag}() say${tag}(${c}) yes${tag}() }`,
+    `race { no${tag}() no${tag}() yes${tag}() say${tag}(${d}) }`,
+    `par { say${tag}(${c}) no${tag}() say${tag}(${d}) }`,
+    `par { no${tag}() yes${tag}() }`,
+  ]);
+  return {
+    shape: 'concurrency',
+    src: `${header(seed, 'concurrency')}${no}fn main {
+    ${branches}
+    par { say${tag}(${a}) say${tag}(${b}) }
+    let i: int = 0
+    while i < 2 {
+        race { no${tag}() yes${tag}() say${tag}(${c}) }
+        i = i + 1
+    }
+    print ${d}
 }
 `,
   };
