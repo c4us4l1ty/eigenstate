@@ -22,7 +22,7 @@
 // double. This file reads the record as text, so the spelling is the claim.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -62,6 +62,17 @@ const NUMBER_PROGRAMS = {
   '0.1 + 0.2, as a literal': 'space s { x: real in [0.30000000000000004, 0.30000000000000004] }',
   '123.456': 'space s { x: real in [123.456, 123.456] }',
   'a product that is not exact in binary': 'space s { x: real in [0.7, 0.7] }',
+  // The value that showed the search itself was short one candidate: its nearest
+  // sixteen-digit decimal is 5.858190679279808e-244, which is a *different*
+  // double, while 5.858190679279809e-244 (one further away) is this one. A
+  // formatter that only rounds cannot reach the second, and §1.28 shipped such a
+  // formatter; `eig_shortest` now tries the neighbours (docs/ESIR-v0.2.md §1.28).
+  'the double whose nearest 16-digit decimal is not the shortest':
+    'space s { x: real in [5.858190679279809e-244, 5.858190679279809e-244] }',
+  // A binade's top, where the rounding interval is asymmetric (the gap below is
+  // half the gap above), which is the case a symmetric "closest decimal" search
+  // gets wrong in the other direction.
+  'the top of a binade': 'space s { x: real in [1.9999999999999998, 1.9999999999999998] }',
 };
 
 const SEARCH = (space, extra = '') => `eigenstate { space s ${extra} minimize cfg.x as err strategy grid mode one }`;
@@ -166,6 +177,8 @@ test('record: the spellings are pinned, so a formatter change is loud', () => {
     '1e21, where exponent notation starts': '1e+21',
     'the smallest subnormal': '5e-324',
     'the largest finite double': '1.7976931348623157e+308',
+    'the double whose nearest 16-digit decimal is not the shortest': '5.858190679279809e-244',
+    'the top of a binade': '1.9999999999999998',
   };
   for (const [what, want] of Object.entries(expected)) {
     const program = `${NUMBER_PROGRAMS[what]}\n${SEARCH()}\nfn main { print 0 }\n`;
@@ -205,3 +218,71 @@ test('record: the number text is the interpreter report\'s own JSON for the same
     }
   }
 });
+
+/**
+ * The values `print` has to spell correctly, including the two shapes a
+ * round-only formatter cannot write: the double whose nearest n-digit decimal is
+ * not the shortest one that round-trips, and the tops of binades, where the
+ * interval of decimals that map to the double is asymmetric.
+ */
+function printCorpus() {
+  const values = [5.858190679279809e-244, -5.858190679279809e-244, 1.9999999999999998,
+    5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 1e-7, 1e-6, 1e21, 1e20,
+    0.1, 0.30000000000000004, 1 / 3, Math.PI, 123456789012345, 2 ** 52, 2 ** 53 - 1];
+  for (const e of [-1074, -1073, -1022, -52, -1, 0, 1, 52, 1022, 1023]) {
+    values.push(2 ** e, 2 ** e * (1 - 2 ** -52), 2 ** e * (1 + 2 ** -52));
+  }
+  let state = 0x20261231n;
+  const buffer = Buffer.alloc(8);
+  for (let i = 0; i < 600; i += 1) {
+    state = (state * 6364136223846793005n + 1442695040888963407n) & ((1n << 64n) - 1n);
+    buffer.writeBigUInt64LE(state, 0);
+    const value = buffer.readDoubleLE(0);
+    if (Number.isFinite(value)) values.push(value);
+  }
+  return values;
+}
+
+test('print: a real is spelled the way String spells it, in every engine', () => {
+  // `print` reads a value out of the same double the record writes, and before
+  // this it went through its own formatter (`%.*g` until it round-tripped), so a
+  // value could be one spelling in a record and another on stdout — and on
+  // 5.858190679279809e-244 the C backend printed a seventeen-digit form on both.
+  // The two printers now share `eig_shortest`, and this is the claim that the
+  // digits, and not only the value, are the interpreter's.
+  assert.equal(BACKENDS.length, 2, 'both toolchains are needed to state this claim');
+  const values = printCorpus();
+  const body = values.map((v) => `  print ${Object.is(v, -0) ? '0.0 - 0.0' : String(v)}`).join('\n');
+  const program = `fn main {\n${body}\n}\n`;
+  const want = values.map((v) => positional(String(v)));
+  const interp = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'eigenstate.mjs'),
+    'run', writeProgram('print-corpus', program), '--quiet'], { encoding: 'utf8' });
+  assert.equal(interp.status, 0, interp.stderr);
+  assert.deepEqual(interp.stdout.trimEnd().split('\n'), want, 'the interpreter is the reference');
+  for (const backend of BACKENDS) {
+    const { binary } = runBackend(backend, 'print-corpus', program);
+    const out = spawnSync(binary, [], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    const got = out.stdout.split('\n').filter((l) => !l.startsWith('{'));
+    assert.deepEqual(got.slice(0, values.length), want, `${backend}: printed digits differ`);
+  }
+});
+
+/** `String(v)`'s number, laid out positionally — what the interpreter prints. */
+function positional(text) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(text);
+  assert.ok(match, `unexpected number text ${text}`);
+  const [, sign, whole, fraction = '', exponentText] = match;
+  const digits = whole + fraction;
+  const point = whole.length + (exponentText ? Number(exponentText) : 0);
+  if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+  if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
+  return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+}
+
+/** Write a program to the scratch directory and return its path. */
+function writeProgram(name, source) {
+  const file = join(work, `${name}.es`);
+  writeFileSync(file, source);
+  return file;
+}

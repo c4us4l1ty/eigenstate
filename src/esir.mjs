@@ -595,11 +595,12 @@ function certifyNativeBlockers(ast, node) {
  *     report a different certificate under the same name. Until the passes are
  *     emitted, refusing is the only honest option.
  *   * **transcendentals** — the reference's `exp`, `log`, `sin` and `cos`
- *     enclosures end at fdlibm endpoints (the Rust backend embeds that scalar
- *     implementation, exactly as the interpreter's engine does). C's libm is a
- *     different implementation, so the same expression would enclose a
- *     different interval, and two engines that prove different bounds and both
- *     call them proven are worse than one that proves anything.
+ *     *enclosures* are built from fdlibm's own endpoint behaviour, with the
+ *     outward rounding that behaviour needs; the C backend emits the same
+ *     scalar functions since §1.29, but not that enclosure. Scalar agreement is
+ *     not an interval, and a C search that used one would prove a different
+ *     bound under the same name. Two engines that prove different bounds and
+ *     both call them proven are worse than one that proves anything.
  *
  * `profile` reads are refused for the same reason as constraints are: the
  * emitted enclosure closes over space coordinates only.
@@ -624,7 +625,7 @@ function certifyCBlockers(ast, node) {
       const callee = e.callee && e.callee.kind === 'Ident' ? e.callee.name : null;
       if (callee && transcendentals.has(callee) && !seen.has(callee)) {
         seen.add(callee);
-        push(`builtin '${callee}' in the objective (the C backend certifies algebraic enclosures; ${[...transcendentals].join(', ')} need the reference engine's fdlibm endpoints)`);
+        push(`builtin '${callee}' in the objective (the C backend certifies algebraic enclosures; the reference's ${[...transcendentals].join(', ')} enclosures are built from fdlibm's endpoints and are not emitted in C, even though the scalar functions are)`);
       }
       for (const a of e.args || []) walk(a);
       return;

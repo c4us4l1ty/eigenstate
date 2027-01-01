@@ -1706,14 +1706,35 @@ record uses it everywhere; nothing formats a number inline.
   and `eig_json_f64` became `if v.is_finite() { eig_num_text(v) } else { "null" }`.
   That is the whole Rust change: the digits were already right for `print`, and
   the record had simply never used them.
-- **C** had to gain the function. The digits come from the first `%.*e` precision
-  that `strtod` reads back as the same double (a correctly-rounded `printf` gives
-  the closest p-digit decimal, so the first precision that round-trips is the
-  shortest), and the layout is written out the way `eig_num_text` lays it out.
-  `%.17g` is gone from the record path; it is still what the C prelude used to
-  do, and this is the line that stops it coming back.
+- **C** had to gain the function. The digits come from `eig_shortest` — the
+  shortest decimal that `strtod` reads back as the same double — and the layout
+  is written out the way `eig_num_text` lays it out. `%.17g` is gone from the
+  record path; it is still what the C prelude used to do, and this is the line
+  that stops it coming back.
 
-**Evidence it ships with.** `tests/record_numbers.test.mjs`, four claims, all of
+**The correction the search needed.** The first version of `eig_shortest` took
+the closest `%.*e` candidate at each length and stopped at the first that
+round-tripped, on the reasoning that a correctly-rounded `printf` gives the
+closest p-digit decimal and the first precision that round-trips is therefore the
+shortest. That reasoning is off by one candidate: on the double nearest
+`5.858190679279809e-244` the closest sixteen-digit decimal is
+`5.858190679279808e-244`, which is a *different* double, while
+`5.858190679279809e-244` — one unit further away, and the text `JSON.stringify`
+writes — is exact. A round-only search cannot reach it, so both printers wrote
+seventeen digits where the reference writes sixteen. `eig_shortest` now tries the
+two neighbours at each length as well, which makes the search exact rather than
+nearly exact: when the closest candidate does not round-trip, the interval of
+decimals that map to the double is narrower than one unit of the last place, so
+at most one decimal can round-trip and it is one of the neighbours, and `strtod`
+— correctly rounded — decides it, endpoints included. `print` and the record call
+the same function, so a value cannot have one spelling on stdout and another in a
+record; `tests/record_numbers.test.mjs` holds both to the reference on the
+binade tops and on the value above, and the C text was checked against
+`String`/`JSON.stringify` on 208,313 doubles (every power of two and its
+neighbours, every binade top, 200,000 random bit patterns) with no differing
+byte.
+
+**Evidence it ships with.** `tests/record_numbers.test.mjs`, five claims, all of
 them about text:
 
 1. *Canonical tokens.* Every number in a record — eighteen programs, from a
@@ -1733,6 +1754,12 @@ them about text:
 4. *The interpreter's own text.* For the same twelve values, the token in the
    binary's record equals `JSON.stringify` of the interpreter's value — the
    binaries are checked against the reference writer, not against each other.
+5. *`print`, which is a different function.* The same digits through the other
+   printer: 600 seeded random doubles plus the binade tops, the subnormals and
+   the double whose nearest sixteen-digit decimal is not the shortest, compared
+   line by line with the interpreter's stdout in both backends. Before the
+   correction above, C's `print` was its own `%.*g` search and disagreed on this
+   corpus while agreeing on every value.
 
 `tests/backend_conformance.test.mjs` carries the same obligation as a rule every
 backend owes, so a third backend joins the claim by existing rather than by being
@@ -1757,7 +1784,97 @@ two differ by one ulp (filed with the reproduction and the closing slice as issu
 #71). That is why the cross-engine corpus above is exact arithmetic — the
 spelling claim must not rest on a transcendental agreeing — and it is why the
 divergence is written down instead of tolerated: a backend whose `exp` is the
-host's is a backend whose program is a function of its platform.
+host's is a backend whose program is a function of its platform. It is closed in
+§1.29, and the corpus in this file never needed it to be: every program above is
+exact arithmetic.
+
+### 1.29 One arithmetic for the transcendentals: `exp`, `log`, `sin`, `cos`
+
+`print exp(x)` is a program's output, and an objective built from `exp` decides
+which configuration wins a search. So `exp` is not an implementation detail of a
+backend: it is part of the language's observable behaviour, and two engines that
+compute it differently run two different programs. The interpreter's `exp` is
+Node's `Math.exp`, which is V8's port of fdlibm; the Rust backend has emitted a
+translation of that same text since §1.13, precisely so that it does not depend
+on the host. The C backend called the host's `libm` — and glibc's `exp` is a
+different function that differs from V8's by one ulp on ordinary arguments:
+
+| `exp(x)` | interpreter, Rust | C before |
+|---|---|---|
+| `-0.47353598571375993` | `0.6227961718523201` | `0.6227961718523202` |
+| `-2.4390185252635246` | `0.08724643963014278` | `0.08724643963014277` |
+| `-5.9212561958890415` | `0.0026818291573040874` | `0.002681829157304087` |
+| `-3.808479541289794` | `0.022181879962649025` | `0.02218187996264902` |
+| `-15.061890718994878` | `0.00000028754377742545267` | `0.0000002875437774254526` |
+| `-13.37361424750171` | `0.0000015556544269830502` | `0.00000155565442698305` |
+
+`exp(-1.5)` and `exp(-4.0)` agree in every implementation, which is why nothing
+noticed: the divergence needs an argument where the two algorithms' last bits
+part, and no test in this repository evaluated `exp` at one.
+
+**What shipped.** `src/codegen/fdlibm.mjs` now holds `FDLIBM_C` next to
+`FDLIBM_RUST`: 443 lines of C that are the Rust text translated statement by
+statement — the same constants (`TWO_OVER_PI`, `NPIO2_HW`), the same operation
+order, the same `rem_pio2`/`kernel_rem_pio2`/`k_sin`/`k_cos` structure, and
+`scalbn` so the subnormal path does not go through the platform's `ldexp`. What
+crossed the language is written down in the module: `to_bits`/`from_bits` is a
+union, the integer reinterpretation is a `memcpy` (so it is defined behaviour and
+not an implementation-defined cast), Rust's saturating float-to-int casts are
+plain C casts at places the Rust code has already bounded, and the labelled
+`continue 'recompute` is a `for (;;)` at the same point. The emitter lowers the
+four builtins to it (`eig_fd_exp`, …) and keeps `-lm` for `sqrt`, `pow`, `fabs`,
+`floor`, `ceil`, which are exact in every library: `sqrt` is IEEE-correctly
+rounded, `pow` with a literal integer exponent is repeated multiplication in both
+backends, and `floor`/`ceil` are exact.
+
+**The gate.** The prelude is emitted only for a program whose IR reaches one of
+the four builtins — the same walk the Rust backend has used since §1.13 — so
+every other program's generated C is byte-identical to before, and a test states
+both halves of that (`exp` present ⇒ `eig_fd_exp` present; no transcendental ⇒
+absent). It is emitted once, before any function, so a program that calls `exp`
+in three places carries it once.
+
+**Evidence it ships with.** `tests/transcendentals.test.mjs`, four claims:
+
+1. *The digits, on the arguments where implementations part.* One program per
+   function printing it at every argument of a corpus of 2,336 values — the six
+   above, both zeroes, `±inf`'s neighbours, the doubles nearest `1e-6`/`1e21`,
+   every power of two from `2^-1074` to `2^1023` on a stride of seven, the ±400
+   nearest multiples of π/2 and each of them nudged by a relative epsilon (that is
+   where argument reduction is hardest, and where `rem_pio2`'s three branches
+   are), and 400 seeded random doubles — compared line by line, as text, against
+   the interpreter in both compiled backends. 9,344 lines per run, no tolerance:
+   a differing last digit is a failure.
+2. *The six arguments, pinned.* The values in the table above are asserted as
+   text against a literal list, because a corpus can only sample what it happens
+   to contain and these are the ones that were measured wrong.
+3. *The program that exposed it.* `examples/structural_partition.es` — a
+   partition function whose `reference_total()` is a sum of `exp` and `sin` —
+   prints every one of its values identically in all three engines, and the value
+   the issue measured, `28.693593156619666`, is asserted to still be the one it
+   prints. The whole printed output is compared, not only that number.
+4. *The gate itself*, as above.
+
+Before the port, claim 1 fails on `exp` and claim 3 fails on
+`structural_partition`'s total; the corpus was also what showed that the C
+printer could not spell `sin` of a subnormal-normal argument the way the other
+two engines do, which is the correction §1.28 now records. The port was held to
+bit equality before it was wired in:
+201,837 arguments — 200,000 random bit patterns, the ±400 nearest multiples of
+π/2, every power of two, the subnormals, the six above — evaluated by the
+standalone C text against `Math.exp/log/sin/cos` on this machine's Node, with
+zero differing bit patterns for all four functions. That was the check that the
+translation is a translation and not a paraphrase; the tests above are the check
+that the emitter emits it.
+
+**What this does not claim.** The C backend still refuses `round` by name (it
+lowers `floor` and `ceil` only), which is a stated boundary and not a silent
+divergence. `pow` with a non-literal exponent is refused in C for the same
+reason: two libraries' `pow` are not required to agree in the last bit, so
+implementing one would be a claim this slice cannot make. And one divergence of
+exactly this kind is still open and filed, found while writing this section:
+`round` rounds half away from zero in Rust (`round(-0.5)` is `-1`) and half
+toward `+inf` in the interpreter and in JavaScript (`-0`), issue #73.
 
 ## 2. A divergence this gate found and fixed
 
@@ -1816,7 +1933,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 796 tests, native parity included
+npm test                                  # 801 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -1836,7 +1953,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **796/796 tests**, 200 fuzz
+Measured on this machine at the time of writing: **801/801 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate
