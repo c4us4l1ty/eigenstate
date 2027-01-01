@@ -502,6 +502,19 @@ fn eig_int_floor(x: f64) -> i64 {
     x as i64
 }
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct State { x: f64, y: f64, vx: f64, vy: f64 }
 
@@ -560,7 +573,7 @@ fn kepler_eccentric_anomaly(m: f64, e: f64) -> f64 {
         eig_thermo_charge(3, 64u64);
         ecc_anom = (ecc_anom - delta);
         eig_thermo_charge(0, 64u64);
-        iterations = (iterations + 1i64);
+        iterations = eig_int_add(iterations, 1i64);
         eig_thermo_charge(0, 64u64);
         if ((delta).abs() < 1e-14f64) {
             done = true;
@@ -598,7 +611,7 @@ fn eig_user_main() {
     println!("{}", f.y);
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 
 struct EigCert {
     method: &'static str,

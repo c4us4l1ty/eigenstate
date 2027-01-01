@@ -65,7 +65,7 @@ fn eig_user_main() {
     println!("{}", ("bytes, not code units: héllo".to_string()).len() as i64);
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_put_0(a: &[f64; 4]) {
     print!("[");
     for (i, v) in a.iter().enumerate() {

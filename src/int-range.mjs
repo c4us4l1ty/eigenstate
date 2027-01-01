@@ -35,3 +35,29 @@ export function intRangeMessage(builtin, reason) {
     : 'the value is outside the int range ±(2^53 - 1), so it has no int value';
   return `builtin '${builtin}': ${what}`;
 }
+
+/**
+ * The sentence integer arithmetic produces when its result leaves the range.
+ *
+ * The same rule covers both: a value outside ±(2^53 − 1) is not an `int`
+ * whether a conversion produced it or `+`/`-`/`*` did, and the operands are
+ * absent for the same reason (`src/contract.mjs`).
+ *
+ * @param {string} op `'+'`, `'-'` or `'*'`
+ */
+export function intArithmeticMessage(op) {
+  return `int arithmetic: '${op}' produced a value outside the int range ±(2^53 - 1)`;
+}
+
+/**
+ * The sentence integer modulo produces when the divisor is zero.
+ *
+ * A zero divisor that is a literal is refused by the checker (`ES0301`); one
+ * that is a value reaches the engines, and it used to reach three different
+ * fates — a reported error in the interpreter, a panic in Rust (exit 101, with
+ * a panic frame around the same words) and a `SIGFPE` in C, which prints
+ * nothing at all.
+ */
+export function intModuloMessage() {
+  return 'integer modulo by zero';
+}

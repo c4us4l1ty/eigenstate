@@ -22,7 +22,7 @@
 import { dimSamples } from './sampling.mjs';
 import { ESIR_VERSION, buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
-import { intRangeMessage } from '../int-range.mjs';
+import { intArithmeticMessage, intModuloMessage, intRangeMessage } from '../int-range.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
@@ -169,7 +169,14 @@ export function compileRust(ast, options = {}) {
   // `int` has a range and one zero; each used name gets the conversion helper
   // below (docs/ESIR-v0.2.md §1.31).
   const intBuiltins = new Set();
+  // Integer arithmetic that can leave the int range (docs/ESIR-v0.2.md §1.32).
+  // `%` has its own helper (`eig_mod`, below) emitted unconditionally, so it is
+  // not in this set.
+  const intOps = new Set();
   walkIr(module, (node) => {
+    if (node.k === 'binary' && node.t && node.t.base === 'int' && ['+', '-', '*'].includes(node.op)) {
+      intOps.add(node.op);
+    }
     if (node.k !== 'builtin') return;
     if (['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
     if (['floor', 'ceil', 'round'].includes(node.name)) intBuiltins.add(node.name);
@@ -373,6 +380,24 @@ export function compileRust(ast, options = {}) {
     }
     lines.push('');
   }
+  if (intOps.size > 0) {
+    lines.push('// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has');
+    lines.push('// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves');
+    lines.push('// it is refused here rather than panicking (as Rust would, or failing to');
+    lines.push('// compile at all for a literal) while the interpreter printed a double');
+    lines.push('// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in');
+    lines.push('// double precision: an in-range exact result is representable, an');
+    lines.push('// out-of-range one rounds to at least 2^53, so the test cannot miss.');
+    for (const [op, name] of [['+', 'add'], ['-', 'sub'], ['*', 'mul']]) {
+      if (!intOps.has(op)) continue;
+      lines.push(`fn eig_int_${name}(a: i64, b: i64) -> i64 {`);
+      lines.push(`    let r = (a as f64) ${op} (b as f64);`);
+      lines.push(`    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("${escString(intArithmeticMessage(op))}"); std::process::exit(1); }`);
+      lines.push(op === '*' ? '    a * b' : `    a ${op} b`);
+      lines.push('}');
+    }
+    lines.push('');
+  }
   if (anyNativeReuse) {
     lines.push('fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {');
     lines.push('    let hits: usize = stats.iter().map(|s| s.0).sum();');
@@ -440,6 +465,10 @@ export function compileRust(ast, options = {}) {
       case 'unary': return node.op === '!' ? `!(${expr(node.e)})` : `-(${expr(node.e)})`;
       case 'binary': {
         if (node.op === '%') return `eig_mod(${expr(node.l)}, ${expr(node.r)})`;
+        if (node.t && node.t.base === 'int' && ['+', '-', '*'].includes(node.op)) {
+          const name = { '+': 'add', '-': 'sub', '*': 'mul' }[node.op];
+          return `eig_int_${name}(${expr(node.l)}, ${expr(node.r)})`;
+        }
         return `(${expr(node.l)} ${node.op} ${expr(node.r)})`;
       }
       // A field read addresses a place; the *value* rule (clone when the field
@@ -1040,7 +1069,10 @@ export function compileRust(ast, options = {}) {
   // (previously the interpreter produced NaN and Rust panicked with no
   // message the user could act on). Emitted unconditionally because `%`
   // appears in ordinary programs, not only in searches.
-  lines.push('fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }');
+  // A zero divisor that is a value is a failure like any other, not a panic:
+  // the interpreter reports the same sentence and C used to raise SIGFPE
+  // (docs/ESIR-v0.2.md §1.32).
+  lines.push(`fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("${escString(intModuloMessage())}"); std::process::exit(1); } a % b }`);
   // A `budget` is a counter the program carries: both engines increment before
   // evaluating a configuration and stop with the same sentence. Emitted only
   // when the program declares a budget, so every other prelude is unchanged.

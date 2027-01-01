@@ -67,6 +67,16 @@ program fails at that point with `builtin 'floor': the value is outside the int
 range ±(2^53 - 1), so it has no int value` (one sentence for all three engines,
 `src/int-range.mjs`; ESIR-v0.2 §1.31). `-0` is not an int: the result is `0`.
 
+The same range bounds `int` arithmetic: `+`, `-` and `*` on `int` operands are
+exact inside ±(2^53 − 1), and a result past it stops the program with
+`int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)`, in
+every engine (ESIR-v0.2 §1.32). It is a runtime failure, not a compile error,
+because the operands are values; `/` is a `real` operation and `%` cannot leave
+the range. A `%` divisor of zero is a checker error when it is a literal
+(`operator '%': divisor is zero`) and the failure `integer modulo by zero` when
+it is a value — a sentence and exit 1 in every engine, not a panic and not a
+signal.
+
 The numeric builtins (`abs`/`min`/`max`/`floor`/`ceil`/`round`/`sqrt`/
 `pow`/`sin`/`cos`/`exp`/`log`) **fail closed**: a *known* non-numeric
 argument (string, bool, record, enum) is a checker error, and `min`/`max`

@@ -2,6 +2,29 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// `int` arithmetic is exact in ±(2^53 - 1) — the range the interpreter has
+// and the one every `int` conversion enforces — so a `+`/`-`/`*` that leaves
+// it is refused here rather than panicking (as Rust would, or failing to
+// compile at all for a literal) while the interpreter printed a double
+// (src/int-range.mjs, docs/ESIR-v0.2.md §1.32). The bound is tested in
+// double precision: an in-range exact result is representable, an
+// out-of-range one rounds to at least 2^53, so the test cannot miss.
+fn eig_int_add(a: i64, b: i64) -> i64 {
+    let r = (a as f64) + (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '+' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a + b
+}
+fn eig_int_sub(a: i64, b: i64) -> i64 {
+    let r = (a as f64) - (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '-' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a - b
+}
+fn eig_int_mul(a: i64, b: i64) -> i64 {
+    let r = (a as f64) * (b as f64);
+    if r > 9007199254740991.0 || r < -9007199254740991.0 { eprintln!("int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)"); std::process::exit(1); }
+    a * b
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_render { bounces: &'static str, samples: i64 }
 
@@ -80,7 +103,7 @@ fn trace(ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, depth: i64) -> f6
                 }
             }
         }
-        s = (s + 1i64);
+        s = eig_int_add(s, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     if (hit_i < 0i64) {
@@ -101,7 +124,7 @@ fn trace(ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, depth: i64) -> f6
     let mut rx: f64 = (dx - ((2.0f64 * d2) * nx));
     let mut ry: f64 = (dy - ((2.0f64 * d2) * ny));
     let mut rz: f64 = (dz - ((2.0f64 * d2) * nz));
-    let mut refl: f64 = trace((hx + (nx * 0.001f64)), (hy + (ny * 0.001f64)), (hz + (nz * 0.001f64)), rx, ry, rz, (depth - 1i64));
+    let mut refl: f64 = trace((hx + (nx * 0.001f64)), (hy + (ny * 0.001f64)), (hz + (nz * 0.001f64)), rx, ry, rz, eig_int_sub(depth, 1i64));
     return ((local * 0.6f64) + (refl * 0.4f64));
 }
 
@@ -119,7 +142,7 @@ fn pixel_brightness(depth: i64, samples: i64, px: i64, py: i64) -> f64 {
         eig_thermo_charge(3, 64u64);
         total = (total + trace(0.0f64, 0.0f64, -(6.0f64), (dx0 / len), (dy0 / len), (1.0f64 / len), depth));
         eig_thermo_charge(0, 64u64);
-        s = (s + 1i64);
+        s = eig_int_add(s, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return (total / (samples as f64));
@@ -134,17 +157,17 @@ fn checksum(depth: i64, samples: i64) -> f64 {
         while (px < 8i64) {
             total = (total + pixel_brightness(depth, samples, px, py));
             eig_thermo_charge(0, 64u64);
-            px = (px + 1i64);
+            px = eig_int_add(px, 1i64);
             eig_thermo_charge(0, 64u64);
         }
-        py = (py + 1i64);
+        py = eig_int_add(py, 1i64);
         eig_thermo_charge(0, 64u64);
     }
     return total;
 }
 
 fn work(bounces: &'static str, samples: i64) -> i64 {
-    return ((64i64 * samples) * ((2i64 * depth_of(bounces)) + 1i64));
+    return eig_int_mul(eig_int_mul(64i64, samples), eig_int_add(eig_int_mul(2i64, depth_of(bounces)), 1i64));
 }
 
 fn eig_user_main() {
@@ -174,7 +197,7 @@ fn eig_grid_at_render(g: &EigGrid_render, mut i: usize) -> EigSpace_render {
     EigSpace_render { bounces: g.bounces[i_bounces].clone(), samples: g.samples[i_samples].clone() }
 }
 
-fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
+fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
     a[i as usize].clone()

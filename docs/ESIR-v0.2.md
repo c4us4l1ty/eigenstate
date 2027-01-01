@@ -2041,6 +2041,120 @@ it is a runtime failure, not a compile error, because the argument is a value.
 It also does not widen `int`: the language's integers stay exact in ±(2^53 − 1),
 which is what the checker's literal rule already said.
 
+### 1.32 `int` arithmetic: the range of the type, and a failure that is a sentence
+
+§1.31 gave `int` one range — exact in ±(2^53 − 1), the widest span in which a
+double and an `i64` agree about arithmetic — and made a *conversion* past it a
+refusal. Arithmetic was the other half of that rule, and nothing enforced it.
+One line, three programs:
+
+```eigenstate
+print 4000000000 * 4000000000
+```
+
+| | answer |
+|---|---|
+| interpreter | `16000000000000000000` |
+| Rust before | refused to *compile*: `error: this arithmetic operation will overflow` |
+| C before | `-2446744073709551616` |
+
+The interpreter's answer is a double past 2^53, so it is not an `int` at all —
+the same value §1.31 refuses when a conversion produces it. Rust did not have a
+runtime divergence here, it had a build failure: `#[deny(arithmetic_overflow)]`
+is on by default, and `4000000000_i64 * 4000000000_i64` in a constant position
+is a hard error, so the program did not exist on that backend. C wrapped, which
+is the third answer. The interpreter disagrees in both directions too: it prints
+`18014398509481982` for `9007199254740991 + 9007199254740991`, where C and Rust
+agree — so this is not "the compiled backends are sloppy", it is one rule
+missing.
+
+**The rule.** `+`, `-` and `*` on `int` operands whose exact result is outside
+±(2^53 − 1) stop the program with one sentence from the module §1.31 introduced:
+
+```
+int arithmetic: '*' produced a value outside the int range ±(2^53 - 1)
+```
+
+The sentence names the operator and the cause and no value, for the reason
+`src/contract.mjs` records: a saturated answer is a value the program did not ask
+for, and formatting a number identically in three languages is a parity hazard.
+It is a runtime refusal rather than a compile error because the operands are
+values. In-range arithmetic is untouched — and the range is closed under the
+check: an exact result inside it is representable as a double, so the test in
+the emitted code cannot miss, and one outside it rounds to at least 2^53, so it
+cannot fire falsely. `%` is not covered because it cannot leave the range (a
+remainder is no larger than its divisor), and `/` is a `real` operation.
+
+**What shipped.**
+
+- *Interpreter* (`src/runtime.mjs`): `evalBinary` routes `+ - *` through a check
+  before the `-0` canonicalisation, so a program that overflows fails where a
+  conversion would; the `int`-typed check is on the node's result type, so
+  `int + real` is a `real` and stays unchecked.
+- *Rust* (`src/codegen/rust.mjs`): an `int + - *` lowers to `eig_int_add`,
+  `eig_int_sub` or `eig_int_mul` — the bound tested in `f64`, then the `i64` op,
+  which is safe because the operands passed the test. `rustc` never sees an
+  overflowing constant expression, so the build failure is gone rather than
+  silenced: the helper, not `#[allow(arithmetic_overflow)]`.
+- *C* (`src/codegen/c.mjs`): the same three helpers, so the C backend stops
+  wrapping. Both preludes emit only the operators a program uses.
+
+**Evidence it ships with.** `tests/int_arithmetic.test.mjs`, six claims:
+
+1. *Agreement.* Thirteen in-range forms — `3 * 4 + 2`, the largest in-range
+   square `94906265 * 94906265`, `9007199254740990 + 1` landing exactly on the
+   edge, `±(2^53 − 1)` at both signs, `%` and `/` (which this rule does not
+   touch), and arithmetic through variables — compared as text with the
+   interpreter in both compiled backends.
+2. *The refusal.* Seven cases — a literal product, sum and difference, a negated
+   product, a product of two variables, a sum inside a `while` loop that leaves
+   the range on its third pass, and `2^53 - 1 + 1` one past the edge — each
+   exit status 1 with the shared sentence naming the right operator, in all
+   three engines. The loop case matters: it is not a folding rule, the check is
+   in the arithmetic.
+3. *The build.* `4000000000 * 4000000000` now compiles on Rust and refuses at
+   run time, where before there was no binary to run.
+4. *The search path.* A grid objective that does int arithmetic still finds the
+   same optimum with the same record, because the check sits in the expression
+   emitter the search shares.
+5. *The zero divisor.* A divisor that is a value — `let d: int = 0`, then
+   `5 % d` — fails with the shared sentence and exit 1 in all three engines,
+   with nothing printed after it; and the literal form is pinned as a checker
+   error, so the boundary between build-time and run-time is stated rather than
+   implied.
+
+With the three engine changes reverted, claims 2, 3 and 5 fail and the in-range
+ones pass — the in-range half never was broken, which is the shape of the claim.
+Thirty-five Rust goldens moved (668 insertions, 290 deletions): the checked call
+at each `int` arithmetic site, the helpers, and the `eig_mod` body, reviewed
+line by line. `tests/backend_conformance.test.mjs` carries the same obligations
+as corpus programs and per-backend refusal tests — overflow and zero divisor —
+so a third backend owes these rules rather than being compared to the second.
+
+**The other failure of `%`.** A zero divisor that is a literal is a checker
+error (`ES0301`, `operator '%': divisor is zero`), so `%` can only fail at run
+time when the divisor is a value — and there it was three things: the
+interpreter reported `integer modulo by zero`, Rust `panic!`ed with the same
+words inside a panic frame and exit 101, and C emitted a bare `i64 %` and raised
+`SIGFPE`, printing nothing at all. A failure is a sentence, not a signal, so the
+C backend now lowers `%` to `eig_mod` — which Rust already had — and both stop
+the run with that sentence from `src/int-range.mjs` and exit 1. The interpreter
+reads the same sentence from the same module; it had been writing it inline.
+
+**What this does not claim.** That the language's integers are 64-bit — they are
+not, and this is the section that says so: `int` stays exact in ±(2^53 − 1), and
+`int` arithmetic outside it is a program that stops. Nor that a `real` is a
+double with checked magnitude: `1e300 * 1e300` is `inf` in all three engines,
+which is a value the type has. Nor that a failure *inside a search* is a record:
+the interpreter reports `Eigenstate '<space>': <sentence>` among its errors and
+the binaries stop the run with the bare sentence and exit 1 — that is how every
+runtime failure inside a search already behaves (a division by zero in an
+objective, a `%` by zero), and this rule did not change it. The refusal covers
+`int` arithmetic *evaluated* by the program; a bound or a limit is folded at
+build time by `src/fold.mjs`, shared by all three engines, and is not an
+evaluation — a program whose space bound is written `9007199254740991 + 1` is a
+declaration every engine reads the same way.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2098,7 +2212,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 811 tests, native parity included
+npm test                                  # 821 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2118,7 +2232,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **811/811 tests**, 200 fuzz
+Measured on this machine at the time of writing: **821/821 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

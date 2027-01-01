@@ -19,7 +19,7 @@ import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { BACKENDS as BACKEND_DESCRIPTORS } from '../src/codegen/backend.mjs';
 import { backendRefusals } from '../src/esir.mjs';
-import { intRangeMessage } from '../src/int-range.mjs';
+import { intArithmeticMessage, intModuloMessage, intRangeMessage } from '../src/int-range.mjs';
 import { nonCanonicalNumbers } from './record_text.mjs';
 
 const workDir = mkdtempSync(join(tmpdir(), 'es-conformance-'));
@@ -206,6 +206,22 @@ const VALUE_PROGRAMS = {
         print floor(9007199254740991.0)
         print round(4503599627370495.5)
     }`,
+  // An `int` is exact in the range §1.31 gave it, and `+`/`-`/`*` have to stay
+  // inside it: the interpreter's answer for a product past 2^53 was a double the
+  // type does not have, Rust's was a build failure and C's a wrapped i64
+  // (docs/ESIR-v0.2.md §1.32).
+  'int arithmetic at the edge of its range': `
+    fn main {
+        print 3 * 4 + 2
+        print 94906265 * 94906265
+        print 9007199254740990 + 1
+        print 9007199254740991 - 9007199254740991
+        print 9007199254740991 % 7
+        let n: int = 4000000000
+        let m: int = 2000000
+        print n * m
+        print n - m * 2
+    }`,
   'a task in every position a function can take': `
     record Point { x: real, y: real }
     capability net { connect(url) }
@@ -383,6 +399,56 @@ for (const backend of BACKENDS) {
     assert.equal(out.status, 1, `${backend.name}: the run must fail`);
     assert.equal(out.stdout.trim(), '0', `${backend.name}: nothing after the refusal`);
     assert.equal(out.stderr.trim(), intRangeMessage('floor', 'nan'), `${backend.name}: the sentence`);
+  });
+}
+
+// `int` arithmetic that leaves the range is the same kind of claim as a
+// conversion that cannot land: a program stops, everywhere, with one sentence
+// (docs/ESIR-v0.2.md §1.32). The build is the half that used to differ most —
+// Rust refused this program at compile time — so the obligation is stated as
+// "it builds, and then it fails the same way".
+const INT_OVERFLOW_PROGRAM = `fn main { print 0 print 4000000000 * 4000000000 }`;
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): int arithmetic past the range is refused by name`, () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    const name = `${backend.name}-intovf-${counter++}`;
+    const ast = parse(INT_OVERFLOW_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8 });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    let out;
+    try {
+      out = { status: 0, stdout: execFileSync(binary, { encoding: 'utf8' }), stderr: '' };
+    } catch (e) {
+      out = { status: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
+    }
+    assert.equal(out.status, 1, `${backend.name}: the run must fail`);
+    assert.equal(out.stdout.trim(), '0', `${backend.name}: nothing after the refusal`);
+    assert.equal(out.stderr.trim(), intArithmeticMessage('*'), `${backend.name}: the sentence`);
+  });
+}
+
+// A zero divisor that is a value is a *failure*, not a signal: the checker
+// refuses a literal `% 0`, so the runtime case is the one a backend can answer
+// with `SIGFPE`, a panic, or a sentence (docs/ESIR-v0.2.md §1.32).
+const INT_MODULO_PROGRAM = `fn main { print 0 let d: int = 0 print 5 % d }`;
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): a zero divisor that is a value is refused by name`, () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    const name = `${backend.name}-modzero-${counter++}`;
+    const ast = parse(INT_MODULO_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8 });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    let out;
+    try {
+      out = { status: 0, stdout: execFileSync(binary, { encoding: 'utf8' }), stderr: '' };
+    } catch (e) {
+      out = { status: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
+    }
+    assert.equal(out.status, 1, `${backend.name}: the run must fail`);
+    assert.equal(out.stdout.trim(), '0', `${backend.name}: nothing after the refusal`);
+    assert.equal(out.stderr.trim(), intModuloMessage(), `${backend.name}: the sentence`);
   });
 }
 
