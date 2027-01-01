@@ -296,6 +296,43 @@ const VALUE_PROGRAMS = {
         print h.xs[0]
         print bump(g)
     }`,
+  // `admit` binds and `refuse` does not (docs/ESIR-v0.2.md §1.35): the statement
+  // was interpreter-only, so a backend could refuse it by name and still pass
+  // this kit. Now the *values* are the obligation — an admission that bound the
+  // wrong expression, or a refusal that skipped the call inside it, prints
+  // something different here.
+  'the journal primitives, in every position they can take': `fn speak(k: int) -> int {
+        print k
+        return k * 2
+    }
+    fn twice(k: int) -> int {
+        admit m = k * 3
+        refuse r = speak(k)
+        return m
+    }
+    fn main {
+        admit y = 2 * 3
+        print y
+        print y + 1
+        y = 10
+        print y
+        refuse w = speak(7)
+        admit s = "hi"
+        print s
+        admit b = true
+        print b
+        print twice(2)
+        let i: int = 0
+        while i < 2 {
+            admit q = i + 100
+            print q
+            i = i + 1
+        }
+        for j in 0..1 {
+            refuse k = j * 5
+            print j
+        }
+    }`,
 };
 
 /** What the interpreter prints, captured rather than spawned. */

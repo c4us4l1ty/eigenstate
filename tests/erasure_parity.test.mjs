@@ -39,7 +39,11 @@ const work = mkdtempSync(join(tmpdir(), 'es-erasure-parity-'));
 const RUST = detectRustc();
 const CC = detectCc();
 
-const SITES = ['rebind', 'element', 'field', 'loop_let', 'unaccounted'];
+// The sites both reports carry. `admit`/`refuse` joined on 2026-12-31 with
+// docs/ESIR-v0.2.md §1.35: the interpreter charged them from the start
+// (`recordErasure(1, T, site)`), so the two refused statements were the only
+// reason a program using them had no binary to compare against.
+const SITES = ['rebind', 'element', 'field', 'loop_let', 'admit', 'refuse', 'unaccounted'];
 
 /** A program that exercises each charge site at least once, and its counts. */
 const CORPUS = [
@@ -188,6 +192,52 @@ fn main {
     bits: 640,
     sites: { rebind: 5, element: 0, field: 0, loop_let: 5, unaccounted: 0 },
   },
+  {
+    name: 'admit',
+    // An admission charges **one** bit, not the width of the value it binds:
+    // admitting a fact erases the unknown state, and the interpreter has always
+    // said so. Two admissions of a 64-bit int and a 128-bit record: 2 bits.
+    src: `record P { x: int, y: real }
+fn main {
+  admit n = 7
+  admit p = P { x: 1, y: 2.0 }
+  print n + p.x
+}`,
+    bits: 2,
+    sites: { rebind: 0, element: 0, field: 0, loop_let: 0, admit: 2, refuse: 0, unaccounted: 0 },
+  },
+  {
+    name: 'admit_in_loop',
+    // A loop body's `admit` is charged once per execution and is **not** also
+    // charged a `loop_let` slot: the loop rule is a rule about `let`
+    // statements, and the interpreter applies it per statement kind. Three
+    // iterations, one admission each, and one rebinding of the counter.
+    src: `fn main {
+  let i: int = 0
+  while i < 3 {
+    admit q = i * 2
+    print q
+    i = i + 1
+  }
+}`,
+    bits: 3 + 3 * 64,
+    sites: { rebind: 3, element: 0, field: 0, loop_let: 0, admit: 3, refuse: 0, unaccounted: 0 },
+  },
+  {
+    name: 'refuse',
+    // A refusal charges one bit and binds nothing; the value is still
+    // evaluated, which is why the corpus program prints from inside it.
+    src: `fn speak(k: int) -> int {
+  print k
+  return k
+}
+fn main {
+  refuse r = speak(5)
+  print 1
+}`,
+    bits: 1,
+    sites: { rebind: 0, element: 0, field: 0, loop_let: 0, admit: 0, refuse: 1, unaccounted: 0 },
+  },
 ];
 
 /** The interpreter's own accounting, from a checked AST. */
@@ -216,7 +266,7 @@ function binaryThermo(binary) {
 function same(name, engine, got, want) {
   assert.equal(got.bits_erased, want.bits, `${name}: ${engine} bits_erased`);
   for (const site of SITES) {
-    assert.equal(got[site] ?? 0, want.sites[site], `${name}: ${engine} ${site}`);
+    assert.equal(got[site] ?? 0, want.sites[site] ?? 0, `${name}: ${engine} ${site}`);
   }
 }
 
@@ -225,7 +275,7 @@ test('erasure parity: the corpus expectations still describe the interpreter', a
     const thermo = await interpreter(item.src);
     assert.equal(thermo.bits_erased, item.bits, `${item.name}: bits`);
     for (const site of SITES) {
-      assert.equal(thermo.erasure_sites[site], item.sites[site], `${item.name}: ${site}`);
+      assert.equal(thermo.erasure_sites[site], item.sites[site] ?? 0, `${item.name}: ${site}`);
     }
     assert.equal(thermo.calibration, 'declared-width');
   }

@@ -682,7 +682,9 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   `bench/orbital_calibration.mjs`), and it would inform a `cost` model, not an
   energy objective.
 - **(2026-12-30) Erasure accounting now runs under a declared calibration.**
-  It used to be close to a fiction: `admit`/`refuse` charged one bit each, no
+  It used to be close to a fiction: `admit`/`refuse` charged one bit each (the
+  one thing that survived — and the only two sites no binary could report until
+  docs/ESIR-v0.2.md §1.35 lowered both statements), no
   other destructive write charged anything, and the single width function
   (`eraseBitsFor`) derived a "width" from the *value* — `ceil(log2(|v|+2))`, so
   3.0 and 4.0 both counted 3 bits, 1e-9 counted 1, and an `int` erased less than
@@ -707,7 +709,8 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   and a `let` emitted inside a loop body (`loop_let`) — from the type the IR
   carries on the statement, and print
 
-      {"thermo":{"bits_erased":N,"rebind":N,"element":N,"field":N,"loop_let":N,"unaccounted":N}}
+      {"thermo":{"bits_erased":N,"rebind":N,"element":N,"field":N,"loop_let":N,
+                 "admit":N,"refuse":N,"unaccounted":N}}
 
   on stdout at the end of `main` **when `EIG_THERMO` is set** (the same
   on-request discipline as `EIGENSTATE_EVIDENCE`: a default binary's output is
@@ -725,6 +728,14 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   binding is a fresh copy and destroys nothing, so `for x in xs` adds no site of
   its own, while a `let` inside it is `loop_let` and a field write on the copy is
   `field`, once per iteration, in every engine (parity row: 3 + 3, 384 bits).
+  Two more sites, `admit` and `refuse`, joined on 2026-12-31 with
+  docs/ESIR-v0.2.md §1.35: `admit x = e` and `refuse x = e` were the last
+  statements only the interpreter could run, so its `erasure_sites` had keys no
+  binary could ever report. Both emitters now charge the interpreter's **one
+  bit** at each site (not the value's width — an admission is a statement about
+  knowledge), and the document above names both, which is why the example here
+  has eight keys rather than six. `admit` inside a loop body is charged once per
+  execution and gets no `loop_let` slot: that rule is per statement kind.
   That sweep is what found the interpreter's own bug: `callFn` carried the
   caller's loop depth into the callee, so every `let` in a function called from
   a loop was charged as a loop-local destruction although each call has a fresh

@@ -280,10 +280,11 @@ test('differential: every effects variant is actually generated', () => {
     const g = generate(s);
     if (g.shape === 'effects') seen.add(g.constructs.join(','));
   }
-  const required = ['admit', 'observe', 'fit', 'service', 'admit,observe,fit,service'];
+  // `admit` is no longer a refusal shape (docs/ESIR-v0.2.md §1.35): it is
+  // compared for agreement by the 'admission' shape, which `SHAPES` guarantees.
+  const required = ['observe', 'fit', 'service', 'observe,fit'];
   for (const r of required) {
-    if (r === 'admit,observe,fit,service') continue; // 'all' names every variant at once
-    assert.ok([...seen].some((k) => k.includes(r)), `effects variant '${r}' never generated (saw: ${[...seen].join(' | ')})`);
+    assert.ok([...seen].some((k) => k === r), `effects variant '${r}' never generated (saw: ${[...seen].join(' | ')})`);
   }
 });
 

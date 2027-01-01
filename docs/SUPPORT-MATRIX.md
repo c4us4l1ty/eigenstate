@@ -83,8 +83,8 @@ profile reads and the transcendentals are refused per reason by
 | `If` | lowers |
 | `While` | lowers |
 | `For` | lowers |
-| `Admit` | refuses — admit |
-| `Refuse` | refuses — refuse |
+| `Admit` | lowers |
+| `Refuse` | lowers |
 | `Observe` | refuses — observe |
 | `Fit` | refuses — fit |
 | `Provide` | refuses — provide |
@@ -191,8 +191,8 @@ by `certifyNativeBlockers`, before any toolchain runs.
 | `If` | lowers |
 | `While` | lowers |
 | `For` | lowers |
-| `Admit` | refuses — admit |
-| `Refuse` | refuses — refuse |
+| `Admit` | lowers |
+| `Refuse` | lowers |
 | `Observe` | refuses — observe |
 | `Fit` | refuses — fit |
 | `Provide` | refuses — provide |
