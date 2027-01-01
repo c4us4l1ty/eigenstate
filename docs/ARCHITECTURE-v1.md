@@ -1025,9 +1025,11 @@ real and int dimensions. Two things are refused by name instead of approximated
 each box with bisection and HC4 inverse propagation before sampling and neither
 pass is emitted in C yet — a C search that skipped them would report a different
 certificate under the same name; and `exp`/`log`/`sin`/`cos`, because the
-reference's transcendental enclosures end at fdlibm endpoints that the Rust
-backend embeds and C's libm does not reproduce, so the same expression would
-enclose a different interval. `examples/certified_beam.es` is therefore still a
+reference's transcendental *enclosures* are derived from fdlibm's endpoint
+behaviour and are not emitted in C, so the same expression would enclose a
+different interval. (The scalar functions themselves are emitted in C since
+docs/ESIR-v0.2.md §1.29: `print exp(x)` is the same number in all three
+engines. An enclosure is not a scalar.) `examples/certified_beam.es` is therefore still a
 two-engine certificate (it carries a constraint); `tests/certify_c.test.mjs`
 pins the C certificate field for field, in order, against the interpreter across
 seven unconstrained programs covering all the statuses that fragment can reach

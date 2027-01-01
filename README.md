@@ -262,8 +262,8 @@ the same proven gap, and since 2026-12-31 so does the emitted C — for the
 `sqrt`, `pow` with an integer exponent, real and int dimensions). Constraints
 are refused there by name, because the reference narrows a box with bisection and
 HC4 inverse propagation before sampling it and those passes are not emitted in C
-yet; so are `exp`/`log`/`sin`/`cos`, whose reference enclosures end at fdlibm
-endpoints C's libm does not reproduce. A third engine that proved a *different*
+yet; so are `exp`/`log`/`sin`/`cos`, whose reference *enclosures* C does not
+emit (the scalar functions it does — see the paragraph below). A third engine that proved a *different*
 bound under the same name would be worse than one that proves none, so the
 comparison is field for field (`tests/certify_c.test.mjs`). No new search power
 is claimed: the boxes, the gap and the claim sentence are the interpreter's.
@@ -286,7 +286,9 @@ Two engines that proved different bounds and both called them proven would be
 worse than one engine that proved anything. The emitted backend also carries
 `exp`/`log`/`sin`/`cos`: its generated Rust embeds the V8 fdlibm translation used
 by the interpreter instead of calling the host libm, and the certified parity
-suite includes scalar and enclosure cases for all four. What it still refuses,
+suite includes scalar and enclosure cases for all four. The C backend embeds the
+same translation for those four since 2026-12-30, so `print exp(x)` is the same
+number in all three engines; what C still refuses is their certified *enclosure*. What it still refuses,
 by name and before a toolchain is involved, is the part of a proof it cannot
 carry: a discrete dimension, a second objective, a user function in the enclosed
 expression, or a builtin outside the supported interval set.

@@ -23,9 +23,10 @@
 // `max`, `sqrt` and `pow` with a literal integer exponent, over a space with no
 // `subject to` and no profile. Everything else is refused *by name* before
 // emission (`src/esir.mjs`, `certifyCBlockers`), because the reference's
-// enclosures for `exp`, `log`, `sin` and `cos` end at fdlibm endpoints the Rust
-// backend embeds and C's libm does not reproduce, and its constraint pass
-// (bisection narrowing plus HC4 inverse propagation) is not emitted here yet.
+// enclosures for `exp`, `log`, `sin` and `cos` are not emitted here (the scalar
+// functions are, since §1.29 — an enclosure is a different computation), and
+// because its constraint pass (bisection narrowing plus HC4 inverse
+// propagation) is not emitted here yet.
 //
 // What the emitted code is allowed to claim is therefore exactly what the
 // interpreter claims for the same program, and `tests/certify_c.test.mjs`

@@ -47,6 +47,7 @@ import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget, budgetMessage } from '../budget.mjs';
 import { certifyPrelude, emitCertifySearch, ivExpr } from './c_certify.mjs';
 import { storeSupport } from './c_store.mjs';
+import { FDLIBM_C } from './fdlibm.mjs';
 
 const ESIR_VERSION = '0.2.0';
 
@@ -114,6 +115,17 @@ function foldedNumber(node) {
   return null;
 }
 
+/** Walk every object in the IR, calling `visit` on each (as rust.mjs does). */
+function walkIr(node, visit) {
+  if (node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) walkIr(child, visit);
+    return;
+  }
+  visit(node);
+  for (const value of Object.values(node)) walkIr(value, visit);
+}
+
 export function compileC(ast, options = {}) {
   const resolution = Math.max(1, Math.floor(options.resolution ?? 16));
   // Evidence emission mode (ARCHITECTURE-v1 §12 footprint classes), as in
@@ -138,6 +150,16 @@ export function compileC(ast, options = {}) {
   }
 
   const m = ir.module;
+  // `exp`/`log`/`sin`/`cos` are the interpreter's scalar semantics, and C's
+  // library functions are not the same functions: glibc's `exp` differs from
+  // V8's fdlibm by one ulp on some arguments (issue #71). The Rust backend has
+  // emitted V8's fdlibm since §1.13; this backend now emits the same algorithm
+  // translated to C, so a program that calls one of the four computes the
+  // interpreter's number rather than the host's (docs/ESIR-v0.2.md §1.29).
+  let needsFdlibm = false;
+  walkIr(m, (node) => {
+    if (node && node.k === 'builtin' && ['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
+  });
   // Stores (docs/ESIR-v0.2.md §1.23): the chain rule from `src/store.mjs`, emitted
   // only for a program that declares one. The seed expressions are evaluated by
   // this module's own expression emitter, so a store record cannot be encoded by
@@ -488,10 +510,10 @@ export function compileC(ast, options = {}) {
       case 'sqrt': return `sqrt(${a()})`;
       case 'floor': return `((int64_t)floor(${a()}))`;
       case 'ceil': return `((int64_t)ceil(${a()}))`;
-      case 'sin': return `sin(${a()})`;
-      case 'cos': return `cos(${a()})`;
-      case 'exp': return `exp(${a()})`;
-      case 'log': return `log(${a()})`;
+      case 'sin': return `eig_fd_sin(${a()})`;
+      case 'cos': return `eig_fd_cos(${a()})`;
+      case 'exp': return `eig_fd_exp(${a()})`;
+      case 'log': return `eig_fd_log(${a()})`;
       case 'pow': {
         // Repeated multiplication for a literal integer exponent, matching
         // the Rust backend's powi path (see eig_powi in the preamble).
@@ -772,28 +794,84 @@ export function compileC(ast, options = {}) {
   // §1.28). It is not `%.17g` — that prints the exact value (`9.9999999999999995e-07`
   // for the double nearest 1e-6), and it is not `%.17g`-with-trimming either:
   // the digits have to be the *shortest* that round-trip, and the layout has to
-  // switch to exponent notation exactly outside 1e-6..1e21. So the digits come
-  // from the first `%.*e` precision that `strtod` reads back as the same double
-  // (correctly-rounded printf gives the closest p-digit decimal, and the first p
-  // that round-trips is the shortest), and the layout is written out here the
-  // way the Rust backend's `eig_num_text` writes it.
-  lines.push('static void eig_json_f64(double v) {');
-  lines.push('    char buf[64];');
-  lines.push('    if (!isfinite(v)) { fputs("null", stdout); return; }');
-  lines.push('    if (v == 0.0) { fputs("0", stdout); return; }');
-  lines.push('    double a = fabs(v);');
-  lines.push('    int p = 0;');
-  lines.push('    for (; p < 17; p++) {');
-  lines.push('        snprintf(buf, sizeof buf, "%.*e", p, a);');
-  lines.push('        if (strtod(buf, NULL) == a) break;');
+  // switch to exponent notation exactly outside 1e-6..1e21. So the digits are
+  // the shortest that `strtod` reads back as the same double (`eig_shortest`
+  // above), and the layout is written out here the way the Rust backend's
+  // `eig_num_text` writes it.
+  lines.push('/* Split `%.*e`-form text into its digits (no dot, no sign) and the exponent of');
+  lines.push('   the leading digit. Trailing zeros are dropped here because a `%.*e` mantissa');
+  lines.push('   may carry them and they are never part of the shortest form. */');
+  lines.push('static int eig_e_split(const char *text, char *digits, int *exp10, int cap) {');
+  lines.push('    int n = 0; const char *q = text;');
+  lines.push('    if (*q == \'-\' || *q == \'+\') q++;');
+  lines.push('    for (; *q != 0 && *q != \'e\'; q++) {');
+  lines.push('        if (*q >= \'0\' && *q <= \'9\' && n < cap - 1) digits[n++] = *q;');
   lines.push('    }');
-  lines.push('    char digits[32];');
-  lines.push('    int n = 0;');
-  lines.push('    const char *q = buf;');
-  lines.push('    for (; *q != 0 && *q != \'e\'; q++) if (*q >= \'0\' && *q <= \'9\') digits[n++] = *q;');
+  lines.push('    digits[n] = 0;');
+  lines.push('    *exp10 = *q ? (int)strtol(q + 1, NULL, 10) : 0;');
+  lines.push('    return n;');
+  lines.push('}');
+  lines.push('');
+  lines.push('/* The same, with the mantissa\'s trailing zeros dropped: `%.*e` writes them and');
+  lines.push('   they are never part of a shortest form. Only the accepted candidate goes');
+  lines.push('   through this — a candidate that is bumped must keep its last place. */');
+  lines.push('static int eig_e_digits(const char *text, char *digits, int *exp10, int cap) {');
+  lines.push('    int n = eig_e_split(text, digits, exp10, cap);');
   lines.push('    while (n > 1 && digits[n - 1] == \'0\') n--;');
   lines.push('    digits[n] = 0;');
-  lines.push('    int exp = (int)strtol(q + 1, NULL, 10);');
+  lines.push('    return n;');
+  lines.push('}');
+  lines.push('');
+  lines.push('/* Move the last digit of `text` by `delta` (+1 or -1), writing an equivalent');
+  lines.push('   `%.*e`-form text to `out`. */');
+  lines.push('static bool eig_e_bump(const char *text, int delta, char *out, size_t cap) {');
+  lines.push('    char digits[32];');
+  lines.push('    int exp10 = 0;');
+  lines.push('    int n = eig_e_split(text, digits, &exp10, (int)sizeof digits);');
+  lines.push('    int i = n - 1;');
+  lines.push('    if (delta > 0) {');
+  lines.push('        for (; i >= 0; i--) { if (digits[i] != \'9\') { digits[i]++; break; } digits[i] = \'0\'; }');
+  lines.push('        if (i < 0) {');
+  lines.push('            for (int k = n - 1; k > 0; k--) digits[k] = digits[k - 1];');
+  lines.push('            digits[0] = \'1\';');
+  lines.push('            exp10 += 1;');
+  lines.push('        }');
+  lines.push('    } else {');
+  lines.push('        for (; i >= 0; i--) { if (digits[i] != \'0\') { digits[i]--; break; } digits[i] = \'9\'; }');
+  lines.push('        if (i < 0) return false;');
+  lines.push('        if (digits[0] == \'0\') {');
+  lines.push('            for (int k = 0; k + 1 < n; k++) digits[k] = digits[k + 1];');
+  lines.push('            n -= 1;');
+  lines.push('            exp10 -= 1;');
+  lines.push('        }');
+  lines.push('    }');
+  lines.push('    while (n > 1 && digits[n - 1] == \'0\') n--;');
+  lines.push('    digits[n] = 0;');
+  lines.push('    snprintf(out, cap, "%c.%se%d", digits[0], digits + 1, exp10);');
+  lines.push('    return true;');
+  lines.push('}');
+  lines.push('');
+  lines.push('static int eig_shortest(double a, char *digits, int *exp10, int cap) {');
+  lines.push('    char buf[64], cand[64];');
+  lines.push('    for (int p = 0; p <= 16; p++) {');
+  lines.push('        snprintf(buf, sizeof buf, "%.*e", p, a);');
+  lines.push('        if (strtod(buf, NULL) == a) return eig_e_digits(buf, digits, exp10, cap);');
+  lines.push('        for (int d = -1; d <= 1; d += 2) {');
+  lines.push('            if (!eig_e_bump(buf, d, cand, sizeof cand)) continue;');
+  lines.push('            if (strtod(cand, NULL) == a) return eig_e_digits(cand, digits, exp10, cap);');
+  lines.push('        }');
+  lines.push('    }');
+  lines.push('    snprintf(buf, sizeof buf, "%.17e", a);');
+  lines.push('    return eig_e_digits(buf, digits, exp10, cap);');
+  lines.push('}');
+  lines.push('');
+
+  lines.push('static void eig_json_f64(double v) {');
+  lines.push('    if (!isfinite(v)) { fputs("null", stdout); return; }');
+  lines.push('    if (v == 0.0) { fputs("0", stdout); return; }');
+  lines.push('    char digits[32];');
+  lines.push('    int exp = 0;');
+  lines.push("    int n = eig_shortest(fabs(v), digits, &exp, (int)sizeof digits);");
   lines.push('    if (v < 0) fputc(\'-\', stdout);');
   lines.push('    if (exp >= -6 && exp <= 20) {');
   lines.push('        if (exp < 0) {');
@@ -833,26 +911,15 @@ export function compileC(ast, options = {}) {
   // `eig_print_double` is that plus a newline, so `print x` and `print [x, y]`
   // cannot drift into two number formats.
   lines.push('static void eig_put_double(double v) {');
-  lines.push('    char tmp[64];');
   lines.push('    if (!isfinite(v)) { fputs(v != v ? "NaN" : (v < 0 ? "-inf" : "inf"), stdout); return; }');
   lines.push('    if (v == 0.0) { fputs(signbit(v) ? "-0" : "0", stdout); return; }');
-  lines.push('    int prec;');
-  lines.push('    for (prec = 1; prec <= 17; prec++) {');
-  lines.push('        snprintf(tmp, sizeof tmp, "%.*g", prec, v);');
-  lines.push('        if (strtod(tmp, NULL) == v) break;');
-  lines.push('    }');
-  lines.push("    char *epos = strchr(tmp, 'e');");
-  lines.push("    if (!epos) { fputs(tmp, stdout); return; }");
-  lines.push('    int exp10 = atoi(epos + 1);');
-  lines.push('    char digits[40]; int ndig = 0; int point = 0; int seen_dot = 0;');
-  lines.push("    for (char *q = tmp; q < epos; q++) {");
-  lines.push("        if (*q == '-' || *q == '+') continue;");
-  lines.push("        if (*q == '.') { seen_dot = 1; point = ndig; continue; }");
-  lines.push('        digits[ndig++] = *q;');
-  lines.push('    }');
-  lines.push('    if (!seen_dot) point = ndig;');
-  lines.push('    int intdigits = point + exp10;');
-  lines.push("    if (tmp[0] == '-') fputc('-', stdout);");
+  lines.push("    if (v < 0) fputc('-', stdout);");
+  lines.push('    char digits[40];');
+  lines.push('    int exp10 = 0;');
+  lines.push("    int ndig = eig_shortest(fabs(v), digits, &exp10, (int)sizeof digits);");
+  // The digits carry no point of their own: the leading digit is the one with
+  // the exponent, so one digit sits before the point by definition.
+  lines.push('    int intdigits = 1 + exp10;');
   lines.push('    if (intdigits <= 0) {');
   lines.push('        fputs("0.", stdout);');
   lines.push("        for (int i = 0; i < -intdigits; i++) fputc('0', stdout);");
@@ -874,6 +941,11 @@ export function compileC(ast, options = {}) {
   // interval arithmetic, box coordinates, splitting and the proof queue.
   if (searches.some((d) => d.strategy === 'certify')) {
     for (const line of certifyPrelude()) lines.push(line);
+    lines.push('');
+  }
+
+  if (needsFdlibm) {
+    lines.push(FDLIBM_C);
     lines.push('');
   }
 
