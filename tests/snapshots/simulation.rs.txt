@@ -168,15 +168,15 @@ fn eig_grid_at_diffusion(g: &EigGrid_diffusion, mut i: usize) -> EigSpace_diffus
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { eprintln!("integer modulo by zero"); std::process::exit(1); } a % b }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
-    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    if i < 0 || i as usize >= a.len() { eprintln!("index {} is out of bounds for an array of length {}", i, a.len()); std::process::exit(1); }
     a[i as usize].clone()
 }
 fn eig_index_set<T: Clone>(a: &mut [T], i: i64, v: T) {
-    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    if i < 0 || i as usize >= a.len() { eprintln!("index {} is out of bounds for an array of length {}", i, a.len()); std::process::exit(1); }
     a[i as usize] = v;
 }
 fn eig_index_ref<T>(a: &mut [T], i: i64) -> &mut T {
-    if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }
+    if i < 0 || i as usize >= a.len() { eprintln!("index {} is out of bounds for an array of length {}", i, a.len()); std::process::exit(1); }
     &mut a[i as usize]
 }
 

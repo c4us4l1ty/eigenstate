@@ -2155,6 +2155,122 @@ build time by `src/fold.mjs`, shared by all three engines, and is not an
 evaluation — a program whose space bound is written `9007199254740991 + 1` is a
 declaration every engine reads the same way.
 
+### 1.33 An index outside the array: a refusal, not a read
+
+`int` arithmetic (§1.32) had three answers to "what if the value is not
+representable". A subscript had the same three answers to "what if the index is
+not in the array":
+
+```eigenstate
+fn main {
+  let a: [int; 3] = [1, 2, 3]
+  let i: int = 3
+  print a[i]
+}
+```
+
+| | before |
+|---|---|
+| interpreter | `index 3 is out of bounds for an array of length 3`, exit 1 |
+| Rust | the same words, wrapped in a panic frame (`thread 'main' panicked at …`, a source location, `note: run with RUST_BACKTRACE=1`), exit 101 |
+| C | `0`, exit 0 — `a.v[i]` read past the end of the struct |
+
+The C answer is not a third opinion, it is undefined behaviour that happened to
+print a zero on this machine: there is no array object at that address. Rust at
+least detected it, but a panic is not this language's way of saying a program is
+wrong — every other refusal in the spec is a sentence on stderr and exit 1, and a
+panic adds a frame, a source path and an exit code that depend on the toolchain
+rather than on the program.
+
+**The rule.** One sentence from `src/array-bounds.mjs`, on stderr, exit 1, in
+all three engines, for a read (`a[i]`), a write (`a[i] = v`), a nested subscript
+(`m[i][j] = v`), a subscript through a record field (`p.xs[i] = v`), and a
+subscript of an array of records:
+
+```
+index 3 is out of bounds for an array of length 3
+```
+
+Both values are `int`s, and §1.28 already guarantees that three engines spell an
+integer identically — which is why the index and the length appear in this
+sentence while `src/contract.mjs` omits floats: a value is only a parity hazard
+when its spelling is.
+
+**What shipped.**
+
+- *Interpreter* (`src/runtime.mjs`): `checkIndex` — already the one rule shared
+  by reads and writes — takes its sentence from the new module, so the wording
+  has one owner instead of a template literal in the runtime and another in each
+  emitter.
+- *Rust* (`src/codegen/rust.mjs`): the three `eig_index_*` helpers keep their
+  bounds test and replace `panic!` with `eprintln!` plus `exit(1)`. The wording
+  comes from `indexBoundsMessage('{}', '{}')`, i.e. the shared sentence with
+  `format!` placeholders, so the prelude supplies values and not text.
+- *C* (`src/codegen/c.mjs`): the backend gains `eig_index(i, len)`, which checks
+  the index and returns it — the subscript becomes `a.v[eig_index(i, 3)]`, so
+  the read can no longer leave the object. The length is the *declared* type of
+  the level being subscripted, which the path writer already walks to assemble
+  `m[i][j] = v`; a value index is checked, a constant one is not (the checker
+  refuses a constant index out of range — `ES0306` — so a constant that reaches
+  an emitter is in range, and leaving it alone keeps every program that only
+  writes `a[0]` byte-identical).
+
+**The gate's own find.** The prelude that carries `eig_index_get`, `_set` and
+`_ref` is emitted on demand, and the scan that answered "on demand" walked
+transform bodies only. A search objective that indexes an array literal —
+`minimize [9, 3, 7, 1][cfg.i]` — therefore reached `eig_index_get` in the
+generated Rust without it being declared there:
+
+```
+error[E0425]: cannot find function `eig_index_get` in this scope
+```
+
+so that program did not build on Rust at all, while C (which checks inline) ran
+it and the interpreter had no opinion to express. The scan walks the module now,
+and the program is one of the claims below. It is the same shape as §1.32's
+`rustc` build failure: a refusal that only one engine reached because only one
+engine had to name the helper.
+
+**Evidence it ships with.** `tests/index_bounds.test.mjs`, five claims:
+
+1. *Agreement.* One program exercising every shape a subscript takes — a read, a
+   write, a write through two levels, a write through a record field, a read
+   through a function parameter, an index advanced in a `while`, and
+   `for x in xs` — compared as text against the interpreter in both compiled
+   backends.
+2. *The refusal.* Eight programs — read past the end, a negative index, a write
+   past the end, a nested write, a write through a record field, an index
+   advanced in a loop that leaves the range on its fourth pass, an index that
+   arrives as a parameter, and a read of an array of records — each with exit
+   status **exactly 1** and stderr **exactly** the shared sentence. Byte
+   equality is the claim: the old Rust binary printed the same words inside a
+   panic frame and exited 101, and the old C binary printed memory and exited 0,
+   so each backend fails this assertion for its own reason.
+3. *Where the check is.* The C source of a program that only uses constant
+   indices contains no `eig_index`; a program with a value index contains the
+   helper and `a.v[eig_index(…)]`.
+4. *The search path.* An array subscript inside a search objective
+   (`minimize [9, 3, 7, 1][cfg.i]`) builds and runs on both compiled backends and
+   returns the smallest element — the program that did not compile before.
+5. *The boundary.* A constant index out of range is a checker error (`ES0306`),
+   stated so the runtime rule is not mistaken for the whole rule.
+
+With the three engine changes reverted, claims 2, 3 and 4 fail and the in-range
+claims pass — the shape of the claim. Sixteen Rust goldens moved (48 lines), all
+of them the three `eig_index_*` bodies: `panic!(…)` became `eprintln!(…);
+std::process::exit(1)`. `tests/backend_conformance.test.mjs` carries both
+obligations — an indexing program in the shared corpus and a per-backend refusal
+test — so a third backend owes this rule rather than being compared to the
+second.
+
+**What this does not claim.** That an array's length is a runtime value: it is
+the declared `N` in `[T; N]`, which is why the C backends can test against a
+constant, and `push` — the one builtin that would grow one — is refused by both
+compiled backends by name. Nor that every index in a *generated* loop is
+checked: the emitter's own loops (renderers, equality helpers, `for x in xs`)
+index by construction inside `0..N`, and only subscripts written by the program
+carry the check.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2212,7 +2328,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 821 tests, native parity included
+npm test                                  # 828 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2232,7 +2348,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **821/821 tests**, 200 fuzz
+Measured on this machine at the time of writing: **828/828 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

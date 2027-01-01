@@ -44,6 +44,7 @@ import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 import { contractMessage } from '../contract.mjs';
 import { intArithmeticMessage, intModuloMessage, intRangeMessage } from '../int-range.mjs';
+import { indexBoundsMessage } from '../array-bounds.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget, budgetMessage } from '../budget.mjs';
 import { certifyPrelude, emitCertifySearch, ivExpr } from './c_certify.mjs';
@@ -165,8 +166,14 @@ export function compileC(ast, options = {}) {
   // Integer arithmetic that can leave the int range (docs/ESIR-v0.2.md §1.32),
   // by operator: each used one gets a checked helper below.
   const intOps = new Set();
+  // A subscript whose index is a value is checked (docs/ESIR-v0.2.md §1.33);
+  // a constant index is in range or the checker refused the program, so it
+  // needs no runtime test and emits exactly what it emitted before.
+  let needsIndexCheck = false;
   walkIr(m, (node) => {
     if (!node) return;
+    if ((node.k === 'index' || node.k === 'indexassign') && node.idx && node.idx.k !== 'num') needsIndexCheck = true;
+    if (node.k === 'idx' && node.e && node.e.k !== 'num') needsIndexCheck = true;
     if (node.k === 'binary' && node.t && node.t.base === 'int' && ['+', '-', '*', '%'].includes(node.op)) {
       intOps.add(node.op);
     }
@@ -369,6 +376,24 @@ export function compileC(ast, options = {}) {
     ctx.counters.set(name, n);
     return `${base}__${n}`;
   }
+  /**
+   * The subscript for an array access. A value index is checked against the
+   * array's length by `eig_index` (docs/ESIR-v0.2.md §1.33); a constant one is
+   * left alone — the checker has already refused it if it is out of range.
+   */
+  function subscript(idxNode, length, code) {
+    if (length == null) throw new Error('codegen: array subscript on a non-array value in the C backend');
+    return idxNode.k === 'num' ? code : `eig_index(${code}, ${length})`;
+  }
+
+  /** The declared type of a field of a record type, from the module's declarations. */
+  function fieldTypeOf(recType, name) {
+    const rec = recordDecls.get(recType?.name);
+    const field = (rec?.fields || []).find((f) => f.name === name);
+    if (!field) throw new Error(`codegen: record '${recType?.name}' has no field '${name}' in the C backend`);
+    return field.type;
+  }
+
   function localCName(ctx, name, what) {
     const b = ctx.locals.get(name);
     if (!b) throw new Error(`codegen: ${what} '${name}' has no C lowering in this position`);
@@ -610,7 +635,13 @@ export function compileC(ast, options = {}) {
         const args = (node.args || []).map((arg) => emitExpr(arg, ctx)).join(', ');
         return `eig_fn_${escIdent(node.name)}(${args})`;
       }
-      case 'index': return `${emitExpr(node.obj, ctx)}.v[${emitExpr(node.idx, ctx)}]`;
+      case 'index': {
+        const objType = node.obj?.t;
+        if (!objType || objType.base !== 'array') {
+          throw new Error("codegen: array subscript on a value that is not an array in the C backend");
+        }
+        return `${emitExpr(node.obj, ctx)}.v[${subscript(node.idx, objType.size, emitExpr(node.idx, ctx))}]`;
+      }
       case 'arraylit': {
         const elems = node.elems || [];
         const elemType = node.t?.elem || elems[0]?.t;
@@ -667,7 +698,9 @@ export function compileC(ast, options = {}) {
         // backend does through eig_index_set.
         const id = stmtUniq++;
         const vt = cTypeOfFull(node.e.t, 'assigned value');
-        out.push(`${pad}{ int64_t __es_i_${id} = ${emitExpr(node.idx, ctx)}; ${vt} __es_v_${id} = ${emitExpr(node.e, ctx)}; ${localCName(ctx, node.name, 'index-assignment target')}.v[__es_i_${id}] = __es_v_${id}; }`);
+        const targetType = ctx.locals.get(node.name)?.t;
+        const sub = subscript(node.idx, targetType?.size, `__es_i_${id}`);
+        out.push(`${pad}{ int64_t __es_i_${id} = ${emitExpr(node.idx, ctx)}; ${vt} __es_v_${id} = ${emitExpr(node.e, ctx)}; ${localCName(ctx, node.name, 'index-assignment target')}.v[${sub}] = __es_v_${id}; }`);
         out.push(chargeLine(pad, node, 'element'));
         return;
       }
@@ -680,11 +713,18 @@ export function compileC(ast, options = {}) {
         const vt = cTypeOfFull(node.e.t, 'assigned value');
         const pre = [];
         let place = localCName(ctx, node.name, 'path-assignment target');
+        // The place is assembled left to right, and so is its type: an index
+        // step needs the length of the array it subscripts (docs/ESIR-v0.2.md
+        // §1.33), which is the declared type of the level above it.
+        let atType = ctx.locals.get(node.name)?.t;
         node.path.forEach((step, i) => {
           if (step.k === 'idx') {
             pre.push(`int64_t __es_i_${id}_${i} = ${emitExpr(step.e, ctx)};`);
-            place = `${place}.v[__es_i_${id}_${i}]`;
+            const sub = subscript(step.e, atType?.base === 'array' ? atType.size : null, `__es_i_${id}_${i}`);
+            place = `${place}.v[${sub}]`;
+            atType = atType?.elem;
           } else {
+            atType = fieldTypeOf(atType, step.name);
             place = `${place}.${escIdent(step.name)}`;
           }
         });
@@ -834,6 +874,16 @@ export function compileC(ast, options = {}) {
       lines.push('    return (int64_t)x;');
       lines.push('}');
     }
+    lines.push('');
+  }
+  if (needsIndexCheck) {
+    lines.push('// An index outside the array is a refusal, not a read past the struct:');
+    lines.push('// this backend used to subscript `.v[i]` unchecked, which is undefined');
+    lines.push('// behaviour that printed whatever memory held, while the interpreter');
+    lines.push('// reported a sentence and Rust panicked (docs/ESIR-v0.2.md §1.33,');
+    lines.push('// src/array-bounds.mjs). Constant indices are not checked: they are in');
+    lines.push('// range or the checker refused the program (ES0306).');
+    lines.push(`static int64_t eig_index(int64_t i, int64_t len) { if (i < 0 || i >= len) { fprintf(stderr, "${cString(indexBoundsMessage('%lld', '%lld'))}\\n", (long long)i, (long long)len); exit(1); } return i; }`);
     lines.push('');
   }
   if (intOps.size > 0) {

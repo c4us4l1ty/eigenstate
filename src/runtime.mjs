@@ -5,6 +5,7 @@
 
 import { contractMessage } from './contract.mjs';
 import { intArithmeticMessage, intModuloMessage } from './int-range.mjs';
+import { indexBoundsMessage } from './array-bounds.mjs';
 import { bitsForType } from './thermo.mjs';
 import { headAsInt } from './store.mjs';
 import { NodeMemo } from './node-memo.mjs';
@@ -106,7 +107,10 @@ function checkIndex(array, idx, length) {
     throw new RuntimeError(`array index must be an integer, got ${formatValue(idx)}`);
   }
   if (idx < 0 || idx >= length) {
-    throw new RuntimeError(`index ${idx} is out of bounds for an array of length ${length}`);
+    // The one sentence every engine prints for this (src/array-bounds.mjs,
+    // docs/ESIR-v0.2.md §1.33): it was a panic in Rust and nothing at all — a
+    // read past the struct — in C.
+    throw new RuntimeError(indexBoundsMessage(idx, length));
   }
 }
 
