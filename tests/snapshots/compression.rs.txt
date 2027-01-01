@@ -2,6 +2,15 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// A real-to-int conversion is an `int`: NaN and a magnitude past
+// ±(2^53 - 1) have no int value, so the engines refuse with one sentence
+// rather than saturating differently (src/int-range.mjs, §1.31).
+fn eig_int_floor(x: f64) -> i64 {
+    if x != x { eprintln!("builtin 'floor': the value is NaN, which has no int value"); std::process::exit(1); }
+    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("builtin 'floor': the value is outside the int range ±(2^53 - 1), so it has no int value"); std::process::exit(1); }
+    x as i64
+}
+
 fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
     let hits: usize = stats.iter().map(|s| s.0).sum();
     let misses: usize = stats.iter().map(|s| s.1).sum();
@@ -70,8 +79,8 @@ fn offset_bits_of(window: &'static str) -> i64 {
 
 fn base_symbol(j: i64) -> i64 {
     let mut motif: [i64; 4] = [1i64, 4i64, 9i64, 6i64];
-    let mut grp: i64 = (((eig_mod(j, 16i64) as f64) / (4i64 as f64))).floor() as i64;
-    let mut blk: i64 = eig_mod((((j as f64) / (16i64 as f64))).floor() as i64, 2i64);
+    let mut grp: i64 = eig_int_floor((((eig_mod(j, 16i64) as f64) / (4i64 as f64))).floor());
+    let mut blk: i64 = eig_mod(eig_int_floor((((j as f64) / (16i64 as f64))).floor()), 2i64);
     return eig_mod(((eig_index_get(&motif, eig_mod(j, 4i64)) + (grp * 5i64)) + (blk * 6i64)), 16i64);
 }
 

@@ -493,6 +493,15 @@ pub fn cos(x: f64) -> f64 {
 }
 
 
+// A real-to-int conversion is an `int`: NaN and a magnitude past
+// ±(2^53 - 1) have no int value, so the engines refuse with one sentence
+// rather than saturating differently (src/int-range.mjs, §1.31).
+fn eig_int_floor(x: f64) -> i64 {
+    if x != x { eprintln!("builtin 'floor': the value is NaN, which has no int value"); std::process::exit(1); }
+    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("builtin 'floor': the value is outside the int range ±(2^53 - 1), so it has no int value"); std::process::exit(1); }
+    x as i64
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct State { x: f64, y: f64, vx: f64, vy: f64 }
 
@@ -569,7 +578,7 @@ fn final_state(a: f64, e: f64, omega: f64, m0: f64, t: f64) -> State {
     let mut mu: f64 = mu_earth();
     let mut n: f64 = ((mu / ((a * a) * a))).sqrt();
     let mut m: f64 = (m0 + (n * t));
-    let mut wrapped: f64 = (m - (((((m / (2.0f64 * std::f64::consts::PI))).floor() as i64 as f64) * 2.0f64) * std::f64::consts::PI));
+    let mut wrapped: f64 = (m - (((eig_int_floor(((m / (2.0f64 * std::f64::consts::PI))).floor()) as f64) * 2.0f64) * std::f64::consts::PI));
     let mut ecc_anom: f64 = kepler_eccentric_anomaly(wrapped, e);
     let mut r: f64 = (a * (1.0f64 - (e * eig_fdlibm::cos(ecc_anom))));
     let mut root_mu_a: f64 = ((mu * a)).sqrt();

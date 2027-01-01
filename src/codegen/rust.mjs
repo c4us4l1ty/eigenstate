@@ -22,6 +22,7 @@
 import { dimSamples } from './sampling.mjs';
 import { ESIR_VERSION, buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { contractMessage } from '../contract.mjs';
+import { intRangeMessage } from '../int-range.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
@@ -164,8 +165,14 @@ export function compileRust(ast, options = {}) {
   // The IR walk also covers user transforms and constraints, not just the
   // certified-search expressions below.
   let needsFdlibm = false;
+  // `floor`/`ceil`/`round` are the builtins whose result is an `int`, and an
+  // `int` has a range and one zero; each used name gets the conversion helper
+  // below (docs/ESIR-v0.2.md §1.31).
+  const intBuiltins = new Set();
   walkIr(module, (node) => {
-    if (node.k === 'builtin' && ['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
+    if (node.k !== 'builtin') return;
+    if (['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
+    if (['floor', 'ceil', 'round'].includes(node.name)) intBuiltins.add(node.name);
   });
   if (measurePerConfig && searches.some((search) => search.strategy === 'certify')) {
     throw new Error('codegen: measurePerConfig is available only for grid and subsample searches; certified searches have no configuration timing record');
@@ -340,6 +347,32 @@ export function compileRust(ast, options = {}) {
     lines.push(FDLIBM_RUST);
     lines.push('');
   }
+  if (intBuiltins.size > 0) {
+    lines.push('// A real-to-int conversion is an `int`: NaN and a magnitude past');
+    lines.push('// ±(2^53 - 1) have no int value, so the engines refuse with one sentence');
+    lines.push('// rather than saturating differently (src/int-range.mjs, §1.31).');
+    if (intBuiltins.has('round')) {
+      lines.push('fn eig_round(x: f64) -> f64 {');
+      lines.push('    // The nearest integer, ties toward +inf — the interpreter\'s `Math.round`.');
+      lines.push('    // Not `f64::round` (ties away from zero) and not `(x + 0.5).floor()`');
+      lines.push('    // (`0.49999999999999994 + 0.5` rounds up to 1). `x - f` is exact: the');
+      lines.push('    // fractional part of a double is a double.');
+      lines.push('    if !x.is_finite() { return x; }');
+      lines.push('    let f = x.floor();');
+      lines.push('    let d = x - f;');
+      lines.push('    if d >= 0.5 { f + 1.0 } else { f }');
+      lines.push('}');
+    }
+    for (const name of ['floor', 'ceil', 'round']) {
+      if (!intBuiltins.has(name)) continue;
+      lines.push(`fn eig_int_${name}(x: f64) -> i64 {`);
+      lines.push(`    if x != x { eprintln!("${escString(intRangeMessage(name, 'nan'))}"); std::process::exit(1); }`);
+      lines.push(`    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("${escString(intRangeMessage(name, 'range'))}"); std::process::exit(1); }`);
+      lines.push('    x as i64');
+      lines.push('}');
+    }
+    lines.push('');
+  }
   if (anyNativeReuse) {
     lines.push('fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {');
     lines.push('    let hits: usize = stats.iter().map(|s| s.0).sum();');
@@ -495,9 +528,14 @@ export function compileRust(ast, options = {}) {
       case 'abs': return `(${args[0]}).abs()`;
       case 'min': return `(${args[0]}).min(${args[1]})`;
       case 'max': return `(${args[0]}).max(${args[1]})`;
-      case 'floor': case 'ceil': case 'round': {
+      case 'floor': case 'ceil': {
         const inner = node.argTypes[0]?.base === 'int' ? `(${args[0]} as f64)` : `(${args[0]})`;
-        return `${inner}.${name}() as i64`;
+        return `eig_int_${name}(${inner}.${name}())`;
+      }
+      case 'round': {
+        // The rule, not the library: `f64::round` rounds a half away from zero.
+        const inner = node.argTypes[0]?.base === 'int' ? `(${args[0]} as f64)` : `(${args[0]})`;
+        return `eig_int_round(eig_round(${inner}))`;
       }
       case 'sqrt': return `(${args[0]}).sqrt()`;
       case 'pow': {

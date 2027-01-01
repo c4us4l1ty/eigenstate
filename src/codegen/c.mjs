@@ -43,6 +43,7 @@ import { buildEsir, assertCheckedAst, assertCheckedIr } from '../esir.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { dimSamples } from './sampling.mjs';
 import { contractMessage } from '../contract.mjs';
+import { intRangeMessage } from '../int-range.mjs';
 import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget, budgetMessage } from '../budget.mjs';
 import { certifyPrelude, emitCertifySearch, ivExpr } from './c_certify.mjs';
@@ -157,8 +158,14 @@ export function compileC(ast, options = {}) {
   // translated to C, so a program that calls one of the four computes the
   // interpreter's number rather than the host's (docs/ESIR-v0.2.md §1.29).
   let needsFdlibm = false;
+  // The builtins whose result is an `int` (docs/ESIR-v0.2.md §1.31): each used
+  // name gets the conversion helper emitted below, so a program that never calls
+  // one carries nothing.
+  const intBuiltins = new Set();
   walkIr(m, (node) => {
-    if (node && node.k === 'builtin' && ['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
+    if (!node || node.k !== 'builtin') return;
+    if (['exp', 'log', 'sin', 'cos'].includes(node.name)) needsFdlibm = true;
+    if (['floor', 'ceil', 'round'].includes(node.name)) intBuiltins.add(node.name);
   });
   // Stores (docs/ESIR-v0.2.md §1.23): the chain rule from `src/store.mjs`, emitted
   // only for a program that declares one. The seed expressions are evaluated by
@@ -508,8 +515,12 @@ export function compileC(ast, options = {}) {
       case 'min': return at === 'int' ? `eig_imin(${a()}, ${b()})` : `eig_min(${a()}, ${b()})`;
       case 'max': return at === 'int' ? `eig_imax(${a()}, ${b()})` : `eig_max(${a()}, ${b()})`;
       case 'sqrt': return `sqrt(${a()})`;
-      case 'floor': return `((int64_t)floor(${a()}))`;
-      case 'ceil': return `((int64_t)ceil(${a()}))`;
+      case 'floor': return `eig_int_floor(floor(${a()}))`;
+      case 'ceil': return `eig_int_ceil(ceil(${a()}))`;
+      // `round` is the interpreter's `Math.round` (ties toward +inf), not
+      // libm's `round` (ties away from zero), and its result is an int like the
+      // two above (docs/ESIR-v0.2.md §1.31).
+      case 'round': return `eig_int_round(eig_round(${a()}))`;
       case 'sin': return `eig_fd_sin(${a()})`;
       case 'cos': return `eig_fd_cos(${a()})`;
       case 'exp': return `eig_fd_exp(${a()})`;
@@ -789,6 +800,32 @@ export function compileC(ast, options = {}) {
   lines.push('    for (int i = 0; i < n; i++) acc *= x;');
   lines.push('    return acc;');
   lines.push('}');
+  if (intBuiltins.size > 0) {
+    lines.push('// A real-to-int conversion is an `int`: NaN and a magnitude past');
+    lines.push('// ±(2^53 - 1) have no int value, and C\'s cast is undefined behaviour');
+    lines.push('// there while Rust\'s saturates — so both refuse with one sentence');
+    lines.push('// instead (src/int-range.mjs, docs/ESIR-v0.2.md §1.31).');
+    if (intBuiltins.has('round')) {
+      lines.push('static double eig_round(double x) {');
+      lines.push('    // The nearest integer, ties toward +inf — the interpreter\'s `Math.round`.');
+      lines.push('    // Not libm\'s `round` (ties away from zero) and not `floor(x + 0.5)`');
+      lines.push('    // (`0.49999999999999994 + 0.5` rounds up to 1). `x - f` is exact.');
+      lines.push('    if (!isfinite(x)) return x;');
+      lines.push('    double f = floor(x);');
+      lines.push('    double d = x - f;');
+      lines.push('    return d >= 0.5 ? f + 1.0 : f;');
+      lines.push('}');
+    }
+    for (const name of ['floor', 'ceil', 'round']) {
+      if (!intBuiltins.has(name)) continue;
+      lines.push(`static int64_t eig_int_${name}(double x) {`);
+      lines.push(`    if (x != x) { fprintf(stderr, "%s\\n", "${cString(intRangeMessage(name, 'nan'))}"); exit(1); }`);
+      lines.push(`    if (!(x >= -9007199254740991.0 && x <= 9007199254740991.0)) { fprintf(stderr, "%s\\n", "${cString(intRangeMessage(name, 'range'))}"); exit(1); }`);
+      lines.push('    return (int64_t)x;');
+      lines.push('}');
+    }
+    lines.push('');
+  }
   // JSON numbers: `Number::toString`, the rule `JSON.stringify` uses, which is
   // the rule the interpreter's record has always followed (docs/ESIR-v0.2.md
   // §1.28). It is not `%.17g` — that prints the exact value (`9.9999999999999995e-07`

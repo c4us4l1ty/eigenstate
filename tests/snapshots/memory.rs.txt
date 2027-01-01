@@ -2,6 +2,15 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// A real-to-int conversion is an `int`: NaN and a magnitude past
+// ±(2^53 - 1) have no int value, so the engines refuse with one sentence
+// rather than saturating differently (src/int-range.mjs, §1.31).
+fn eig_int_floor(x: f64) -> i64 {
+    if x != x { eprintln!("builtin 'floor': the value is NaN, which has no int value"); std::process::exit(1); }
+    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("builtin 'floor': the value is outside the int range ±(2^53 - 1), so it has no int value"); std::process::exit(1); }
+    x as i64
+}
+
 #[derive(Debug, Clone)]
 struct EigSpace_locality { tile: &'static str, order: &'static str }
 
@@ -68,9 +77,9 @@ fn fresh_cache() -> [i64; 129] {
 
 fn touch(st0: [i64; 129], addr: i64) -> [i64; 129] {
     let mut st: [i64; 129] = st0;
-    let mut line: i64 = (((addr as f64) / (4i64 as f64))).floor() as i64;
+    let mut line: i64 = eig_int_floor((((addr as f64) / (4i64 as f64))).floor());
     let mut set: i64 = eig_mod(line, 16i64);
-    let mut tag: i64 = (((line as f64) / (16i64 as f64))).floor() as i64;
+    let mut tag: i64 = eig_int_floor((((line as f64) / (16i64 as f64))).floor());
     if ((eig_index_get(&st, (64i64 + set)) == 1i64) && (eig_index_get(&st, set) == tag)) {
         return st;
     }

@@ -134,7 +134,6 @@ profile reads and the transcendentals are refused per reason by
 | Name | Sentence a compile prints |
 |---|---|
 | `push` | builtin 'push' |
-| `round` | builtin 'round' (the C backend lowers floor and ceil only) |
 
 ### C: refused search strategies
 

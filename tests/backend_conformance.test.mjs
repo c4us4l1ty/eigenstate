@@ -19,6 +19,7 @@ import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { BACKENDS as BACKEND_DESCRIPTORS } from '../src/codegen/backend.mjs';
 import { backendRefusals } from '../src/esir.mjs';
+import { intRangeMessage } from '../src/int-range.mjs';
 import { nonCanonicalNumbers } from './record_text.mjs';
 
 const workDir = mkdtempSync(join(tmpdir(), 'es-conformance-'));
@@ -191,6 +192,20 @@ const VALUE_PROGRAMS = {
   // (docs/ESIR-v0.2.md §1.30). The C backend refused it by name until this row
   // existed, which made the same program admissible on two engines and not the
   // third.
+  // An `int` is an integer with one range and one zero (docs/ESIR-v0.2.md
+  // §1.31): the three builtins that return one have to agree on the tie rule,
+  // on `-0` and on what has no int value.
+  'the int-typed builtins, at their edges': `
+    fn main {
+        print round(0.5)
+        print round(0.0 - 0.5)
+        print round(0.0 - 1.5)
+        print round(0.49999999999999994)
+        print ceil(0.0 - 0.5)
+        print floor(0.0 - 0.0)
+        print floor(9007199254740991.0)
+        print round(4503599627370495.5)
+    }`,
   'a task in every position a function can take': `
     record Point { x: real, y: real }
     capability net { connect(url) }
@@ -342,6 +357,32 @@ for (const backend of BACKENDS) {
       assert.deepEqual(nonCanonicalNumbers(line), [],
         `${backend.name}: the record spells a number differently from JSON.stringify`);
     }
+  });
+}
+
+// A result with no int value is a runtime failure, not a value, and it has to be
+// the same failure everywhere: NaN and anything past ±(2^53 - 1) have no `int`
+// (docs/ESIR-v0.2.md §1.31). Rust's `as i64` would saturate and C's cast is
+// undefined behaviour, so "what does a conversion do when it cannot" is exactly
+// the kind of question a backend can answer differently and quietly.
+const NO_INT_PROGRAM = `fn main { print 0 print floor(0.0 / 0.0) }`;
+
+for (const backend of BACKENDS) {
+  test(`conformance (${backend.name}): a result with no int value is refused by name`, () => {
+    assert.ok(backend.available(), `${backend.name}: no toolchain, so the obligation cannot be checked`);
+    const name = `${backend.name}-noint-${counter++}`;
+    const ast = parse(NO_INT_PROGRAM);
+    const cSrc = backend.emit(ast, { source: `${name}.es`, resolution: 8 });
+    const { binary } = backend.build(cSrc, join(workDir, name));
+    let out;
+    try {
+      out = { status: 0, stdout: execFileSync(binary, { encoding: 'utf8' }), stderr: '' };
+    } catch (e) {
+      out = { status: e.status, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
+    }
+    assert.equal(out.status, 1, `${backend.name}: the run must fail`);
+    assert.equal(out.stdout.trim(), '0', `${backend.name}: nothing after the refusal`);
+    assert.equal(out.stderr.trim(), intRangeMessage('floor', 'nan'), `${backend.name}: the sentence`);
   });
 }
 

@@ -390,8 +390,11 @@ export const BACKEND_SUPPORT = Object.freeze({
     // the C record omitting `inert` crashed that printer.
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({
+      // `round` left this row on 2026-12-30 (docs/ESIR-v0.2.md §1.31): the C
+      // backend emits the interpreter's rule — nearest integer, ties toward
+      // +inf — rather than libm's, which ties away from zero, so it lowers now
+      // and the sentence it used to print is gone with it.
       push: "builtin 'push'",
-      round: "builtin 'round' (the C backend lowers floor and ceil only)",
     }),
     refusedStrategies: Object.freeze({
       // `subsample` left this row on 2026-12-30: the C backend draws the same

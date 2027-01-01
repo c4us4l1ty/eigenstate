@@ -2,6 +2,15 @@
 // Source: <scrubbed>
 #![allow(dead_code, unused_mut, unreachable_code, non_upper_case_globals)]
 
+// A real-to-int conversion is an `int`: NaN and a magnitude past
+// ±(2^53 - 1) have no int value, so the engines refuse with one sentence
+// rather than saturating differently (src/int-range.mjs, §1.31).
+fn eig_int_floor(x: f64) -> i64 {
+    if x != x { eprintln!("builtin 'floor': the value is NaN, which has no int value"); std::process::exit(1); }
+    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("builtin 'floor': the value is outside the int range ±(2^53 - 1), so it has no int value"); std::process::exit(1); }
+    x as i64
+}
+
 fn eig_reuse_json(enabled: bool, names: &[&str], stats: &[(usize, usize)]) -> String {
     let hits: usize = stats.iter().map(|s| s.0).sum();
     let misses: usize = stats.iter().map(|s| s.1).sum();
@@ -59,9 +68,9 @@ fn xor32(a: i64, b: i64) -> i64 {
         eig_thermo_charge(3, 64u64);
         out = (out + (bit * place));
         eig_thermo_charge(0, 64u64);
-        x = (((x as f64) / (2i64 as f64))).floor() as i64;
+        x = eig_int_floor((((x as f64) / (2i64 as f64))).floor());
         eig_thermo_charge(0, 64u64);
-        y = (((y as f64) / (2i64 as f64))).floor() as i64;
+        y = eig_int_floor((((y as f64) / (2i64 as f64))).floor());
         eig_thermo_charge(0, 64u64);
         place = (place * 2i64);
         eig_thermo_charge(0, 64u64);
@@ -78,7 +87,7 @@ fn popcount32(v0: i64) -> i64 {
     while (i < 32i64) {
         count = (count + eig_mod(v, 2i64));
         eig_thermo_charge(0, 64u64);
-        v = (((v as f64) / (2i64 as f64))).floor() as i64;
+        v = eig_int_floor((((v as f64) / (2i64 as f64))).floor());
         eig_thermo_charge(0, 64u64);
         i = (i + 1i64);
         eig_thermo_charge(0, 64u64);
@@ -105,18 +114,18 @@ fn round_key(i: i64) -> i64 {
 fn fval(r16: i64, kr: i64, fmode: &'static str) -> i64 {
     let mut x: i64 = eig_mod(((r16 * 251i64) + kr), 65536i64);
     if (fmode == "heavy") {
-        x = xor32(x, (((x as f64) / (256i64 as f64))).floor() as i64);
+        x = xor32(x, eig_int_floor((((x as f64) / (256i64 as f64))).floor()));
         eig_thermo_charge(0, 64u64);
         x = eig_mod((x * 40503i64), 65536i64);
         eig_thermo_charge(0, 64u64);
-        x = xor32(x, (((x as f64) / (256i64 as f64))).floor() as i64);
+        x = xor32(x, eig_int_floor((((x as f64) / (256i64 as f64))).floor()));
         eig_thermo_charge(0, 64u64);
     }
     return x;
 }
 
 fn encrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
-    let mut l: i64 = (((packed as f64) / (65536i64 as f64))).floor() as i64;
+    let mut l: i64 = eig_int_floor((((packed as f64) / (65536i64 as f64))).floor());
     let mut r: i64 = eig_mod(packed, 65536i64);
     let mut i: i64 = 0i64;
     while (i < rounds) {
@@ -133,7 +142,7 @@ fn encrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
 }
 
 fn decrypt(packed: i64, rounds: i64, fmode: &'static str) -> i64 {
-    let mut l: i64 = (((packed as f64) / (65536i64 as f64))).floor() as i64;
+    let mut l: i64 = eig_int_floor((((packed as f64) / (65536i64 as f64))).floor());
     let mut r: i64 = eig_mod(packed, 65536i64);
     let mut i: i64 = (rounds - 1i64);
     while (i >= 0i64) {
@@ -157,7 +166,7 @@ fn plaintext() -> i64 {
 
 fn flip_bit(packed: i64, b: i64) -> i64 {
     let mut d: i64 = pow2(b);
-    if (eig_mod((((packed as f64) / (d as f64))).floor() as i64, 2i64) == 1i64) {
+    if (eig_mod(eig_int_floor((((packed as f64) / (d as f64))).floor()), 2i64) == 1i64) {
         return (packed - d);
     }
     return (packed + d);

@@ -493,6 +493,15 @@ pub fn cos(x: f64) -> f64 {
 }
 
 
+// A real-to-int conversion is an `int`: NaN and a magnitude past
+// ±(2^53 - 1) have no int value, so the engines refuse with one sentence
+// rather than saturating differently (src/int-range.mjs, §1.31).
+fn eig_int_floor(x: f64) -> i64 {
+    if x != x { eprintln!("builtin 'floor': the value is NaN, which has no int value"); std::process::exit(1); }
+    if !(x >= -9007199254740991.0 && x <= 9007199254740991.0) { eprintln!("builtin 'floor': the value is outside the int range ±(2^53 - 1), so it has no int value"); std::process::exit(1); }
+    x as i64
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Traversal { work: i64, total: f64, margin: f64 }
 
@@ -526,7 +535,7 @@ fn px(i: i64) -> f64 {
 }
 
 fn py(i: i64) -> f64 {
-    return ((0.5f64 + ((((i as f64) / (6i64 as f64))).floor() as i64 as f64)) + (0.25f64 * eig_fdlibm::cos((1.618034f64 * (i as f64)))));
+    return ((0.5f64 + (eig_int_floor((((i as f64) / (6i64 as f64))).floor()) as f64)) + (0.25f64 * eig_fdlibm::cos((1.618034f64 * (i as f64)))));
 }
 
 fn kernel(r2: f64) -> f64 {
@@ -570,9 +579,9 @@ fn zero_ints_37() -> [i64; 37] {
 
 fn box_distance(ci: i64, cj: i64, cells: i64, s: f64) -> f64 {
     let mut ax: f64 = ((eig_mod(ci, cells) as f64) * s);
-    let mut ay: f64 = (((((ci as f64) / (cells as f64))).floor() as i64 as f64) * s);
+    let mut ay: f64 = ((eig_int_floor((((ci as f64) / (cells as f64))).floor()) as f64) * s);
     let mut bx: f64 = ((eig_mod(cj, cells) as f64) * s);
-    let mut by: f64 = (((((cj as f64) / (cells as f64))).floor() as i64 as f64) * s);
+    let mut by: f64 = ((eig_int_floor((((cj as f64) / (cells as f64))).floor()) as f64) * s);
     let mut dx: f64 = (0.0f64).max(((ax - (bx + s))).max((bx - (ax + s))));
     let mut dy: f64 = (0.0f64).max(((ay - (by + s))).max((by - (ay + s))));
     return (((dx * dx) + (dy * dy))).sqrt();
@@ -589,9 +598,9 @@ fn traverse(cells: i64) -> Traversal {
     let mut work: i64 = 0i64;
     let mut i: i64 = 0i64;
     while (i < 36i64) {
-        let mut gx: i64 = ((px(i) / s)).floor() as i64;
+        let mut gx: i64 = eig_int_floor(((px(i) / s)).floor());
         eig_thermo_charge(3, 64u64);
-        let mut gy: i64 = ((py(i) / s)).floor() as i64;
+        let mut gy: i64 = eig_int_floor(((py(i) / s)).floor());
         eig_thermo_charge(3, 64u64);
         { let __es_i = i; let __es_v = ((gy * cells) + gx); eig_index_set(&mut cell_of, __es_i, __es_v); }
         eig_thermo_charge(1, 64u64);
