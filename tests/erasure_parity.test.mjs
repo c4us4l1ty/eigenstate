@@ -151,6 +151,27 @@ fn main {
     sites: { rebind: 0, element: 1, field: 3, loop_let: 0, unaccounted: 0 },
   },
   {
+    name: 'array_iteration',
+    // A `for x in xs` over an array of records: the iteration binding itself is
+    // free (a fresh copy per iteration destroys nothing), but a field write on
+    // that copy destroys the copy's previous field and a `let` in the body runs
+    // again on the same storage. Three iterations, so three of each — and the
+    // three engines must agree, because none of them can tell a fresh copy from a
+    // used one (docs/ESIR-v0.2.md §1.26).
+    src: `record C { q: int }
+fn main {
+  let cs: [C; 3] = [C { q: 1 }, C { q: 2 }, C { q: 3 }]
+  for c in cs {
+    c.q = c.q + 1
+    let twice: int = c.q * 2
+    print twice
+  }
+  print cs[0].q
+}`,
+    bits: 3 * 64 + 3 * 64,
+    sites: { rebind: 0, element: 0, field: 3, loop_let: 3, unaccounted: 0 },
+  },
+  {
     name: 'for_loop_let',
     // The `for` lowering is a different code path in both emitters; the loop
     // body's `let` must still be charged once per iteration. `0..4` is five

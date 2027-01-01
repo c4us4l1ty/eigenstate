@@ -455,9 +455,18 @@ export async function evalStmt(node, env, services, rt) {
     }
 
     case 'For': {
-      const iter = await evalExpr(node.iter, env, services, rt);
+      // The sequence is taken once, before the first iteration, and iterated as
+      // a value: an array `for` walks a copy, so a body that writes to the array
+      // changes the array and not the walk (the emitted engines copy the same
+      // way — without this the interpreter printed the *new* element where both
+      // binaries printed the old one). A range is already materialised from
+      // bounds evaluated once, which is the same rule.
+      const iter = copyValue(await evalExpr(node.iter, env, services, rt));
       for (const item of iter) {
-        env[node.name] = item;
+        // A `for x in xs` binds an element by value: the element is a copy, so a
+        // write to `x` in the body cannot reach the array it came from. Range
+        // iteration binds an int, for which the copy is the identity.
+        env[node.name] = copyValue(item);
         rt.thermo.loopDepth += 1;
         try {
           for (const s of node.body) await evalStmt(s, env, services, rt);

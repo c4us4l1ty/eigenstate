@@ -719,7 +719,11 @@ journal needs a second *named* verifier alongside `orbital-elements`.
   record's), was added with path assignment (docs/ESIR-v0.2.md §1.25): the
   interpreter, the Rust emitter and the C emitter each charge it, and the parity
   corpus carries a row that writes a field twice through an element and once on
-  a plain record while writing one nested-array element.
+  a plain record while writing one nested-array element. Array iteration
+  (docs/ESIR-v0.2.md §1.26) charges the *body*, not the walk: the iteration
+  binding is a fresh copy and destroys nothing, so `for x in xs` adds no site of
+  its own, while a `let` inside it is `loop_let` and a field write on the copy is
+  `field`, once per iteration, in every engine (parity row: 3 + 3, 384 bits).
   That sweep is what found the interpreter's own bug: `callFn` carried the
   caller's loop depth into the callee, so every `let` in a function called from
   a loop was charged as a loop-local destruction although each call has a fresh

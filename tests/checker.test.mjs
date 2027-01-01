@@ -331,10 +331,15 @@ test('checker: a literal zero divisor is refused', () => {
   bad(`fn main { print 5 % 0 }`, /operator '%': divisor is zero/);
 });
 
-test('checker: an integer literal too large for i64 is real, not int', () => {
-  // It used to be typed int and printed different digits in each engine.
+test('checker: an integer literal no engine can hold exactly is real, not int', () => {
+  // It used to be typed int and printed different digits in each engine. The rule
+  // was "fits in i64", which is not the range that matters: the interpreter's int
+  // is an IEEE double, so the two engines disagree above 2^53 — found while
+  // writing the array-print corpus (docs/ESIR-v0.2.md §1.26).
   ok(`fn main { print 1000000000000000000000 }`);
-  bad(`fn f() -> int { return 1000000000000000000000 }`, /expected int/);
+  bad(`fn f() -> int { return 1000000000000000000000 }`, /exact integer range/);
+  ok(`fn main { print 9007199254740991 }`);
+  bad(`fn main { let x: int = 9007199254740992 }`, /exact integer range/);
 });
 
 test('checker: real literals are real by spelling, not by value', () => {

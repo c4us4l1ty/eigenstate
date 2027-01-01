@@ -37,6 +37,9 @@ export const SHAPES = [
   // Path assignment: writes into a field of an element, into a nested array, and
   // through a callee's copy of an array of records.
   'path_writes',
+  // The container surface: printing arrays (one text contract across the three
+  // engines), `len` (folded for arrays, bytes for strings), and `for x in xs`.
+  'array_surface',
 ];
 
 /** Generate one program from a seed. */
@@ -65,6 +68,7 @@ export function generate(seed) {
     case 'arrays_nested': return generateArrayNested(rnd, pick, int, seed);
     case 'copies': return generateCopies(rnd, pick, int, seed);
     case 'path_writes': return generatePathWrites(rnd, pick, int, seed);
+    case 'array_surface': return generateArraySurface(rnd, pick, int, seed);
     case 'store': return generateStore(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -238,6 +242,42 @@ fn main {
     print text
     print echo
     print shift(a, 0.5).y
+}
+`,
+  };
+}
+
+function generateArraySurface(rnd, pick, int, seed) {
+  const a = int(1, 9);
+  const b = int(1, 9);
+  const c = int(1, 9);
+  // Values chosen so a formatter has to work: an exact small real, a fraction that
+  // does not round-trip in decimal, and a negative.
+  return {
+    shape: 'array_surface',
+    expect: null,
+    src: `${header(seed, 'array_surface')}record Sample { q: int, r: real }
+
+fn main {
+    let xs: [int; 3] = [${a}, ${b}, ${c}]
+    let rs: [real; 3] = [${a}.5, 1.0 / 3.0, -${b}.25]
+    let bs: [bool; 2] = [true, false]
+    print xs
+    print rs
+    print bs
+    print len(xs)
+    print len("seed ${seed}")
+    let sum: int = 0
+    for v in xs {
+        sum = sum + v
+        print v
+    }
+    print sum
+    let table: [[int; 2]; 2] = [[${a}, ${b}], [${c}, 1]]
+    for row in table { print row }
+    let ss: [Sample; 2] = [Sample { q: ${a}, r: 1.5 }, Sample { q: ${b}, r: 2.5 }]
+    for smp in ss { smp.q = smp.q + 1 print smp.q }
+    print ss[0].q
 }
 `,
   };

@@ -232,8 +232,16 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         };
       case 'While':
         return { k: 'while', test: expr(node.test), body: block(node.body) };
-      case 'For':
-        return { k: 'for', name: node.name, iter: expr(node.iter), body: block(node.body) };
+      case 'For': {
+        // A range keeps the v0.2 encoding byte for byte. Iterating a fixed array
+        // is a new fact — bind one *element*, by value, per iteration — and it is
+        // added as fields rather than a new node so no existing digest moves.
+        const base = { k: 'for', name: node.name, iter: expr(node.iter), body: block(node.body) };
+        if (node.iter._type?.base === 'array') {
+          return { ...base, over: 'array', elem: typeToEsir(node.iter._type.elem) };
+        }
+        return base;
+      }
       // A search written inside a function body: a statement that runs a
       // solver when the function runs. It lowers so the IR describes it (and so
       // `check` does not crash on a documented construct); the native backend

@@ -866,7 +866,9 @@ Fixed arrays arrived with three new facts and one deletion:
   is that `index` now has a lowering instead of a refusal. A write that goes
   deeper than one index — any path with a field step or two indices — is
   `pathassign`, added by §1.25; the single-index form above is kept unchanged
-  on purpose, so the programs that existed before it keep their digest.
+  on purpose, so the programs that existed before it keep their digest. A `for`
+  over an array carries `over:'array'` and its element type (§1.26) rather than a
+  new statement kind, and a range `for` keeps its original shape.
 - **`index` left the refusal table, and nothing replaced it.** The native
   backend lowers both node kinds. Slice 1 then refused *element types* at check
   time (`records and strings have clone semantics the native backend does not
@@ -943,7 +945,9 @@ record element *field write* syntax (`cs[0].v = 1.0` was a parse error), so the
 aggregate element surface was: whole-element writes, reads through field access,
 and copies at the three boundaries. The first of those two limits is gone —
 §1.25 added the path write this section had to work around — and the second
-stands: the copy is a value semantic, not a performance claim. And the clone is a value
+stands: the copy is a value semantic, not a performance claim. §1.26 then closed
+this section's list of deliberate absences: `print xs`, `len(xs)` and
+`for x in xs` all lower in the three engines, under one text contract. And the clone is a value
 semantic, not a performance claim: an array of records copied into a loop body
 copies, exactly as the interpreter does, and no escape analysis was attempted.
 
@@ -1447,6 +1451,88 @@ witness still has nothing aggregate to transpose. The write is a value write,
 not an optimization: no escape analysis was attempted, and a record copied into
 a loop body is copied, exactly as the interpreter copies it.
 
+### 1.26 The container surface: one text form, a folded length, an iteration that is a value
+
+`print xs`, `len(xs)` and `for x in xs` were the three absences §1.16 recorded as
+deliberate, and the reason they were one slice is that each is a claim about
+*agreement* rather than about syntax: two engines that print the same table
+differently, or count its length differently, are worse than one engine that
+refuses to print it.
+
+**A text contract, written down before the code.** An array of scalars prints
+`[a, b, c]`, and each element is printed by exactly the routine that prints that
+scalar — the interpreter's `formatValue`, Rust's `Display`, C's `eig_print_*`
+(which was already written to match the other two down to positional notation and
+shortest round-trip). The container adds brackets and `", "` and no number
+formatting of its own. That is why the corpus is made of the values where a
+second formatter would diverge: `[0.1 + 0.2, 1/3, 2]` prints
+`[0.30000000000000004, 0.3333333333333333, 2]` and `[1e-7, 1e21, -0]` prints
+`[0.0000001, 1000000000000000000000, -0]` identically in all three engines.
+Refused by name: a record (`print its fields`), and an array whose elements are
+records or arrays (`iterate with 'for x in xs' and print each element`) — the
+interpreter would have said `[object Object]` and Rust its `Debug` form, which is
+exactly the divergence the contract exists to prevent.
+
+**A length that is in the type is folded, not called.** `len(xs)` becomes the
+integer in `[T; N]` at check time. This is not an optimization: it is what makes
+the three engines agree by construction, keeps the interval arithmetic out of the
+builtin business when a constraint mentions a table's length, and makes the IR of
+a `len` program a `num` node — asserted in `tests/array_surface.test.mjs` by
+looking at the IR rather than trusting the emitters. `len(s)` on a string is a
+runtime fact and stays a `builtin`; it counts **UTF-8 bytes** in every engine, so
+the interpreter's `Buffer.byteLength` replaced `.length` and `len("héllo")` is 6
+everywhere instead of 5 in one engine.
+
+**An iteration is a value, twice over.** `for x in xs` binds one *element* per
+iteration, by value, and walks a *snapshot* of the array taken before the first
+iteration. Both halves were real defects in the interpreter and neither showed up
+in a program that only reads: it walked the live JS array, so a body that wrote
+`xs[2] = 99` printed `99` on the third iteration where both compiled engines
+printed the element the loop started with, and the loop variable was a reference
+into the array, so `p.x = 100` on an element reached the table. The interpreter
+now copies the sequence once (`copyValue` over the iterable) and copies each
+element; the emitted Rust moves each element out of a temporary and the emitted C
+copies the struct. `tests/array_surface.test.mjs` holds the three engines to
+`1, 2, 3, 99` and to `ps[0].x == 1` after the body wrote 100.
+
+**The IR gains facts, not nodes.** A range `for` keeps the v0.2 encoding byte for
+byte (`{k:'for', name, iter, body}`); an array `for` adds `over:'array'` and the
+element type, because the emitters must bind a value rather than advance an
+integer. A test asserts the range form has no extra keys, so the promise is
+checked rather than intended.
+
+**A bug the corpus found on the way.** `9223372036854775807` was typed `int`
+because it fits in i64 — but the interpreter's `int` is a double, so it printed
+`9223372036854776000` while rustc refused the native build (E0308, an `f64`
+literal where `i64` was expected). The rule is now the range every engine shares:
+an integer literal that is not a safe integer is typed `real` (and prints the
+double it is, identically in all three engines), and binding it to an `int` is
+refused with ±2^53 spelled out. Found by writing the corpus for this section, not
+by a user.
+
+**Erasure accounting is unchanged, and that is the claim.** Iterating neither
+erases nor is free: the iteration binding itself destroys nothing (a fresh copy),
+while a `let` in the body is `loop_let` and a field write on the copy is `field`,
+once per iteration, in all three engines. The new
+`tests/erasure_parity.test.mjs` row is three field writes and three loop-local
+`let`s — 384 bits — with the same per-site counts from the interpreter, the Rust
+binary and the C binary.
+
+**Evidence it ships with.** `tests/array_surface.test.mjs` (seven tests: the text
+corpus over ints/reals/dimensioned reals/bools/strings/enums, the IR fold and the
+IR fact, the two value-semantics claims, the accounting, the five refusals, and
+the literal range); a new generator shape `array_surface` so seeded programs
+print arrays under the differential suite; `examples/table_scan.es`, a workload
+that prints a table, folds its length, means it, walks rows of a nested array and
+prints the fields of records — twelve lines and `512 bits / 8 rebinds`,
+byte-identical in all three engines.
+
+**What this does not claim.** The format is not JSON and not stable as a data
+interchange: `[ab, c d]` has no quoting, because a string's agreed form is its
+raw text. There is still no printing of a record or of an array of aggregates,
+no `push`, and no jagged array. And nothing here makes printing cheap — it makes
+it *the same* in three engines, which is the only property the contract claims.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -1504,7 +1590,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 769 tests, native parity included
+npm test                                  # 777 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -1524,7 +1610,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **769/769 tests**, 200 fuzz
+Measured on this machine at the time of writing: **777/777 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

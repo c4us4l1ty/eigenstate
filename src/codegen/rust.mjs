@@ -440,7 +440,16 @@ export function compileRust(ast, options = {}) {
       }
       case 'sin': case 'cos': case 'exp': case 'log':
         return `eig_fdlibm::${name}(${args[0]})`;
-      case 'print': return `{ let __es_p = ${args[0]}; println!("{}", __es_p); __es_p }`;
+      case 'len':
+        // Only a string reaches here: an array's length is folded into a number
+        // by the checker (it is in the type), so `len` on an array is never a call
+        // in the IR. Bytes, matching the interpreter and `strlen` in C.
+        return `(${args[0]}).len() as i64`;
+      case 'print':
+        if (node.argTypes?.[0]?.base === 'array') {
+          return `{ let __es_p = ${args[0]}; eig_print_array(&__es_p); __es_p }`;
+        }
+        return `{ let __es_p = ${args[0]}; println!("{}", __es_p); __es_p }`;
       default:
         throw new Error(`codegen: builtin '${name}' has no native lowering`);
     }
@@ -570,6 +579,9 @@ export function compileRust(ast, options = {}) {
       // is discarded, exactly as the interpreter discards the statement's value.
       case 'replay': return `${pad}let _ = eig_store_replay("${escString(node.store)}");`;
       case 'print': {
+        if (node.e.t?.base === 'array') {
+          return `${pad}{ let __es_p = ${expr(node.e)}; eig_print_array(&__es_p); }`;
+        }
         // `{:?}` for a record: the interpreter prints the value, and Rust's
         // Display is not implemented for generated structs.
         const fmt = node.t?.base === 'record' ? '{:?}' : '{}';
@@ -597,6 +609,25 @@ export function compileRust(ast, options = {}) {
         return `${pad}while ${expr(node.test)} {\n${body}\n${pad}}`;
       }
       case 'for': {
+        if (node.over === 'array') {
+          // One *element* per iteration, by value: the array is cloned once into a
+          // temporary and the element is moved out of the clone, so a write to the
+          // loop variable in the body cannot reach the original (the interpreter
+          // copies the element for the same reason).
+          const id = uniq++;
+          loopDepth += 1;
+          let inner;
+          try {
+            inner = block(node.body, depth + 2);
+          } finally {
+            loopDepth -= 1;
+          }
+          // `expr` already emits `.clone()` for a non-`Copy` place, so the
+          // temporary owns its own elements; the loop then moves one element out
+          // of that temporary per iteration and the body may write to it.
+          return `${pad}{ let __es_iter_${id} = ${expr(node.iter)};\n` +
+            `${pad}  for mut ${escIdent(node.name)} in __es_iter_${id} {\n${inner}\n${pad}  } }`;
+        }
         if (node.iter.k !== 'range') {
           throw new Error('codegen: for-loop over a non-range value is not supported by the native backend');
         }
@@ -1023,6 +1054,27 @@ export function compileRust(ast, options = {}) {
     if (st.k === 'pathassign' && st.path.some((step) => step.k === 'idx')) return true;
     return kids.some((x) => (x && x.k ? stmtUsesArray([x]) : false));
   });
+  // `print xs` renders `[a, b, c]` with each element through the same Display
+  // the scalar printer uses, so the digits are not a second implementation of
+  // the number format (docs/ESIR-v0.2.md §1.26). Emitted only for programs that
+  // print an array, so every other prelude stays byte-identical.
+  const irUsesArrayPrint = (x) => {
+    if (!x || typeof x !== 'object') return false;
+    if (Array.isArray(x)) return x.some(irUsesArrayPrint);
+    if (x.k === 'print' && (x.e?.t?.base === 'array' || x.argTypes?.[0]?.base === 'array')) return true;
+    return Object.values(x).some(irUsesArrayPrint);
+  };
+  const needsArrayPrint = transforms.some((t) => irUsesArrayPrint(t.body));
+  if (needsArrayPrint) {
+    lines.push('fn eig_print_array<T: std::fmt::Display>(a: &[T]) {');
+    lines.push('    print!("[");');
+    lines.push('    for (i, v) in a.iter().enumerate() {');
+    lines.push('        if i > 0 { print!(", "); }');
+    lines.push('        print!("{}", v);');
+    lines.push('    }');
+    lines.push('    println!("]");');
+    lines.push('}');
+  }
   const needsIndex = transforms.some((t) => stmtUsesArray(t.body));
   if (needsIndex) {
     lines.push('fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {');
