@@ -520,6 +520,21 @@ fn eig_int_mul(a: i64, b: i64) -> i64 {
     a * b
 }
 
+// `min`/`max` are the IEEE 754 `minimum`/`maximum` number operations, which
+// is what the interpreter's `Math.min`/`Math.max` implement: NaN
+// propagates, and -0 is below +0 (docs/ESIR-v0.2.md §1.34). `f64::min`
+// ignores NaN, so it was the other operand and not the rule.
+fn eig_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return a + b; }
+    if a == 0.0 && b == 0.0 { return if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 }; }
+    if a < b { a } else { b }
+}
+fn eig_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return a + b; }
+    if a == 0.0 && b == 0.0 { return if a.is_sign_negative() && b.is_sign_negative() { -0.0 } else { 0.0 }; }
+    if a > b { a } else { b }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Traversal { work: i64, total: f64, margin: f64 }
 
@@ -600,8 +615,8 @@ fn box_distance(ci: i64, cj: i64, cells: i64, s: f64) -> f64 {
     let mut ay: f64 = ((eig_int_floor((((ci as f64) / (cells as f64))).floor()) as f64) * s);
     let mut bx: f64 = ((eig_mod(cj, cells) as f64) * s);
     let mut by: f64 = ((eig_int_floor((((cj as f64) / (cells as f64))).floor()) as f64) * s);
-    let mut dx: f64 = (0.0f64).max(((ax - (bx + s))).max((bx - (ax + s))));
-    let mut dy: f64 = (0.0f64).max(((ay - (by + s))).max((by - (ay + s))));
+    let mut dx: f64 = eig_max(0.0f64, eig_max((ax - (bx + s)), (bx - (ax + s))));
+    let mut dy: f64 = eig_max(0.0f64, eig_max((ay - (by + s)), (by - (ay + s))));
     return (((dx * dx) + (dy * dy))).sqrt();
 }
 

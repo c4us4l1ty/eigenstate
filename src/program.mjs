@@ -650,6 +650,10 @@ function intResult(name, x) {
 function registerBuiltins(rt) {
   const builtins = {
     abs: (x) => Math.abs(x),
+    // `Math.min`/`Math.max` are the language's rule for reals — IEEE 754's
+    // `minimum`/`maximum` number operations: NaN propagates and -0 is below +0.
+    // Both compiled backends emit that rule rather than the library's, because
+    // neither `a < b ? a : b` nor `f64::min` is it (docs/ESIR-v0.2.md §1.34).
     min: (a, b) => Math.min(a, b),
     max: (a, b) => Math.max(a, b),
     floor: (x) => intResult('floor', Math.floor(x)),

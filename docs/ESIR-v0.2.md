@@ -2271,6 +2271,79 @@ checked: the emitter's own loops (renderers, equality helpers, `for x in xs`)
 index by construction inside `0..N`, and only subscripts written by the program
 carry the check.
 
+### 1.34 `min`/`max` on reals: one rule, and it is IEEE's
+
+`SYNTAX-v0.2.md` carried this as a known divergence — "`min`/`max` on NaN:
+JavaScript propagates NaN; Rust `f64::min/max` returns the non-NaN operand". The
+signed zeros were worse, because they look like ordinary numbers:
+
+| expression | interpreter | C before | Rust before |
+|---|---|---|---|
+| `min(0.0 / 0.0, 1.0)` | `NaN` | `1` | `1` |
+| `min(1.0, 0.0 / 0.0)` | `NaN` | `NaN` | `1` |
+| `max(0.0 / 0.0, 1.0)` | `NaN` | `1` | `1` |
+| `min(0.0 * (0.0 - 1.0), 0.0)` | `-0` | `0` | `-0` |
+| `max(0.0, 0.0 * (0.0 - 1.0))` | `0` | `-0` | `0` |
+
+Each is the same question — what is `min` of two reals — answered by three
+libraries:
+
+- **C's `a < b ? a : b`** returned the second argument whenever the two compared
+  equal, so for a pair of zeros the answer depended on the order they were
+  written in (`min(0.0, -0.0)` was `-0`, `min(-0.0, 0.0)` was `0`), and with NaN
+  in the first position it returned the second argument instead of NaN.
+- **Rust's `f64::min`/`f64::max`** ignore NaN by definition — that is what the
+  methods are for — so every NaN answered with the other operand.
+- **The interpreter's `Math.min`/`Math.max`** were IEEE 754's `minimum`/`maximum`
+  *number* operations already: NaN propagates, and −0 is below +0.
+
+**The rule.** The interpreter's, because it is the only one of the three that is
+a rule rather than an artefact of an implementation: `min`/`max` on reals
+propagate NaN (a NaN argument makes the result NaN, in either position) and order
+−0 below +0 (`min(+0, −0)` and `min(−0, +0)` are both `−0`; `max` of the two is
+`+0`, either way round). Ordinary values are unaffected; an `int` has neither a
+NaN nor a `−0`, so `min`/`max` on ints keep `i64::min`/`max` (and the checker
+widens a mixed call to `real` before an emitter sees it).
+
+**What shipped.**
+
+- *Interpreter* (`src/program.mjs`): unchanged in behaviour — the comment now
+  records that `Math.min`/`Math.max` are the rule the emitters are held to.
+- *C* (`src/codegen/c.mjs`): `eig_min`/`eig_max` test NaN first (returning a NaN,
+  which prints as `NaN` like every other), then the double-zero case, and only
+  then compare — so the answer no longer depends on argument order.
+- *Rust* (`src/codegen/rust.mjs`): a real `min`/`max` lowers to `eig_min`/
+  `eig_max`, emitted only for a program that uses one, with the same two tests;
+  `f64::min` is no longer reachable from a program.
+
+**Evidence it ships with.** `tests/minmax.test.mjs`, three claims:
+
+1. *Agreement.* Eighteen special values — NaN, both infinities, both zeroes, the
+   numbers either side of them, subnormals, `±(2^53)`, `1/3` — crossed with each
+   other in both argument orders, plus sixty seeded pairs from a fixed generator,
+   so an order-dependent answer cannot hide: 1,536 `min`/`max` calls compared
+   line by line, as text, with the interpreter in both compiled backends.
+2. *The rule, pinned.* Eighteen literal expectations — the table above, both
+   orders of both zeroes, NaN in either position, `min(0.0, 0.0)` (not `−0`),
+   infinities against finite values, and two nested calls, so a change of rule
+   has to move this list instead of agreeing on both sides.
+3. *The ints.* `min`/`max` on `int` operands unchanged, and a mixed call
+   (`min(1, 2.5)`) still answers `1` after the checker's widening.
+
+With the two emitters reverted, claims 1 and 2 fail and claim 3 passes: the int
+path never was wrong, which is the shape of the claim. Two Rust goldens moved
+(33 lines) — the helper block plus `(0.0f64).max(diff)` becoming
+`eig_max(0.0f64, diff)` — reviewed line by line.
+`tests/backend_conformance.test.mjs` gains the same program as a corpus entry,
+so a third backend owes the rule rather than being compared to the second.
+
+**What this does not claim.** That `abs`, `sqrt`, `pow` and the transcendentals
+were audited in the same pass: they were not, and each has its own edge
+(`sqrt(-0.0)` is `-0` in all three because all three call the same IEEE
+operation; `pow` with a non-literal exponent is refused by the C backend by
+name). Nor that a NaN *objective* is a value: a search that evaluates to NaN is
+refused by name, which is a different rule with its own evidence.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -2328,7 +2401,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 828 tests, native parity included
+npm test                                  # 831 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2348,7 +2421,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **828/828 tests**, 200 fuzz
+Measured on this machine at the time of writing: **831/831 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate
