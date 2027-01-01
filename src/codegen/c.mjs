@@ -274,11 +274,16 @@ export function compileC(ast, options = {}) {
   // through the same recursion, emitted after the typedefs it reads.
   const eqHelpers = new Map(); // type key -> helper name
   const eqHelperLines = [];
-  // `print xs` renderers: one per array type, emitted after the typedefs they
-  // take by value. Registered by the prescan so the function bodies that call
-  // them come later in the file; keyed by typedef name, so asking twice is free.
-  const arrayPrinters = new Map(); // typedef name -> lines
-  const arrayPrintLines = [];
+  // `print` renderers for aggregates (docs/ESIR-v0.2.md §1.27): one per type,
+  // emitted after the typedefs they take by value. Each is a `put` that writes
+  // the pieces with no newline plus a wrapper that adds one and returns the
+  // value, so `print` keeps working as an expression as well as a statement.
+  // Registered by the prescan so the bodies that call them come later in the
+  // file; keyed by typedef name, so asking twice is free.
+  const aggPrints = new Map(); // typedef name -> { put, print } function names
+  const aggPutNames = []; // { td, put } in registration order
+  const aggPutLines = [];
+  const aggScalarPuts = new Set(); // 'int' | 'real' | 'bool' | 'string'
   function eqExprFor(t, a, b) {
     if (t.base === 'record' || t.base === 'array') return `${equalityHelper(t)}(${a}, ${b})`;
     if (t.base === 'enum' || t.base === 'string') return `(strcmp(${a}, ${b}) == 0)`;
@@ -319,38 +324,79 @@ export function compileC(ast, options = {}) {
     return b.cname;
   }
 
+  /** The `put` for a scalar type: the same digits as the scalar `print`. */
+  function scalarPut(t) {
+    switch (t?.base) {
+      case 'real': aggScalarPuts.add('real'); return 'eig_put_double';
+      case 'int': aggScalarPuts.add('int'); return 'eig_put_int';
+      case 'bool': aggScalarPuts.add('bool'); return 'eig_put_bool';
+      case 'string': case 'enum': aggScalarPuts.add('string'); return 'eig_put_string';
+      default: throw new Error(`codegen: print of a '${t?.base || '?'}' value has no C lowering`);
+    }
+  }
+
   /**
-   * `[a, b, c]`, each element through the scalar printer that already agrees
-   * with the other two engines, so the container format has one implementation
-   * per element kind and none of its own number formatting. One renderer per
-   * array *type* (the typedef carries the length), emitted only for a type a
-   * program prints, and returned by value so `print` keeps working as an
-   * expression as well as a statement.
+   * The agreed text form, recursively: `[a, b, c]` for an array and
+   * `{ f: v, g: w }` for a record, each piece through the scalar printer that
+   * already agrees with the other two engines, so the container format has one
+   * implementation per element kind and none of its own number formatting. Field
+   * order is the record declaration's, which the checker has already made the one
+   * order every engine sees. One renderer per type (the typedef carries the
+   * length), emitted only for a type a program prints.
    */
-  function arrayPrinter(t) {
-    const td = cTypeOfFull(t, 'printed array');
-    if (arrayPrinters.has(td)) return `eig_print_${td}`;
-    const elem = t.elem || {};
-    let inner;
-    if (elem.base === 'real') inner = 'eig_put_double(a.v[i]);';
-    else if (elem.base === 'int') inner = 'printf("%lld", (long long)a.v[i]);';
-    else if (elem.base === 'bool') inner = 'fputs(a.v[i] ? "true" : "false", stdout);';
-    else if (elem.base === 'string' || elem.base === 'enum') inner = 'fputs(a.v[i], stdout);';
-    else throw new Error(`codegen: print of an array of '${elem.base || '?'}' has no C lowering`);
-    const helperLines = [
-      `static ${td} eig_print_${td}(${td} a) {`,
-      '    fputc(\'[\', stdout);',
-      `    for (size_t i = 0; i < ${t.size}; ++i) {`,
-      '        if (i > 0) fputs(", ", stdout);',
-      `        ${inner}`,
-      '    }',
-      '    fputs("]\\n", stdout);',
-      '    return a;',
-      '}',
-    ];
-    arrayPrinters.set(td, helperLines);
-    arrayPrintLines.push(...helperLines);
-    return `eig_print_${td}`;
+  function aggPrint(t) {
+    const td = cTypeOfFull(t, 'printed value');
+    const existing = aggPrints.get(td);
+    if (existing) return existing;
+    const put = `eig_put_${td}`;
+    const print = `eig_print_${td}`;
+    // Registered before the body is built: a nested aggregate registers itself
+    // through putStmt below, and the map is what stops that recursing.
+    const names = { put, print };
+    aggPrints.set(td, names);
+    aggPutNames.push({ td, put });
+    const body = [`static void ${put}(${td} a) {`];
+    if (t.base === 'array') {
+      body.push('    fputc(\'[\', stdout);');
+      body.push(`    for (size_t i = 0; i < ${t.size}; ++i) {`);
+      body.push('        if (i > 0) fputs(", ", stdout);');
+      body.push(`        ${putStmt(t.elem, 'a.v[i]')}`);
+      body.push('    }');
+      body.push('    fputc(\']\', stdout);');
+    } else {
+      const rec = recordDecls.get(t.name);
+      const fields = (rec && rec.fields) || [];
+      if (fields.length === 0) {
+        body.push('    fputs("{}", stdout);');
+        // C's empty struct still has its placeholder member; it must not reach
+        // the text, and the parameter is unused by construction.
+        body.push('    (void)a;');
+      } else {
+        body.push('    fputs("{ ", stdout);');
+        fields.forEach((f, i) => {
+          if (i > 0) body.push('    fputs(", ", stdout);');
+          body.push(`    fputs("${f.name}: ", stdout);`);
+          body.push(`    ${putStmt(f.type, `a.${escIdent(f.name)}`)}`);
+        });
+        body.push('    fputs(" }", stdout);');
+      }
+    }
+    body.push('}');
+    aggPutLines.push(...body);
+    aggPutLines.push(`static ${td} ${print}(${td} a) { ${put}(a); fputc('\\n', stdout); return a; }`);
+    return names;
+  }
+
+  /** One statement printing `expr` (a C value) in the agreed text form. */
+  function putStmt(t, expr) {
+    // The `put`, not the `print` wrapper: only the outermost value gets the
+    // newline, so an aggregate nested in another prints inside one line.
+    if (t?.base === 'array' || t?.base === 'record') return `${aggPrint(t).put}(${expr});`;
+    return `${scalarPut(t)}(${expr});`;
+  }
+
+  function aggPrintIfAggregate(t) {
+    if (t && (t.base === 'array' || t.base === 'record')) aggPrint(t);
   }
 
   function printHelperFor(t) {
@@ -359,7 +405,7 @@ export function compileC(ast, options = {}) {
       case 'real': return 'eig_print_double';
       case 'bool': return 'eig_print_bool';
       case 'enum': case 'string': return 'eig_print_string';
-      case 'array': return arrayPrinter(t);
+      case 'array': case 'record': return aggPrint(t).print;
       default: throw new Error(`codegen: print of a '${t?.base || '?'}' value has no C lowering`);
     }
   }
@@ -795,18 +841,28 @@ export function compileC(ast, options = {}) {
       if (node.lt?.base === 'record' || node.lt?.base === 'array') equalityHelper(node.lt);
       else if (node.rt?.base === 'record' || node.rt?.base === 'array') equalityHelper(node.rt);
     }
-    // `print` of an array (statement or builtin) needs its renderer declared
+    // `print` of an aggregate (statement or builtin) needs its renderer declared
     // before the function that calls it, so it is registered here rather than
     // during body emission.
-    if (node.k === 'print' && node.e?.t?.base === 'array') arrayPrinter(node.e.t);
-    if (node.k === 'builtin' && node.name === 'print' && node.argTypes?.[0]?.base === 'array') {
-      arrayPrinter(node.argTypes[0]);
-    }
+    if (node.k === 'print') aggPrintIfAggregate(node.e?.t);
+    if (node.k === 'builtin' && node.name === 'print') aggPrintIfAggregate(node.argTypes?.[0]);
     Object.values(node).forEach(prescan);
   })(m);
   const typedefLines = emitTypedefs();
   if (typedefLines.length > 0) { lines.push(...typedefLines, ''); }
-  if (arrayPrintLines.length > 0) { lines.push(...arrayPrintLines, ''); }
+  if (aggPutLines.length > 0) {
+    // The scalar renders an aggregate uses: the same digits/words as the scalar
+    // printer, so `print x`, `print [x]` and `print R { x: x }` cannot drift.
+    // Here rather than in the prelude above because which ones are needed is only
+    // known once the prescan has walked the program.
+    if (aggScalarPuts.has('int')) lines.push('static void eig_put_int(int64_t v) { printf("%lld", (long long)v); }');
+    if (aggScalarPuts.has('bool')) lines.push('static void eig_put_bool(bool v) { fputs(v ? "true" : "false", stdout); }');
+    if (aggScalarPuts.has('string')) lines.push('static void eig_put_string(const char *v) { fputs(v, stdout); }');
+    // Prototypes first: a record's renderer may call the renderer of another
+    // record declared later in the file.
+    for (const { td, put } of aggPutNames) lines.push(`static void ${put}(${td} a);`);
+    lines.push(...aggPutLines, '');
+  }
   // The equality-helper flush waits until the memo machinery below has
   // registered the helpers its parameter keys need (a memoized fn whose
   // record/array parameter is never compared with == still needs one).

@@ -208,14 +208,12 @@ print len(xs)            // 3 — the length is in the type, so this is a consta
 for v in xs { print v }  // one element per iteration, by value
 ```
 
-- **`print xs` is a statement about text, so there is exactly one.** An array of
+- **`print` is a statement about text, so there is exactly one.** An array of
   scalars prints as `[a, b, c]`, each element written exactly as `print` writes
   that scalar: `[1, 2, 3]`, `[1.5, -0, 0.0000001]`, `[true, false]`,
   `[ab, c d]`, and an enum prints its variant. The path where a naive formatter
   diverges (`0.1 + 0.2`, `1e-7`, `1e21`, `1/3`, `-0`) is in the test corpus, in
-  all three engines. A *record*, and an array whose elements are records or
-  arrays, still have no agreed text form and are refused **by name**, with the
-  message naming `for x in xs`; the record refusal names the fields.
+  all three engines.
 - **`len(xs)` is folded, not called.** The length is in the type, so the checker
   replaces it with that integer: every engine prints the same digits because
   they all print a literal, and a constraint that mentions `len` never has to
@@ -232,6 +230,30 @@ for v in xs { print v }  // one element per iteration, by value
   not), `bool`, `string`, an enum, a record or an array.** Iterating an array of
   records is the supported way to read one; printing each row of a nested array
   is the supported way to read that.
+
+**Printing a record: the same recursion** (2026-12-31, docs/ESIR-v0.2.md §1.27).
+
+```
+record P { x: int, y: real }
+print P { y: 2.5, x: 1 }     // { x: 1, y: 2.5 } — declaration order, not the literal's
+print [P { x: 1, y: 1.5 }]   // [{ x: 1, y: 1.5 }] — a record is an element like any other
+```
+
+- **A record prints `{ f: v, g: w }`**, its fields in **declaration order** —
+  record literals are order-insensitive, so the order the text uses is the type's
+  and cannot depend on how a literal happened to be spelled. Nested records,
+  arrays of records and arrays of arrays are the same rule applied again; a record
+  with no fields prints `{}`.
+- **Every leaf goes through the scalar printer**, so there is no second number
+  format: `-0`, `inf`, `NaN`, `1e-7`, `1e21` and `1/3` print inside a field
+  exactly as they print on their own.
+- **No type name, no quoting.** A record names no type in its text (a name only
+  one engine could agree to print is the divergence the contract prevents), and a
+  string prints its raw text, so `{ tag: a b }` is not quoted and not
+  re-parseable. `print p.x` prints one field; `print p` prints the value.
+- **Printing observes.** It is not a destruction site: a program's erasure
+  accounting is identical with and without its `print` statements, in all three
+  engines. The one thing `print` still refuses is a call that returns nothing.
 
 Still deliberately absent: jagged or dynamically sized arrays (`[T; N]` keeps a
 literal length; a length computed at run time would need a different container
@@ -1158,10 +1180,10 @@ everything else is a documented divergence, listed below.
   exponential), with `-0`, `inf`, `-inf` and `NaN`. The interpreter
   implements exactly that (`formatNumber` in `src/runtime.mjs`), so the two
   engines agree on every finite value *and* on the non-finite spellings.
-  Printing a record or a void call is refused by the checker: there was no
-  defined textual form for them and the engines disagreed
-  (`[object Object]` vs Rust's `Debug`), so the construct was removed from
-  the subset rather than given a third meaning.
+  A record and an array print by the same recursion (“Reading a table”, §3):
+  `{ f: v }` with the fields in declaration order, `[a, b]`, and every leaf
+  through the scalar printer above. A `void` call is still refused — there is no
+  value to print — and that is now the only thing `print` refuses.
 - **Integer zero is unsigned:** JavaScript integers can be `-0`; `i64`
   cannot. Integer-typed results canonicalize zero to `+0`, so
   `-((0 % 7) % 7)` prints `0` in both engines. Real values keep the sign.

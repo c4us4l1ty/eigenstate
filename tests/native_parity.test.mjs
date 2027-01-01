@@ -419,10 +419,19 @@ test('native: integer modulo by zero fails in both engines', async () => {
   assert.match(run.stderr, /integer modulo by zero/);
 });
 
-test('native: printing a record is refused by the checker, not by rustc', () => {
-  const src = `record R { a: int } fn main { let r = R { a: 1 } print r }`;
-  assert.throws(() => compileRust(parse(src), { source: 'record_print' }),
-    /cannot print a value of type R/);
+test('native: printing a record lowers, and rustc never sees a Debug form', () => {
+  // This used to be a refusal on the *emitter's* behalf: the checker stopped a
+  // record at `print` because the only lowering available was `{:?}`, Rust's Debug
+  // struct — a type name and a field order only Rust would print. The renderer
+  // (§1.27) borrows the value and writes the agreed form instead, so the native
+  // binary and the interpreter say the same thing.
+  const src = `record R { a: int, b: real } fn main { let r = R { a: 1, b: 2.5 } print r }`;
+  const built = compileEs(src, { name: 'record_print' });
+  assert.equal(runBinary(built.binary).trim(), '{ a: 1, b: 2.5 }');
+  // The fields are printed in declaration order even though the literal here
+  // spells them in order and the corpus in tests/aggregate_text.test.mjs spells
+  // them reversed; what matters is that no `Debug` formatting survives.
+  assert.doesNotMatch(compileRust(parse(src), { source: 'record_print' }), /\{:\?\}/);
 });
 
 test('native: a space too large to hold is sampled by both engines, identically', async () => {

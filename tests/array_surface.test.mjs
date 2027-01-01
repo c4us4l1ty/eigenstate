@@ -19,8 +19,10 @@
 //      snapshot of the sequence: a body that writes the element, or the array,
 //      cannot change the walk. Both facts were divergences before this slice
 //      (the interpreter walked the live array).
-//   5. Nothing became silently printable: a record, an array of records and an
-//      array of arrays are refused by name, and the message names `for x in xs`.
+//   5. Nothing became silently printable *by this slice*: a record and an array
+//      of aggregates were refused by name while they had no agreed text form.
+//      §1.27 later gave them one (tests/aggregate_text.test.mjs), so what is left
+//      here is the boundary this slice drew around `len` and `for`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -253,11 +255,11 @@ fn main {
   assert.equal(thermo.bits_erased, 3 * 64 + 3 * 64);
 });
 
-test('array surface: what still has no text form is refused by name', () => {
-  refused('record P { x: int }\nfn main { let ps: [P; 2] = [P { x: 1 }, P { x: 2 }] print ps }',
-    'ES0301', /iterate with 'for x in xs'/);
-  refused('fn main { let m: [[int; 2]; 2] = [[1, 2], [3, 4]] print m }', 'ES0301', /its elements are \[int; 2\]/);
-  refused('record P { x: int }\nfn main { let p: P = P { x: 1 } print p }', 'ES0301', /print its fields/);
+test('array surface: what `len` and `for` refuse is still refused by name', () => {
+  // Printing a record, an array of records and an array of arrays used to be
+  // refused here; §1.27 gave all three an agreed text form, and the parity corpus
+  // in tests/aggregate_text.test.mjs is what holds them now. The `len`/`for`
+  // boundary is this slice's and has not moved.
   refused('fn main { print len(3) }', 'ES0900', /expected an array or a string/);
   refused('fn main { for c in "abc" { print c } }', 'ES0900', /only integer ranges and fixed arrays/);
 });

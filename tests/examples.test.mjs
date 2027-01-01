@@ -122,6 +122,10 @@ const EXPECTED = {
   // Prints the same twelve lines in all three engines and erases the same 512
   // bits (8 rebinds) in all three.
   'table_scan.es': { ok: true, lowers: true },
+  // The record text form: a record, a record inside a record, an array of
+  // records — printed as one value per line, identically in all three engines
+  // (docs/ESIR-v0.2.md §1.27).
+  'record_report.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

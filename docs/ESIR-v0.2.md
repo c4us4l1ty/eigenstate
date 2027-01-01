@@ -1468,10 +1468,12 @@ formatting of its own. That is why the corpus is made of the values where a
 second formatter would diverge: `[0.1 + 0.2, 1/3, 2]` prints
 `[0.30000000000000004, 0.3333333333333333, 2]` and `[1e-7, 1e21, -0]` prints
 `[0.0000001, 1000000000000000000000, -0]` identically in all three engines.
-Refused by name: a record (`print its fields`), and an array whose elements are
-records or arrays (`iterate with 'for x in xs' and print each element`) — the
-interpreter would have said `[object Object]` and Rust its `Debug` form, which is
-exactly the divergence the contract exists to prevent.
+Refused by name, at the time: a record (`print its fields`), and an array whose
+elements are records or arrays (`iterate with 'for x in xs' and print each
+element`) — the interpreter would have said `[object Object]` and Rust its `Debug`
+form, which is exactly the divergence the contract exists to prevent. *(Closed in
+§1.27: the same recursion gives both a form, so `print` now refuses only a call
+that returns nothing.)*
 
 **A length that is in the type is folded, not called.** `len(xs)` becomes the
 integer in `[T; N]` at check time. This is not an optimization: it is what makes
@@ -1529,9 +1531,95 @@ byte-identical in all three engines.
 
 **What this does not claim.** The format is not JSON and not stable as a data
 interchange: `[ab, c d]` has no quoting, because a string's agreed form is its
-raw text. There is still no printing of a record or of an array of aggregates,
-no `push`, and no jagged array. And nothing here makes printing cheap — it makes
+raw text. There is still no `push` and no jagged array, and printing a record or
+an array of aggregates waited for its own slice (§1.27). And nothing here makes printing cheap — it makes
 it *the same* in three engines, which is the only property the contract claims.
+
+### 1.27 The record text form: one recursion, and a field order the type owns
+
+§1.26 gave arrays a text form and, in the same breath, refused a record — because
+a record had none anywhere: the interpreter's `formatValue` fell through to
+`String(v)` and would have printed `[object Object]`, Rust's only lowering was
+`{:?}`, and C has no struct printer at all. That refusal was correct while it
+lasted. This section removes it by *extending the recursion* rather than by
+teaching each engine a second format, so the reason it is safe is the same one
+that made §1.26 safe.
+
+**The contract, in four lines.** One grammar, applied to any value type:
+
+```
+int / real / bool / string / enum    as itself (the scalar printers of §1.26)
+[v, w, …]                            "[", ", ", each element by these rules, "]"
+{ f: v, g: w }                       "{ ", "f: ", ", ", " }", fields in
+                                     declaration order
+```
+
+`print` is therefore total over values, and the refusal surface is exactly one
+thing: a call that returns nothing (`ES0301`, "cannot print a value of type void
+(the call returns no value)"). `print R { x: 1 }`, `print [R { … }, R { … }]` and
+`print [[1, 2], [3, 4]]` all check clean and print the same bytes in the
+interpreter, the Rust binary and the C binary.
+
+**Field order belongs to the type, not to the literal.** Record literals are
+order-insensitive (`P { y: 2.5, x: 1 }` checks clean), so "whatever order the
+literal spelled" is not a property the three engines could agree about — the
+interpreter builds its object by walking the literal, and the emitters build the
+struct by walking the declaration. The checker now stores every record literal's
+fields in **declaration order** (`src/check.mjs`, `RecordLit`), which makes the
+one order the interpreter can see the same order the emitters print, and makes
+`P { y: 2.5, x: 1 }` and `P { x: 1, y: 2.5 }` print identical bytes. The test
+asserts this in the IR (the field list is reordered), not by comparing two
+outputs that might agree by luck. There is no type name in the text: a name is
+exactly the part only one engine could print.
+
+**No new node, and no second number format.** The IR is unchanged — `print` is
+the same statement it was, carrying its operand's type — because the recursion is
+a property of the *type*, which the IR already has. Each emitter generates one
+renderer per aggregate type a program prints: Rust
+`fn eig_put_<n>(a: &T)` and C `static void eig_put_<Td>(<Td> a)` plus a wrapper
+that adds the newline and returns the value, so `print` keeps its shape as an
+expression too. Leaves go through the printer a scalar already had (`Display` /
+`eig_put_double` and friends), so the digits cannot drift; a renderer is emitted
+only for a type that is printed, so every other program's generated source is
+byte-identical to before (the only snapshot that moved is the one program that
+prints arrays, and it moved because the generic `eig_print_array<T>` became one
+borrowing renderer per array type — reviewed, not regenerated on trust).
+
+**Printing is an observation.** In the emitted Rust the statement borrows the
+place (`eig_put_0(&tower)`, via the same `place`/value distinction a field write
+uses), so printing a record or a table copies nothing — the first version cloned
+the place through the ordinary read rule and the golden showed it. The emitted C
+passes its struct by value into the renderer (C has no borrow), which is a copy of
+a value and semantically invisible. Neither engine charges a destruction site for
+a print, which is the property the accounting actually asserts: a program's
+`erasure_sites` and `bits_erased` are identical with and without the print
+statements.
+
+**Evidence it ships with.** `tests/aggregate_text.test.mjs` (four tests). Seven
+programs are held to digit-for-digit agreement across interpreter, Rust and C: a
+record whose literal is spelled out of declaration order; reals inside fields
+(`0.1 + 0.2`, `1/3`, `-0`, `inf`, `NaN`, `1e21`, `1e-7`, `5e-324`); a record
+inside a record and a record with no fields (`{}`); an empty record as an
+element, as a nested element and as a field (where concatenation would emit
+`{  }` and C's placeholder member could leak); an array of records, a nested
+array, and a two-dimensional array of records; a record whose fields are an array,
+an enum and a dimensioned real; and a record read out of a table through a loop,
+an index and a copy. One test asserts the declaration-order canonicalisation in
+the IR and then in the printed bytes; one asserts the accounting is unchanged;
+one asserts what remains refused. The generated side gains a shape,
+`aggregate_text`, whose literal field order is *permuted per seed* — a program
+whose text depended on the literal rather than the type would disagree rather than
+agree by luck — and `examples/record_report.es` is a workload a reader can check
+by eye: a record, an array of records and a field reached through an iteration
+value, five lines, identical in all three engines. `tests/codegen_snapshot.test.mjs`
+pins the emitted renderers in `tests/snapshots/record_report.rs.txt`.
+
+**What this does not claim.** The format is not JSON and not a data-interchange
+format: there is no quoting, so a string prints as its raw text (`[ab, c d]` stays
+ambiguous by design) and a nested value never breaks the line. There is no field
+selection (`print p.x` prints one field, `print p` prints all of them), no width,
+alignment or padding, and no sorting. `print` of a void call is still refused, and
+a `print` statement still has no value of its own to bind.
 
 ## 2. A divergence this gate found and fixed
 
@@ -1590,7 +1678,7 @@ checker, runtime and ESIR tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 777 tests, native parity included
+npm test                                  # 782 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -1610,7 +1698,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **777/777 tests**, 200 fuzz
+Measured on this machine at the time of writing: **782/782 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

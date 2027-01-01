@@ -39,7 +39,7 @@ fn mean(xs: [f64; 4]) -> f64 {
 
 fn eig_user_main() {
     let mut ts: [f64; 4] = [0.5f64, 1.25f64, 2.0f64, 3.5f64];
-    { let __es_p = ts; eig_print_array(&__es_p); }
+    { eig_put_0(&ts); println!(); }
     println!("{}", 4i64);
     println!("{}", mean(ts));
     let mut peak: f64 = 0.0f64;
@@ -54,7 +54,7 @@ fn eig_user_main() {
     let mut grid: [[i64; 3]; 2] = [[1i64, 2i64, 3i64], [4i64, 5i64, 6i64]];
     { let __es_iter_2 = grid;
       for mut row in __es_iter_2 {
-            { let __es_p = row; eig_print_array(&__es_p); }
+            { eig_put_1(&row); println!(); }
       } }
     let mut ss: [Sample; 2] = [Sample { t: 12.0f64, k: 0.5f64 }, Sample { t: 30.0f64, k: 0.25f64 }];
     { let __es_iter_3 = (ss).clone();
@@ -66,13 +66,21 @@ fn eig_user_main() {
 }
 
 fn eig_mod(a: i64, b: i64) -> i64 { if b == 0 { panic!("integer modulo by zero"); } a % b }
-fn eig_print_array<T: std::fmt::Display>(a: &[T]) {
+fn eig_put_0(a: &[f64; 4]) {
     print!("[");
     for (i, v) in a.iter().enumerate() {
         if i > 0 { print!(", "); }
         print!("{}", v);
     }
-    println!("]");
+    print!("]");
+}
+fn eig_put_1(a: &[i64; 3]) {
+    print!("[");
+    for (i, v) in a.iter().enumerate() {
+        if i > 0 { print!(", "); }
+        print!("{}", v);
+    }
+    print!("]");
 }
 fn eig_index_get<T: Clone>(a: &[T], i: i64) -> T {
     if i < 0 || i as usize >= a.len() { panic!("index {} is out of bounds for an array of length {}", i, a.len()); }

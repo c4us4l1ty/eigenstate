@@ -40,6 +40,10 @@ export const SHAPES = [
   // The container surface: printing arrays (one text contract across the three
   // engines), `len` (folded for arrays, bytes for strings), and `for x in xs`.
   'array_surface',
+  // The record text form: a record printed with its fields spelled out of
+  // declaration order, a record inside a record, an array of records, and a
+  // record whose field is a nested array — the recursion, under seed control.
+  'aggregate_text',
 ];
 
 /** Generate one program from a seed. */
@@ -69,6 +73,7 @@ export function generate(seed) {
     case 'copies': return generateCopies(rnd, pick, int, seed);
     case 'path_writes': return generatePathWrites(rnd, pick, int, seed);
     case 'array_surface': return generateArraySurface(rnd, pick, int, seed);
+    case 'aggregate_text': return generateAggregateText(rnd, pick, int, seed);
     case 'store': return generateStore(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
@@ -278,6 +283,59 @@ fn main {
     let ss: [Sample; 2] = [Sample { q: ${a}, r: 1.5 }, Sample { q: ${b}, r: 2.5 }]
     for smp in ss { smp.q = smp.q + 1 print smp.q }
     print ss[0].q
+}
+`,
+  };
+}
+
+// The record text form. The fields a literal can spell are permuted per seed, so
+// a program whose output depended on the *literal's* order (instead of the type's
+// declaration order) would disagree between engines — or, worse, between seeds —
+// rather than agreeing by luck.
+function generateAggregateText(rnd, pick, int, seed) {
+  const a = int(1, 9);
+  const b = int(1, 9);
+  const c = int(1, 9);
+  const n = int(2, 4);
+  // The nested array's length is `n` and its literal has exactly `n` elements: a
+  // literal one element short is refused (ES0306), which would make this shape
+  // test the checker instead of the printer.
+  const cells = Array.from({ length: n }, (_, i) => (i === 0 ? 'q' : `${int(1, 9)}`));
+  // Every field of `Row`, in the order a permuted literal will spell them. The
+  // values are chosen so the text is not uniform: an int, a real that is not a
+  // whole number, a string with a space, a nested record and a nested array.
+  const fields = [
+    'q: q',
+    'r: r',
+    'tag: tag',
+    `leaf: Leaf { w: r * 2.0, ok: q > ${b} }`,
+    `cells: [${cells.join(', ')}]`,
+  ];
+  for (let i = fields.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rnd() * (i + 1));
+    [fields[i], fields[j]] = [fields[j], fields[i]];
+  }
+  return {
+    shape: 'aggregate_text',
+    expect: null,
+    src: `${header(seed, 'aggregate_text')}record Leaf { ok: bool, w: real }
+record Row { q: int, r: real, tag: string, leaf: Leaf, cells: [int; ${n}] }
+
+fn row(q: int, r: real, tag: string) -> Row {
+    return Row { ${fields.join(', ')} }
+}
+
+fn main {
+    let first: Row = row(${a}, ${b}.5, "row ${seed}")
+    print first
+    let many: [Row; 2] = [first, row(${c}, -0.0 - ${a}.75, "")]
+    print many
+    for x in many { print x.leaf }
+    let grid: [[Row; 2]; 2] = [[first, row(${b}, ${a}.125, "")], [many[1], many[0]]]
+    print grid
+    print grid[1][0].cells
+    let leaf: Leaf = Leaf { ok: false, w: 1.0 / 3.0 }
+    print leaf
 }
 `,
   };
