@@ -116,6 +116,12 @@ const EXPECTED = {
   // engines and erases 4096 bits — 32 rebinds, 24 field writes, 8 loop-local
   // `let`s, counted identically by the interpreter and both binaries.
   'field_sweep.es': { ok: true, lowers: true },
+  // The container read surface as a workload: `print` of an array of reals (one
+  // text form, `[0.5, 1.25, 2, 3.5]`), `len` folded from the type, `for x in xs`
+  // over reals, rows and records, and a byte-count `len` of a non-ASCII string.
+  // Prints the same twelve lines in all three engines and erases the same 512
+  // bits (8 rebinds) in all three.
+  'table_scan.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

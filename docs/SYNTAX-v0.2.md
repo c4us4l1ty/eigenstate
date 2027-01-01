@@ -198,12 +198,52 @@ Rules, all enforced in `src/check.mjs`:
   if `r` is a copy (a parameter, an assignment target, a returned value), the
   write stops at the copy.
 
-What is deliberately absent: printing an array (no formatting contract is
-agreed between the engines — the checker says "print its elements with a
-loop"), `for x in array` (the checker suggests `for i in 0..N-1`), `len`, and
-jagged or dynamically sized arrays. Each is a separate feature with its own
-cost model; none is needed to write the kernels, and each refusal names the
-alternative.
+**Reading a table: `len`, `for x in xs`, `print xs`.** The three absences this
+section used to list (2026-12-31, docs/ESIR-v0.2.md §1.26):
+
+```
+let xs: [int; 3] = [1, 2, 3]
+print xs                 // [1, 2, 3] — one text form, same digits in every engine
+print len(xs)            // 3 — the length is in the type, so this is a constant
+for v in xs { print v }  // one element per iteration, by value
+```
+
+- **`print xs` is a statement about text, so there is exactly one.** An array of
+  scalars prints as `[a, b, c]`, each element written exactly as `print` writes
+  that scalar: `[1, 2, 3]`, `[1.5, -0, 0.0000001]`, `[true, false]`,
+  `[ab, c d]`, and an enum prints its variant. The path where a naive formatter
+  diverges (`0.1 + 0.2`, `1e-7`, `1e21`, `1/3`, `-0`) is in the test corpus, in
+  all three engines. A *record*, and an array whose elements are records or
+  arrays, still have no agreed text form and are refused **by name**, with the
+  message naming `for x in xs`; the record refusal names the fields.
+- **`len(xs)` is folded, not called.** The length is in the type, so the checker
+  replaces it with that integer: every engine prints the same digits because
+  they all print a literal, and a constraint that mentions `len` never has to
+  teach the interval arithmetic a builtin. `len(s)` on a string stays a runtime
+  call and counts **UTF-8 bytes** in every engine (`strlen` / `String::len`), so
+  `len("héllo")` is 6 everywhere rather than 5 in the interpreter.
+- **`for x in xs` binds a copy and walks a snapshot.** Each iteration binds one
+  element by value, so a body that writes `x` (a field, a whole element) cannot
+  reach the array; and the sequence is taken once, so a body that writes the
+  array does not change the walk. Both were true of the emitted engines before
+  they were true of the interpreter, which walked the live array — the tests hold
+  the three engines to `1, 2, 3, 99`, not to whichever one is convenient.
+- **An element is `int`, `real` (any dimension — the numbers print, the unit does
+  not), `bool`, `string`, an enum, a record or an array.** Iterating an array of
+  records is the supported way to read one; printing each row of a nested array
+  is the supported way to read that.
+
+Still deliberately absent: jagged or dynamically sized arrays (`[T; N]` keeps a
+literal length; a length computed at run time would need a different container
+and its own cost model) and `push` (a fixed-length array cannot grow). Each
+refusal names the alternative.
+
+One range note that is not an absence: integer literals are exact only up to
+2^53, because the interpreter's `int` is an IEEE double and a compiled engine's
+is `i64`. A literal beyond that is typed `real` (and prints the double it is, the
+same digits everywhere), and binding one to an `int` is refused with the range
+spelled out — `9223372036854775807` used to be typed `int`, printed
+`9223372036854776000` by the interpreter and refused by rustc in the binary.
 
 ### Named quantities
 
@@ -1035,6 +1075,10 @@ Limits, stated plainly:
   and writes through a path (`cs[i].f = e`, `m[i][j] = e`), with bounds checks
   whose panic message matches the interpreter's (§3); the `eig_index_*` helpers
   appear in the prelude only for programs that index;
+- `len` (folded to a literal for an array, `strlen`/`len` for a string),
+  `for x in xs` over a fixed array (one copy per iteration, over a snapshot), and
+  `print xs` for an array of scalars, with a renderer emitted only for the array
+  types a program prints;
 - `@derive Memo` pure-function memoization (per-function caches, printed
   hit/miss evidence, §4.1);
 - the full design-space core of §4: space structs, samplers, constraint

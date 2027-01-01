@@ -111,12 +111,16 @@ literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,
 binary || && == != < > <= >= + - * / %. PI is a builtin constant.
 
 Fixed arrays: type \`[T; N]\` with a literal length, elements int/real/bool/
-enum/string/record/array. Length mismatch, an empty literal, a constant out-of-range index and a
+enum/string/record/array. Read them: \`print xs\` renders \`[a, b, c]\` for an
+array of scalars (a record, or an array of records/arrays, is refused by name —
+print the fields with \`for x in xs\`); \`len(xs)\` is the length in the type,
+folded to a constant, and \`len(s)\` counts UTF-8 bytes; \`for x in xs\` binds a
+copy of one element per iteration over a snapshot of the array. Length mismatch, an empty literal, a constant out-of-range index and a
 non-int index are all refused at check time; a computed out-of-range index is
 the same error sentence in both engines. An array is a value: assignment,
 argument passing and return copy it, deeply — a record inside an array inside a
-parameter is still a copy. Printing an array, \`for x in xs\`, len and
-push do not exist — the refusals name the alternative.
+parameter is still a copy. \`push\` and jagged arrays do not exist — the
+refusals name the alternative.
 
 Builtins: abs min max floor ceil round sqrt pow sin cos exp log print
 (checker + native); len push (interpreter only).

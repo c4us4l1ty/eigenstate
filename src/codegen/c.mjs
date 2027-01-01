@@ -274,6 +274,11 @@ export function compileC(ast, options = {}) {
   // through the same recursion, emitted after the typedefs it reads.
   const eqHelpers = new Map(); // type key -> helper name
   const eqHelperLines = [];
+  // `print xs` renderers: one per array type, emitted after the typedefs they
+  // take by value. Registered by the prescan so the function bodies that call
+  // them come later in the file; keyed by typedef name, so asking twice is free.
+  const arrayPrinters = new Map(); // typedef name -> lines
+  const arrayPrintLines = [];
   function eqExprFor(t, a, b) {
     if (t.base === 'record' || t.base === 'array') return `${equalityHelper(t)}(${a}, ${b})`;
     if (t.base === 'enum' || t.base === 'string') return `(strcmp(${a}, ${b}) == 0)`;
@@ -314,12 +319,47 @@ export function compileC(ast, options = {}) {
     return b.cname;
   }
 
+  /**
+   * `[a, b, c]`, each element through the scalar printer that already agrees
+   * with the other two engines, so the container format has one implementation
+   * per element kind and none of its own number formatting. One renderer per
+   * array *type* (the typedef carries the length), emitted only for a type a
+   * program prints, and returned by value so `print` keeps working as an
+   * expression as well as a statement.
+   */
+  function arrayPrinter(t) {
+    const td = cTypeOfFull(t, 'printed array');
+    if (arrayPrinters.has(td)) return `eig_print_${td}`;
+    const elem = t.elem || {};
+    let inner;
+    if (elem.base === 'real') inner = 'eig_put_double(a.v[i]);';
+    else if (elem.base === 'int') inner = 'printf("%lld", (long long)a.v[i]);';
+    else if (elem.base === 'bool') inner = 'fputs(a.v[i] ? "true" : "false", stdout);';
+    else if (elem.base === 'string' || elem.base === 'enum') inner = 'fputs(a.v[i], stdout);';
+    else throw new Error(`codegen: print of an array of '${elem.base || '?'}' has no C lowering`);
+    const helperLines = [
+      `static ${td} eig_print_${td}(${td} a) {`,
+      '    fputc(\'[\', stdout);',
+      `    for (size_t i = 0; i < ${t.size}; ++i) {`,
+      '        if (i > 0) fputs(", ", stdout);',
+      `        ${inner}`,
+      '    }',
+      '    fputs("]\\n", stdout);',
+      '    return a;',
+      '}',
+    ];
+    arrayPrinters.set(td, helperLines);
+    arrayPrintLines.push(...helperLines);
+    return `eig_print_${td}`;
+  }
+
   function printHelperFor(t) {
     switch (t?.base) {
       case 'int': return 'eig_print_int';
       case 'real': return 'eig_print_double';
       case 'bool': return 'eig_print_bool';
       case 'enum': case 'string': return 'eig_print_string';
+      case 'array': return arrayPrinter(t);
       default: throw new Error(`codegen: print of a '${t?.base || '?'}' value has no C lowering`);
     }
   }
@@ -374,7 +414,10 @@ export function compileC(ast, options = {}) {
     const a = () => emitExpr(node.args[0], ctx);
     const b = () => emitExpr(node.args[1], ctx);
     const at = node.args[0]?.t?.base;
-    if (at === 'record' || at === 'array' || node.args[1]?.t?.base === 'record' || node.args[1]?.t?.base === 'array') {
+    // `print` is exempt: an array of scalars has a C printer (below), and the
+    // checker is what refuses a record or an array of aggregates.
+    if (name !== 'print' && (at === 'record' || at === 'array'
+        || node.args[1]?.t?.base === 'record' || node.args[1]?.t?.base === 'array')) {
       throw new Error(`codegen: builtin '${name}' on a record/array value has no C lowering`);
     }
     switch (name) {
@@ -395,6 +438,10 @@ export function compileC(ast, options = {}) {
         if (k !== null && Number.isInteger(k) && Math.abs(k) <= 64) return `eig_powi(${a()}, ${k})`;
         throw new Error('codegen: pow in C needs a literal integer exponent (|n| <= 64)');
       }
+      // A string's length in bytes, the same number `len` gives in the
+      // interpreter and Rust: only a string reaches here, because an array's
+      // length is folded into a number by the checker (it is in the type).
+      case 'len': return `((int64_t)strlen(${a()}))`;
       case 'print': return `${printHelperFor(node.args[0]?.t)}(${a()})`;
       default:
         throw new Error(`codegen: builtin '${name}' has no C lowering`);
@@ -569,6 +616,26 @@ export function compileC(ast, options = {}) {
         return;
       }
       case 'for': {
+        if (node.over === 'array') {
+          // One element per iteration, by value: the array is copied once into a
+          // local (struct assignment copies in C), and the loop variable is a
+          // fresh copy of one element, so a write to it cannot reach the array.
+          const id = stmtUniq++;
+          const arrT = cTypeOfFull(node.iter.t, 'iterated array');
+          const elemT = cTypeOfFull(node.elem, 'iterated array element');
+          const inner = {
+            decl: ctx.decl, locals: new Map(ctx.locals), counters: ctx.counters,
+            loopDepth: (ctx.loopDepth ?? 0) + 1,
+          };
+          const varCName = bindName(inner, node.name);
+          inner.locals.set(node.name, { t: node.elem, cname: varCName });
+          out.push(`${pad}{ ${arrT} __es_iter_${id} = ${emitExpr(node.iter, ctx)};`);
+          out.push(`${pad}  for (size_t __es_k_${id} = 0; __es_k_${id} < ${node.iter.t.size}; ++__es_k_${id}) {`);
+          out.push(`${pad}    ${elemT} ${varCName} = __es_iter_${id}.v[__es_k_${id}];`);
+          for (const st of node.body || []) emitStmt(st, inner, depth + 2, out);
+          out.push(`${pad}  } }`);
+          return;
+        }
         if (node.iter?.k !== 'range') {
           throw new Error('codegen: for-loop over a non-range value is not supported by the C backend');
         }
@@ -645,17 +712,21 @@ export function compileC(ast, options = {}) {
   lines.push('static int64_t eig_print_int(int64_t v) { printf("%lld\\n", (long long)v); return v; }');
   lines.push('static bool eig_print_bool(bool v) { fputs(v ? "true\\n" : "false\\n", stdout); return v; }');
   lines.push('static const char *eig_print_string(const char *v) { fputs(v, stdout); fputc(\'\\n\', stdout); return v; }');
-  lines.push('static double eig_print_double(double v) {');
+  // The real printer is split in two because an array prints its elements on one
+  // line: `eig_put_double` writes the digits with no newline, and
+  // `eig_print_double` is that plus a newline, so `print x` and `print [x, y]`
+  // cannot drift into two number formats.
+  lines.push('static void eig_put_double(double v) {');
   lines.push('    char tmp[64];');
-  lines.push('    if (!isfinite(v)) { fputs(v != v ? "NaN\\n" : (v < 0 ? "-inf\\n" : "inf\\n"), stdout); return v; }');
-  lines.push('    if (v == 0.0) { fputs(signbit(v) ? "-0\\n" : "0\\n", stdout); return v; }');
+  lines.push('    if (!isfinite(v)) { fputs(v != v ? "NaN" : (v < 0 ? "-inf" : "inf"), stdout); return; }');
+  lines.push('    if (v == 0.0) { fputs(signbit(v) ? "-0" : "0", stdout); return; }');
   lines.push('    int prec;');
   lines.push('    for (prec = 1; prec <= 17; prec++) {');
   lines.push('        snprintf(tmp, sizeof tmp, "%.*g", prec, v);');
   lines.push('        if (strtod(tmp, NULL) == v) break;');
   lines.push('    }');
   lines.push("    char *epos = strchr(tmp, 'e');");
-  lines.push("    if (!epos) { fputs(tmp, stdout); fputc('\\n', stdout); return v; }");
+  lines.push("    if (!epos) { fputs(tmp, stdout); return; }");
   lines.push('    int exp10 = atoi(epos + 1);');
   lines.push('    char digits[40]; int ndig = 0; int point = 0; int seen_dot = 0;');
   lines.push("    for (char *q = tmp; q < epos; q++) {");
@@ -678,9 +749,8 @@ export function compileC(ast, options = {}) {
   lines.push("        fputc('.', stdout);");
   lines.push('        for (int i = intdigits; i < ndig; i++) fputc(digits[i], stdout);');
   lines.push('    }');
-  lines.push("    fputc('\\n', stdout);");
-  lines.push('    return v;');
   lines.push('}');
+  lines.push('static double eig_print_double(double v) { eig_put_double(v); fputc(\'\\n\', stdout); return v; }');
   lines.push('');
 
   // ---- certified search prelude (src/certify.mjs, src/interval.mjs) ----
@@ -725,10 +795,18 @@ export function compileC(ast, options = {}) {
       if (node.lt?.base === 'record' || node.lt?.base === 'array') equalityHelper(node.lt);
       else if (node.rt?.base === 'record' || node.rt?.base === 'array') equalityHelper(node.rt);
     }
+    // `print` of an array (statement or builtin) needs its renderer declared
+    // before the function that calls it, so it is registered here rather than
+    // during body emission.
+    if (node.k === 'print' && node.e?.t?.base === 'array') arrayPrinter(node.e.t);
+    if (node.k === 'builtin' && node.name === 'print' && node.argTypes?.[0]?.base === 'array') {
+      arrayPrinter(node.argTypes[0]);
+    }
     Object.values(node).forEach(prescan);
   })(m);
   const typedefLines = emitTypedefs();
   if (typedefLines.length > 0) { lines.push(...typedefLines, ''); }
+  if (arrayPrintLines.length > 0) { lines.push(...arrayPrintLines, ''); }
   // The equality-helper flush waits until the memo machinery below has
   // registered the helpers its parameter keys need (a memoized fn whose
   // record/array parameter is never compared with == still needs one).

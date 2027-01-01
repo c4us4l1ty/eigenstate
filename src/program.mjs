@@ -639,7 +639,10 @@ function registerBuiltins(rt) {
     cos: (x) => Math.cos(x),
     exp: (x) => Math.exp(x),
     log: (x) => Math.log(x),
-    len: (x) => x.length,
+    // Bytes, not code units: a compiled engine's `len` is `str::len` / `strlen`,
+    // so the interpreter counts UTF-8 bytes too and the three engines agree about
+    // a string that is not ASCII (docs/ESIR-v0.2.md §1.26).
+    len: (x) => (typeof x === 'string' ? Buffer.byteLength(x, 'utf8') : x.length),
     push: (arr, v) => { arr.push(v); return arr; },
     print: (x) => { console.log(formatValue(x)); return x; },
   };

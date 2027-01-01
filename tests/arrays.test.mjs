@@ -159,9 +159,18 @@ test('arrays: record, string and nested array elements are element types now', (
 });
 
 test('arrays: the operations the language does not have are refused, with the alternative', () => {
-  refused('fn main { let xs: [int; 2] = [1, 2] print xs }', 'ES0301', /print its elements with a loop/);
-  refused('fn main { let xs: [int; 2] = [1, 2] for x in xs { print x } }', 'ES0306', /for i in 0\.\.1/);
+  // `print xs` and `for x in xs` left this list on 2026-12-31 (docs/ESIR-v0.2.md
+  // §1.26): both lower in all three engines now, and tests/array_surface.test.mjs
+  // holds them to one text contract. What is still absent stays refused *by
+  // name*, and the message names the construct that does exist instead.
   refused('fn main { let xs: [int; 2] = [1, 2] } fn f { let e: [int; 0] = [] }', 'ES0306');
+  refused('record P { x: int }\nfn main { let ps: [P; 2] = [P { x: 1 }, P { x: 2 }] print ps }',
+    'ES0301', /iterate with 'for x in xs'/);
+  refused('fn main { let m: [[int; 2]; 2] = [[1, 2], [3, 4]] print m }', 'ES0301', /its elements are \[int; 2\]/);
+  refused('fn main { let xs: [int; 2] = [1, 2] print len(xs[0]) }', 'ES0900', /expected an array or a string/);
+  refused('fn main { for c in "abc" { print c } }', 'ES0900', /only integer ranges and fixed arrays/);
+  // Ragged arrays are still not a type: the length is a literal in `[T; N]`.
+  refused('fn main { let xs: [int; 2] = [1, 2, 3] }', 'ES0306');
 });
 
 test('arrays: indexing and writing require an array', () => {

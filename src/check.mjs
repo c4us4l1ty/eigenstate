@@ -610,12 +610,21 @@ export function checkProgram(ast) {
         err(`literal ${core.value} cannot be an int`);
         return node;
       }
-      // An integer-valued literal may adopt an int position only if i64 can
-      // hold it exactly. Otherwise the literal stays real and the native
-      // backend refuses the program (rustc E0308) after the checker accepted
-      // it, while the interpreter returned the full value.
-      if (Math.abs(core.value) > 2 ** 63) {
-        err(`literal ${core.value} is outside the i64 range of 'int'; write it as a real literal or use a real-typed position`);
+      // An integer-valued literal may adopt an int position only if every engine
+      // can hold it *exactly*. i64 in Rust and C, but a double in the
+      // interpreter: the two words disagree past 2^53, where the same source
+      // literal printed one number in the interpreter and was refused by rustc in
+      // the native backend (`9223372036854775807` printed 9223372036854776000).
+      // Refusing here names the range instead of leaving the disagreement to a
+      // backend, and the message says what to write instead.
+      if (!Number.isSafeInteger(core.value)) {
+        // The source digits are already gone by here (the parser read them into a
+        // double), so the message names the range rather than echoing a number it
+        // would have to round again.
+        err(`this literal is outside the exact integer range (±2^53 = ±9007199254740991) that all engines share — an int here would print one number in the interpreter and fail to compile in the native backend; write it with a decimal point to make it a real (all three engines print the same digits for a real)`);
+        // Typed as the position expects, so the reader gets one diagnostic about
+        // the literal instead of that plus "expected int, got real".
+        setTypeDeep(node, T_NUM('int', cloneDim(expected.dim), expected.unit, expected.scale));
         return node;
       }
       if (node._type?.base === 'real') {
@@ -914,14 +923,19 @@ export function checkProgram(ast) {
   function checkExpr(node, env, opaque = false) {
     switch (node.kind) {
       case 'Number': {
-        // Base follows spelling first (`1.0`, `1e21` are real), then range:
-        // an integer literal that i64 cannot hold exactly is real, because
-        // typing it `int` made the interpreter and the native backend print
-        // different digits for the same value. Context adoption (a literal
-        // taking the dimension/base its position expects) still applies
-        // afterwards, via literalAdopt/promote.
-        const fitsI64 = Number.isInteger(node.value) && Math.abs(node.value) <= 2 ** 63;
-        node._type = (node.isReal || !fitsI64) ? T_REAL() : T_INT();
+        // Base follows spelling first (`1.0`, `1e21` are real), then range: an
+        // integer literal that no engine can hold *exactly* is real, because
+        // typing it `int` made the engines disagree about the same value. The
+        // range is the safe-integer range, not i64: the interpreter's numbers are
+        // IEEE doubles, so `9223372036854775807` is 9223372036854775808 there,
+        // printed as two different digits by the two engines and refused by
+        // rustc in the native backend. i64 is exactly representable only up to
+        // 2^53 in a double, which is 9007199254740991. Context adoption (a
+        // literal taking the dimension/base its position expects) still applies
+        // afterwards, via literalAdopt/promote, so `let x: int = …` is still
+        // refused by name rather than typed real behind the reader's back.
+        const exactInt = Number.isSafeInteger(node.value);
+        node._type = (node.isReal || !exactInt) ? T_REAL() : T_INT();
         // A literal may name its own unit (`5 min`, `9800 km`). Its type is then
         // that unit — not the position's — so a differing target converts at the
         // boundary rather than reinterpreting the number.
@@ -1391,20 +1405,40 @@ export function checkProgram(ast) {
   // "[object Object]", the native backend printed Rust's Debug form), and
   // `print`/binding of a void call produced a rustc error rather than a
   // checker diagnostic. Both are refused here instead of being lowered.
+  // The text contract, in one place (docs/ESIR-v0.2.md §1.26): a scalar prints as
+  // itself; an array of scalars prints as `[a, b, c]` with each element rendered
+  // exactly as that scalar prints; a record, and an array whose elements are
+  // records or arrays, have NO agreed text form and are refused here rather than
+  // printed differently by each engine (the interpreter would say
+  // "[object Object]", Rust would say its Debug form).
+  function printableScalar(t) {
+    if (!t) return true;
+    return t.base === 'int' || t.base === 'real' || t.base === 'bool'
+      || t.base === 'string' || t.base === 'enum';
+  }
+
   function printableType(t) {
     if (!t) return true;
     if (t.base === 'void') return false;
     if (t.base === 'record') return false;
-    if (t.base === 'array') return false;
+    if (t.base === 'array') return printableScalar(t.elem);
     return true;
   }
 
   function requirePrintable(node, where) {
     const t = node ? node._type : null;
     if (printableType(t)) return;
-    err(`${where}: cannot print a value of type ${typeToString(t)}` +
-        (t.base === 'void' ? ' (the call returns no value)' : '') +
-        (t.base === 'array' ? "; print its elements with a loop" : ''));
+    let fix = '';
+    if (t.base === 'void') fix = ' (the call returns no value)';
+    else if (t.base === 'record') fix = "; a record has no agreed text form — print its fields";
+    else if (t.base === 'array') {
+      fix = printableScalar(t.elem)
+        ? ''
+        // The elements are the problem, not the container: the message names the
+        // construct that works now instead of the loop the reader had to write.
+        : `; its elements are ${typeToString(t.elem)}, which have no agreed text form — iterate with 'for x in xs' and print each element`;
+    }
+    err(`${where}: cannot print a value of type ${typeToString(t)}${fix}`);
   }
 
   // A void expression cannot be bound: `let x = f()` where `f` returns
@@ -1526,7 +1560,28 @@ export function checkProgram(ast) {
       }
       case 'len': {
         arity(1);
-        node.args = node.args.map((a) => checkExpr(a, env, opaque));
+        const arg = checkExpr(node.args[0], env, opaque);
+        node.args[0] = arg;
+        const lt = arg ? arg._type : null;
+        if (lt && lt.base === 'array') {
+          // The length is in the type, so this is a constant. Folding it here is
+          // what makes `len` the same fact in all three engines: the IR carries a
+          // number literal, the backends emit it, and the interval evaluator a
+          // constraint runs under never has to know `len` exists.
+          return {
+            kind: 'Number', value: lt.size, isReal: false, unit: '',
+            line: node.line, _type: T_INT(), _foldedFrom: 'len',
+          };
+        }
+        if (lt && lt.base === 'string') {
+          // Bytes, not code units: the interpreter counts UTF-8 bytes too, so
+          // `len("héllo")` is 6 in every engine rather than 5 in one of them.
+          node._type = T_INT();
+          return node;
+        }
+        if (lt && lt.base !== 'any') {
+          err(`len: expected an array or a string, got ${typeToString(lt)}`);
+        }
         node._type = T_INT();
         return node;
       }
@@ -1694,10 +1749,13 @@ export function checkProgram(ast) {
         const it = node.iter._type;
         if (it?.base === 'range') env.set(node.name, T_INT());
         else if (it?.base === 'array') {
-          err(`for loop iterates over ${typeToString(it)}; index it instead, e.g. 'for i in 0..${it.size - 1}'`);
+          // The loop binds one *element*, by value: each iteration is a fresh
+          // binding of a copy, so a write to `x` inside the body cannot reach the
+          // array (the same rule an element read follows in every engine).
           env.set(node.name, it.elem);
+          if (it.elem?.base === 'any') err(`for loop iterates over ${typeToString(it)}; its element type is unknown`);
         } else if (it?.base !== 'any') {
-          err(`for loop iterates over ${typeToString(it)}; only integer ranges are supported by the checker`);
+          err(`for loop iterates over ${typeToString(it)}; only integer ranges and fixed arrays can be iterated`);
           env.set(node.name, T_ANY_DIFF());
         } else env.set(node.name, T_ANY_DIFF());
         checkBlock(node.body, env, fnCtx, opaque);

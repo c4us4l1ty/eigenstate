@@ -372,7 +372,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     // the C record omitting `inert` crashed that printer.
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({
-      len: "builtin 'len'", push: "builtin 'push'",
+      push: "builtin 'push'",
       round: "builtin 'round' (the C backend lowers floor and ceil only)",
     }),
     refusedStrategies: Object.freeze({
@@ -428,7 +428,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store']),
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
-    refusedBuiltins: Object.freeze({ len: "builtin 'len'", push: "builtin 'push'" }),
+    refusedBuiltins: Object.freeze({ push: "builtin 'push'" }),
     // Certified search is a whole algorithm (interval branch and bound), not a
     // knob on the sampler, so the backend opts in explicitly and then refuses
     // the subset it cannot enclose.

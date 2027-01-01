@@ -133,7 +133,6 @@ profile reads and the transcendentals are refused per reason by
 
 | Name | Sentence a compile prints |
 |---|---|
-| `len` | builtin 'len' |
 | `push` | builtin 'push' |
 | `round` | builtin 'round' (the C backend lowers floor and ceil only) |
 
@@ -243,7 +242,6 @@ by `certifyNativeBlockers`, before any toolchain runs.
 
 | Name | Sentence a compile prints |
 |---|---|
-| `len` | builtin 'len' |
 | `push` | builtin 'push' |
 
 ### native (Rust): refused search strategies
