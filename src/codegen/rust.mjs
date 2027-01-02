@@ -1518,7 +1518,12 @@ export function compileRust(ast, options = {}) {
   // programs that certify (docs/ESIR-v0.2.md §1.13).
   if (searches.some((d) => d.strategy === 'certify')) {
     for (const line of certifyPrelude(needsFdlibm)) lines.push(line);
-    for (const line of certifyHc4Prelude()) lines.push(line);
+    // The inverse-propagation pass travels only with a search that has
+    // constraints (docs/ESIR-v0.2.md §1.45); an unconstrained certificate runs
+    // no narrowing and calls none of it.
+    if (searches.some((d) => d.strategy === 'certify' && d.constraints.length > 0)) {
+      for (const line of certifyHc4Prelude()) lines.push(line);
+    }
     for (const line of certifyHelpers()) lines.push(line);
     lines.push('');
   }

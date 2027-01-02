@@ -51,7 +51,7 @@ import { HC4_RELATION_OPCODE, collectHc4IrPredicates } from './hc4-ir.mjs';
  * reporting one. The scalar functions themselves are already emitted (§1.29);
  * this is the arithmetic that wraps them.
  */
-export function certifyPrelude(needsFdlibm = false) {
+export function certifyPrelude(needsFdlibm = false, needsConstraints = false) {
   const out = [
     '/* ---- certified search: interval arithmetic (src/interval.mjs) ---- */',
     'typedef struct { double lo, hi; } EigIv;',
@@ -231,7 +231,13 @@ export function certifyPrelude(needsFdlibm = false) {
   // narrow a box differently split different boxes, so the counters and the gap
   // would differ while both called the result proven: the code below is a
   // statement-for-statement port, not a second design.
-  out.push(
+  //
+  // Emitted only when some certified search in the program declares a constraint
+  // (docs/ESIR-v0.2.md §1.45): an unconstrained search runs no narrowing pass
+  // and has no predicate to refuse, so carrying the pass would be dead code in
+  // the binary and in the source a reader has to audit. The native backend gates
+  // its own copy the same way.
+  if (needsConstraints) out.push(
     '/* ---- three-valued relation images (src/certify.mjs tri) ---- */',
     'static int eig_iv_cmp(EigIv a, EigIv b, int op) {',
     '    int lower_wins = (op == 0 || op == 1);',

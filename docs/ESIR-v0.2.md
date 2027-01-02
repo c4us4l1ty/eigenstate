@@ -3218,6 +3218,54 @@ twelve `cc` errors naming each site — the exact failure this threading had to 
 written against, and the reason the three spellings are separate constants rather
 than one.
 
+### 1.45 The constraint pass travels with the constraints
+
+Both compiled backends emitted their constraint machinery — the neutral-node
+evaluation, the four inverse rules, the three-valued relation images — once per
+program that certified at all, whether or not any search had a `subject to`
+clause. Nothing called it in the unconstrained case (`eig_narrow` guards its HC4
+call, and a search without predicates emits no `eig_hc4_ck_*`), so it was dead
+code: harmless to the answer, expensive to the reader, and exactly the kind of
+"it works because nothing uses it" that this repository keeps finding behind a
+divergence.
+
+**What changed.** `certifyPrelude(needsFdlibm, needsConstraints)` and the native
+emitter's `certifyHc4Prelude()` call are both gated on
+`some(certify search has constraints)`, computed per program. The interval
+arithmetic, the heap, the splitting rule and the sampling stay unconditional:
+they are what an unconstrained certificate is made of.
+
+**Measured.** The same two programs, emitted before and after, in both backends —
+an unconstrained two-dimensional certified search (`minimize (x-0.3)² + (y-0.7)²`,
+tolerance 1e-4) and the same search with one `subject to` clause:
+
+| | C source | C binary | Rust source | Rust binary |
+| --- | --- | --- | --- | --- |
+| unconstrained, before | 38,073 B | 25,320 B | 32,980 B | 3,749,232 B |
+| unconstrained, after | **29,178 B** | 25,320 B | **24,381 B** | 3,749,240 B |
+| constrained, before = after | 40,417 B | 34,032 B | 34,554 B | 3,764,920 B |
+
+The source shrinks 23.4% (C) and 26.1% (Rust) and the constrained program is
+byte-identical. The **binary does not shrink** — both compilers drop the unused
+statics, so this is an audit-surface and compile-input claim, not a footprint
+claim, and the row says so rather than rounding it into one. The committed Rust
+golden for `examples/certified_transcendental.es` (an unconstrained certified
+search) lost exactly the 167 lines of the pass; the constrained
+`examples/certified_beam.es` golden did not move.
+
+**Evidence.** `tests/certify_c.test.mjs` gained one claim: for an unconstrained
+certificate the emitted C contains none of `eig_hc4_eval`, `eig_hc4_revise`,
+`eig_hc4_narrow_coord`, `eig_iv_cmp`, `eig_tri_and` and still contains
+`eig_iv_add`, `eig_heap_push`, `eig_split_at` and `eig_consider_`, while a
+constrained one contains all of them; `tests/certified_parity.test.mjs` gained the
+native half plus a re-statement that the gate changes no certificate (both
+programs still prove the interpreter's bound field for field).
+
+**Falsifier, measured.** (1) Removing the C gate fails that claim (1 of 30). (2)
+Closing the gate — never emitting the pass — fails 14 of 30: every constrained
+certificate no longer builds, which is the boundary the gate has to stay inside.
+(3) Removing the native gate fails the native claim (1 of 23).
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any

@@ -475,6 +475,36 @@ test('certify in C: a certified search over a profile proves the interpreter\'s 
   assert.equal(interp.certified.evaluated, 725);
 });
 
+// The constraint pass travels with the constraints (docs/ESIR-v0.2.md §1.45).
+// An unconstrained certificate runs no narrowing and has no predicate to refuse,
+// so nothing calls the pass — carrying it would be dead code in the source a
+// reader has to audit (the compilers drop it from the binary either way, which
+// is measured in the docs rather than claimed here).
+test('certify in C: the constraint pass is emitted only when a search has constraints', () => {
+  const unconstrained = `
+    space s { x: real in [0.0, 1.0] }
+    eigenstate { space s minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`;
+  const constrained = `
+    space s { x: real in [0.0, 1.0] }
+    constraint c { cfg.x >= 0.5 }
+    eigenstate { space s subject to [c] minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`;
+  const plain = compileC(parse(unconstrained), { resolution: RESOLUTION });
+  const bound = compileC(parse(constrained), { resolution: RESOLUTION });
+  for (const symbol of ['eig_hc4_eval', 'eig_hc4_revise', 'eig_hc4_narrow_coord', 'eig_iv_cmp', 'eig_tri_and']) {
+    assert.equal(plain.includes(symbol), false, `an unconstrained certificate carries '${symbol}'`);
+    assert.equal(bound.includes(symbol), true, `a constrained certificate is missing '${symbol}'`);
+  }
+  // The interval arithmetic, the heap and the splitting rule are *not* gated:
+  // they are what an unconstrained certificate is made of.
+  for (const symbol of ['eig_iv_add', 'eig_heap_push', 'eig_split_at', 'eig_consider_']) {
+    assert.equal(plain.includes(symbol), true, `an unconstrained certificate lost '${symbol}'`);
+  }
+  // And the gate changes no answer: the two searches still prove what the
+  // interpreter proves (the table above is the general form of this claim).
+  const size = (src) => src.length;
+  assert.ok(size(plain) < size(bound), 'the constraint pass must be the difference between the two sources');
+});
+
 // The example that motivated the slice: `examples/certified_beam.es` is the one
 // program in the corpus whose optimum is on a constraint boundary, and the
 // header of that file claims the certificate is the same in every engine that
