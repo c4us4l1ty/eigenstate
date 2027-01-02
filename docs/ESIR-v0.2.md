@@ -3817,7 +3817,7 @@ flatters the bound leaves the *sensitive* axis wide, so boxes that cannot be
 pruned never become thin, and the search spends its budget widening a shape
 instead of closing a gap.
 
-`npm run bench/split_rule.mjs` reproduces the table, `tests/split_rule.test.mjs`
+`node bench/split_rule.mjs` reproduces the table, `tests/split_rule.test.mjs`
 pins both directions of it (the four losses and the beam's win), and the option
 that selects the rejected rule (`certifySplit: 'bound'`) is reachable from the API
 and from nothing else — no CLI flag, neither emitted backend. That containment is
@@ -3972,6 +3972,85 @@ the arithmetic it depends on. That is also the shape of the risk that remains:
 grid oracles only run in two dimensions (`certify_hunt.mjs` adds a 3-field
 vertex oracle, `nonlinear_hunt.mjs` does not).
 
+
+### 1.73 `lineage --json` lost the key and the digests
+
+The text report has always printed the key a search is stored under, and the
+per-declaration digests folded into it:
+
+```
+search cruise#0: key a579671fa0e1
+  closure: a68324a43221 Eigenstate:#3
+           5fba5de37ec1 Constraint:purity
+```
+
+The JSON record — the form a caller automates against — printed neither. `key`
+was never added to the object, and `digests` was a `Map`, which
+`JSON.stringify` writes as `{}`:
+
+| `lineage --json` | before | now |
+| --- | --- | --- |
+| `searches[0].key` | absent | `a579671fa0e1…` (64 hex) |
+| `searches[0].digests` | `{}` | `{"Eigenstate:#3": "a68324…", "Constraint:purity": "5fba5d…", "Profile:grade_b": "ca2ec5…"}` |
+
+The three surfaces now agree on one number: the text key, the JSON key and the
+key the cache stored the result under are the same `a579671fa0e1`. That equality
+is what `hunt/surface_parity_hunt.mjs` checks (it compares the key `lineage`
+prints with the key `run --cache` reports), and `tests/lineage.test.mjs` pins all
+three. A digest nobody can read is a claim, not a record.
+
+### 1.74 A failed run says so in its own document
+
+§1.69 made every *refusal* a record. The runtime failures were left behind, and
+they failed in a worse way than prose: they failed **silently in the document**.
+
+| command | before | now |
+| --- | --- | --- |
+| `solve --json` on `1.0 / cfg.x` over `[-1, 1]` | `[]` on stdout, exit 1, the reason in English on stderr | one record: `ok: false`, `exit: 1`, `error.category: "runtime"`, `errors: [...]` |
+| `solve --json` where one of two searches fails | `[]` — the search that *did* answer was indistinguishable from the one that did not | the record keeps `eigenstates: [<the search that answered>]` next to `errors: [...<the one that did not>]` |
+| `run --json` on the same program | the report, with `errors`, and no verdict field | the report **plus** `ok: false` and `exit: 1` |
+
+The success shapes are untouched, deliberately and for a measured reason: the
+promotion journal compares the stdout digest of a retained realization, so adding
+a field to a successful `run --json`/`solve --json` document invalidates admitted
+records. A caller wanting the verdict on a success path still reads the exit code.
+The tests assert both directions — the failure document carries `ok: false`, and
+`solve --json` on a program that succeeds is still the array it has always been
+(`tests/json_refusals.test.mjs`, 7 tests).
+
+### 1.75 Eight more hunts, and the one thing they found in the words
+
+The hunts now in `hunt/` (all reachable through `npm run hunt`) were extended past
+the search into the surfaces that describe it, the words that document it, and the
+ends of the number line:
+
+| hunt | what it holds to what | coverage | problems |
+| --- | --- | --- | --- |
+| `docs_hunt.mjs` | every backticked path, `npm run <script>`, `§1.N` cross-reference and diagnostic code against the tree | 11 docs, 189 paths, 28 scripts, 29 codes, 51 modules, 77 test files | 1 (below) |
+| `int_hunt.mjs` | discrete domains against brute-force enumeration: negative ranges, single points, ranges wider than the budget, mixed real+int | 80 programs | 0 |
+| `units_hunt.mjs` | every unit-typed program against its base-unit twin: same configuration, same status, gap scaled by the factor | 40 pairs | 0 |
+| `compiled_units_hunt.mjs` | the same twin comparison in the interpreter, Rust and C, plus the vertex-enumeration optimum of the twin | 12 programs × 3 engines | 0 |
+| `digest_hunt.mjs` | cosmetic edits (comment, blank line, reformat, reorder) must move nothing; semantic edits inside a search's closure must move its key; an edit outside the closure must move its own node and nothing else; `0.0`/`0.00`/`1e0` must not matter | 15 edits | 0 |
+| `overflow_hunt.mjs` | `exp(1000·x)`, `1e300·x·y`, `1e200/(x+1e-3)`, `pow(x+2, 400)` — no NaN, no infinite "optimum", no `certified_optimal` over a value the search could not evaluate | 40 programs, 24 shapes | 0 |
+| `surface_parity_hunt.mjs` | `run` vs `solve`, two runs of one command, `lineage`'s key vs the cache's key, `--no-constraint-reuse`, refusal-aware `--evidence` | 5 programs, 20 comparisons | 1 (§1.73) |
+| `support_hunt.mjs` | "will this compile?" from `check --json`, `esir --json` and `compile --support --json`, for both backends | 39 programs × 3 commands × 2 backends | 0 |
+
+The one documentation defect is the shape of the risk the hunt exists for: §1.66
+told the reader to reproduce the axis-rule table by handing npm the *path* to the
+benchmark, which is not a script name — npm looks for a script with that name and
+finds none, so the sentence was a command that could only fail. The command that
+works is `node bench/split_rule.mjs`, which is what the section says now. Nothing
+failed when that sentence rotted; `docs_hunt.mjs` fails now.
+
+Two negative results are worth naming because they were the ones expected to
+break. Overflow: every program whose enclosure leaves the finite doubles is
+refused with `non-finite objective value at configuration …; search refused`,
+never certified over an `Infinity`. Digests: a declaration moved to the top of a
+file changes its *node id* (`Eigenstate:#3` → `Eigenstate:#4`, positions are
+positional) and changes no digest, while a literal inside a closure changes the
+key — which is what the cache's safety depends on and what the first draft of the
+hunt got wrong by keying digests by id instead of by name.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -4032,14 +4111,14 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 946 tests, native parity included
+npm test                                  # 949 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run measure:certify-cost                                        # what a tolerance buys, and what it costs (§1.62)
 npm run measure:split-rule                                          # the axis rule, measured (§1.66)
-npm run hunt                                                        # the seven bug hunts, with their seed counts (§1.72)
+npm run hunt                                                        # the fifteen bug hunts, with their seed counts (§1.72, §1.75)
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -4055,7 +4134,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **946/946 tests**, 200 fuzz
+Measured on this machine at the time of writing: **949/949 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

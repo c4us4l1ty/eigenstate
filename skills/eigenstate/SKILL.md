@@ -257,7 +257,15 @@ Under `--json`, every refusal is one document on stdout with `ok: false` and an
 `exit` equal to the process status: either the `check` payload (`diagnostics`)
 for a program that fails to read, parse or check, or `error: {category, message}`
 for a usage refusal (§1.69). A caller never has to parse a human sentence out of
-stderr to find out what went wrong.
+stderr to find out what went wrong. A *runtime* failure is a record too: a
+search that cannot be evaluated prints `ok: false` with its `errors`, and a
+`solve` where one search failed keeps the ones that answered (§1.74).
+
+`lineage --json` answers the same question the text report does: each search
+carries the `key` its result is cached under and the `digests` folded into it,
+and that key is the one `run --cache` stores under (§1.73). Success shapes of
+`run --json` and `solve --json` (a report, an array) are frozen on purpose —
+retained realizations compare their stdout digests.
 
 `certify` is interval branch and bound over the whole space, and **all three
 engines run it**: the generated Rust and C carry their own outward-rounded

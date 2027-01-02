@@ -512,7 +512,15 @@ async function runCmd(args) {
     throw e;
   }
   if (flags.json) {
-    console.log(JSON.stringify(report, null, 2));
+    // The report, and — when the run failed — the verdict next to it. The
+    // *success* shape is deliberately untouched (retained realizations compare
+    // stdout digests, so an added field would invalidate admitted records), but a
+    // failed run printed `errors` only, so a caller reading the document alone
+    // could not tell it from a successful one except by the exit code (§1.74).
+    const doc = report.errors.length > 0
+      ? { tool: 'eigenstate', version: CLI_VERSION, file: files[0], ok: false, exit: 1, ...report }
+      : report;
+    console.log(JSON.stringify(doc, null, 2));
   } else if (!flags.quiet) {
     // `--quiet` prints only what the program itself prints, so the reference
     // interpreter's stdout can be compared byte-for-byte with the compiled
@@ -757,13 +765,24 @@ async function lineageCmd(args) {
   const ast = enforceCheck(loadProgram(files[0], flags), files[0], flags);
   const lineage = buildLineage(ast);
   if (flags.json) {
+    const resolution = flags.resolution ?? 16;
     console.log(JSON.stringify({
       tool: lineage.tool,
       nodes: lineage.nodes.map((n) => ({
         id: n.id, kind: n.kind, name: n.name, self: n.self, closure: n.closure, deps: n.deps,
       })),
+      // The key each result is stored under, and the per-declaration digests it
+      // folds in (§1.73). The text report printed both; this record printed
+      // neither — `digests` was a Map, which JSON.stringify writes as `{}`, and
+      // `key` was never added. A caller asking the machine-readable question
+      // "under what key is this search cached, and what is in the key" got an
+      // empty object and no answer.
       searches: lineage.searches.map((s) => ({
-        id: s.id, space: s.space, closure: s.closure, digests: s.digests,
+        id: s.id,
+        space: s.space,
+        key: searchKey(s, { resolution }),
+        closure: s.closure,
+        digests: Object.fromEntries(s.digests),
       })),
     }, null, 1));
     return;
@@ -931,6 +950,15 @@ async function solveCmd(args) {
     if (e && e.name === 'CacheError') refuse(flags, 'cache', e.message);
     throw e;
   }
+  if (flags.json && report.errors.length > 0) {
+    // A failed search under `solve --json` printed `[]` on stdout and the reason
+    // in English on stderr: a machine caller saw an empty list where `run --json`
+    // saw a report carrying `errors`. One document, with the reason inside it
+    // (§1.74). The success shape stays the array it has always been.
+    refuse(flags, 'runtime', report.errors[0], 1, {
+      file: files[0], errors: report.errors, eigenstates: report.eigenstates,
+    });
+  }
   if (flags.json) {
     console.log(JSON.stringify(report.eigenstates, null, 2));
   } else if (!flags.quiet) {
@@ -998,7 +1026,8 @@ async function solveCmd(args) {
     // searches, not errors, and this then exited 1 with nothing on stderr. A
     // crossed budget, a false contract clause and an infeasible search all
     // arrived as a bare exit code. The reason goes to stderr in every mode,
-    // including --quiet and --json.
+    // including --quiet; under --json the refusal record above already carries
+    // it, so nothing is written twice.
     for (const e of report.errors) console.error(e);
     process.exit(1);
   }

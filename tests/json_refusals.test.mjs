@@ -131,3 +131,55 @@ test('§1.69 a refusal is one document, even where the command used to print two
   assert.ok(Array.isArray(record.probed) && record.probed.length >= 1);
   assert.match(record.error.message, /ENERGY UNMEASURABLE/);
 });
+
+test('§1.74 a failed run says so in its document, without moving the success shape', () => {
+  const nonFinite = join(work, 'nonfinite.es');
+  writeFileSync(nonFinite, [
+    'space s { x: real in [-1.0, 1.0] }',
+    'eigenstate { space s minimize 1.0 / cfg.x as e strategy certify 0.001 mode one }',
+    '',
+  ].join('\n'));
+
+  // `run --json` on a runtime failure printed the report with `errors` and
+  // nothing else; a caller reading the document could not tell it from a
+  // successful one except through the exit code.
+  const run = cli(['run', nonFinite, '--json']);
+  assert.equal(run.status, 1);
+  const runDoc = JSON.parse(run.stdout.trim());
+  assert.equal(runDoc.ok, false);
+  assert.equal(runDoc.exit, 1);
+  assert.equal(runDoc.errors.length, 1);
+  assert.match(runDoc.errors[0], /non-finite objective value/);
+  // …and the search is still reported, because it is still evidence.
+  assert.ok(Array.isArray(runDoc.eigenstates));
+
+  // `solve --json` printed `[]` on stdout with the reason in English on stderr.
+  const solve = cli(['solve', nonFinite, '--json']);
+  assert.equal(solve.status, 1);
+  const solveDoc = refusal(solve, 'runtime');
+  assert.equal(solveDoc.errors.length, 1);
+  assert.equal(solveDoc.file, nonFinite);
+  assert.equal(solve.stderr.trim(), '', 'under --json the reason must not also go to stderr');
+});
+
+test('§1.74 a partly failed solve keeps the searches that did answer', () => {
+  const mixed = join(work, 'mixed.es');
+  writeFileSync(mixed, [
+    'space good { x: real in [0.0, 1.0] }',
+    'space bad { y: real in [-1.0, 1.0] }',
+    'eigenstate { space good minimize (cfg.x - 0.25) * (cfg.x - 0.25) as e strategy grid mode one }',
+    'eigenstate { space bad minimize 1.0 / cfg.y as f strategy grid mode one }',
+    '',
+  ].join('\n'));
+  const result = cli(['solve', mixed, '--json']);
+  assert.equal(result.status, 1);
+  const doc = refusal(result, 'runtime');
+  assert.equal(doc.eigenstates.length, 1, 'the search that answered is not thrown away with the one that failed');
+  assert.equal(doc.eigenstates[0].space, 'good');
+  assert.equal(doc.errors.length, 1);
+
+  // A successful `solve --json` is still the array it always was.
+  const ok = cli(['solve', join(EXAMPLES, 'certified_mixer.es'), '--json', '--resolution', '3']);
+  assert.equal(ok.status, 0);
+  assert.ok(Array.isArray(JSON.parse(ok.stdout.slice(ok.stdout.indexOf('[')))));
+});
