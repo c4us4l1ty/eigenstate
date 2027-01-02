@@ -280,10 +280,12 @@ quantity is `statically_checked`). A `scope` is `statically_checked`: its grant
 narrows what its body may call (`ES0502`, naming the scope), and a scope with no
 `capability` clause holds nothing.
 
-Inside a `certify` search the C backend refuses one thing by name: a profile
-read, because the emitted enclosure closes over space dimensions only. It refuses
-neither the transcendentals (their enclosure rules are emitted, `docs/ESIR-v0.2.md`
-§1.42) nor `subject to` (§1.43).
+Inside a `certify` search the C backend now refuses **nothing** the native
+backend does not: the transcendentals have their enclosure rules (`docs/ESIR-v0.2.md`
+§1.42), `subject to` has its narrowing (§1.43), and a profile read encloses a
+point because a profile is a compile-time constant (§1.44). A discrete dimension,
+a second objective or an undeclared profile is refused by the same walker, in the
+same words, in both compiled backends (`certifyCBlockers` is gone).
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

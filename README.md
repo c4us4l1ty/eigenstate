@@ -263,8 +263,9 @@ integer exponent, real and int dimensions, `exp`/`log`/`sin`/`cos` through the
 reference's own enclosure rules (`docs/ESIR-v0.2.md` §1.42), and `subject to`
 constraints narrowed by the same two passes the reference runs — HC4 inverse
 propagation over a node table both compiled backends share, then bisection
-(`docs/ESIR-v0.2.md` §1.43). Profile reads are the one thing still refused there
-by name, because the enclosure closes over space coordinates only. The comparison
+(`docs/ESIR-v0.2.md` §1.43), and profile reads, which are compile-time constants
+so their enclosure is a point (§1.44). There is nothing left that C refuses about
+`certify` and the native backend does not. The comparison
 is field for field over the whole record, counters included
 (`tests/certify_c.test.mjs`, `tests/certified_parity.test.mjs`), and the
 transcendental enclosures are additionally compared interval by interval against

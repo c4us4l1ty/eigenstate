@@ -434,20 +434,45 @@ for (const [name, { src, pinned }] of Object.entries(CONSTRAINED)) {
   });
 }
 
-test('certify in C: the constrained fragment no longer refuses constraints', () => {
+test('certify in C: a constrained search is no longer refused, and neither is a profile read', () => {
   const src = `
     space beam { h: real in [0.05, 0.30]  w: real in [0.02, 0.15] }
     constraint stiff { cfg.h * cfg.h * cfg.h * cfg.w >= 0.0002 }
     eigenstate { space beam subject to [stiff] minimize cfg.h * cfg.w as area strategy certify 0.00001 mode one }`;
   assert.deepEqual(backendRefusals(parse(src), 'c'), []);
-  // The one refusal left in `certifyCBlockers` is the profile read: the emitted
-  // enclosure closes over space dimensions only.
+  // §1.44: a profile read inside a certified search, which was the last sentence
+  // this backend had to say about `certify`. The record is a compile-time
+  // constant in every engine, so its enclosure is a point — refusing it was a
+  // gap in the emitter, not in the semantics.
   const withProfile = `
     profile p { alpha: real = 0.5 }
     space s { x: real in [0.0, 1.0] }
-    eigenstate { space s profile p subject to [c] minimize profile.alpha * cfg.x as err strategy certify 0.0001 mode one }
-    constraint c { cfg.x >= 0.0 }`;
-  assert.ok(backendRefusals(parse(withProfile), 'c').some((r) => /search strategy 'certify': profile/.test(r)));
+    constraint c { profile.alpha * cfg.x >= 0.25 }
+    eigenstate { space s profile p subject to [c] minimize profile.alpha * cfg.x as err strategy certify 0.0001 mode one }`;
+  assert.deepEqual(backendRefusals(parse(withProfile), 'c'), []);
+  // What is still refused is refused by the same walker, with the same words, in
+  // both compiled backends: a discrete dimension has no enclosure anywhere.
+  const discrete = `
+    space s { kind: enum { a, b }  x: real in [0.0, 1.0] }
+    eigenstate { space s minimize cfg.x as err strategy certify 0.01 mode one }`;
+  assert.deepEqual(backendRefusals(parse(discrete), 'c'), backendRefusals(parse(discrete), 'native'));
+});
+
+test('certify in C: a certified search over a profile proves the interpreter\'s certificate', async () => {
+  const src = `
+    profile p { alpha: real = 0.5  k: int = 3 }
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint lower { profile.alpha * (cfg.x + cfg.y) >= 0.6 }
+    eigenstate { space s profile p subject to [lower] minimize profile.alpha * (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.0001 mode one }`;
+  const { interp, fromC, printed, cText } = await both(src);
+  assert.equal(cText, printed, 'C record differs from the interpreter for a profile-read certificate');
+  // The certificate leads with the profile it was computed under, and the
+  // narrowing actually ran: 148 halvings is bisection, not a coincidence.
+  assert.equal(fromC.profile, 'p');
+  assert.equal(interp.certified.status, 'certified_optimal');
+  assert.equal(interp.certified.narrowed, 148);
+  assert.equal(interp.certified.boxes, 239);
+  assert.equal(interp.certified.evaluated, 725);
 });
 
 // The example that motivated the slice: `examples/certified_beam.es` is the one
@@ -560,18 +585,11 @@ test('certify in C: the emitted enclosure equals the reference enclosure, interv
   assert.equal(checked, cases.length * 4, 'every interval and every rule was compared');
 });
 
-test('certify in C: a profile read is refused', () => {
-  const src = `
-    profile p { alpha: real = 0.5 }
-    space s { x: real in [0.0, 1.0] }
-    eigenstate { space s profile p minimize profile.alpha * cfg.x as err strategy certify 0.0001 mode one }`;
-  const refusals = backendRefusals(parse(src), 'c');
-  assert.ok(refusals.some((r) => /search strategy 'certify': profile/.test(r)), JSON.stringify(refusals));
-});
+
 
 test('certify: no dead keys — the strategy is not in C’s refused table', () => {
   assert.equal(Object.hasOwn(BACKEND_SUPPORT.c.refusedStrategies, 'certify'), false);
-  assert.equal(BACKEND_SUPPORT.c.certifyOverIntervals, 'constraints');
+  assert.equal(BACKEND_SUPPORT.c.certifyOverIntervals, 'full');
   assert.equal(BACKEND_SUPPORT.native.certifyOverIntervals, 'full');
   // Whatever is emitted is refused per reason first: a construct with no
   // enclosure cannot become legal by changing backend.

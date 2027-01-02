@@ -150,6 +150,21 @@ const PROGRAMS = {
         strategy certify 0.0001
         mode one
     }`,
+  // A certified search that *reads a profile* (docs/ESIR-v0.2.md §1.44). The
+  // record is a compile-time constant, so its enclosure is a point — a backend
+  // that enclosed it as an interval, or refused it, would disagree here.
+  'a certified search over a profile read': `
+    profile p { alpha: real = 0.5  k: int = 3 }
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint lower { profile.alpha * (cfg.x + cfg.y) >= 0.6 }
+    eigenstate {
+        space s
+        profile p
+        subject to [lower]
+        minimize profile.alpha * (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err
+        strategy certify 0.0001
+        mode one
+    }`,
   // A layout dimension is a storage choice, so a backend that lowered it as a
   // plain enum would agree on every number and still be wrong (docs/ESIR-v0.2.md
   // §1.41). The record below is what the interpreter says, so a backend that

@@ -29,8 +29,8 @@
 //     algebraic and transcendental enclosures, and `subject to` narrowing
 //     through the HC4 node table both compiled backends share
 //     (`src/codegen/hc4-ir.mjs`, docs/ESIR-v0.2.md §1.43). The emitted binary
-//     reports the interpreter's certificate field for field, counters included,
-//     and refuses a profile read by name instead of proving a different bound.
+//     reports the interpreter's certificate field for field, counters included —
+//     including for a search that reads a profile (§1.44).
 //
 // It does not lower: tasks, services, race/par and scope.
 // Each of those is a refusal with its name, not a silently different program.
@@ -1817,7 +1817,14 @@ export function compileC(ast, options = {}) {
         cString,
         escIdent,
         cDouble,
-        ivOf: (node) => ivExpr(node, { dimIndex, dims: certifyDims, cDouble, where: `space '${decl.space}'` }),
+        ivOf: (node) => ivExpr(node, {
+          dimIndex,
+          dims: certifyDims,
+          cDouble,
+          where: `space '${decl.space}'`,
+          profile: Boolean(decl.profile),
+          escIdent,
+        }),
         // The constraint pass (docs/ESIR-v0.2.md §1.43) needs the same predicate
         // IR the grid path uses, plus the dimension index the enclosure maps
         // `cfg.<dim>` through.

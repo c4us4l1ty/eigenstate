@@ -324,16 +324,13 @@ export const GRAMMAR_KINDS = Object.freeze({
 export const BACKEND_SUPPORT = Object.freeze({
   c: Object.freeze({
     label: 'C',
-    // `'constraints'` since §1.43 of docs/ESIR-v0.2.md: the emitted binary
-    // certifies the native fragment *including* `subject to` narrowing — the
-    // HC4 inverse pass and the box-consistency bisection are emitted from the
-    // same neutral node table the native backend uses (src/codegen/hc4-ir.mjs),
-    // so a constrained search walks the same boxes, in the same order, and
-    // reports the same counters. `'full'` is the native backend's column; what
-    // separates the two is one refusal — profile reads — reported by
-    // `certifyCBlockers`. `false` would mean the strategy is refused outright,
-    // which it has not been since §1.40.
-    certifyOverIntervals: 'constraints',
+    // `'full'` since §1.44 of docs/ESIR-v0.2.md: the emitted binary certifies
+    // the native fragment exactly — algebraic, transcendental (§1.42) and
+    // `subject to` (§1.43) — and, since §1.44, a profile read inside a certified
+    // search, which is the last sentence this backend used to refuse. The two
+    // walkers are the same list now (`certifyNativeBlockers`), so `certify` in C
+    // is refused per reason by exactly the sentences the native backend uses.
+    certifyOverIntervals: 'full',
     // `layout` joined on 2026-12-30 (docs/ESIR-v0.2.md §1.41): this backend
     // emits both decoders and the runtime witness, so a representation
     // dimension is now a representation choice in both binaries rather than an
@@ -452,11 +449,13 @@ export const BACKEND_SUPPORT = Object.freeze({
       // O(k) and the space is never materialised (tests/subsample.test.mjs).
       // `certify` left it on 2026-12-30 with `src/codegen/c_certify.mjs`: the
       // emitted C runs the reference's branch and bound — same enclosures, same
-      // samples, same heap, same stopping rule — over the reference's fragment:
+      // samples, same heap, same stopping rule — over the reference's whole
+      // fragment:
       // algebraic, the transcendental enclosures since §1.42, and the constraint
       // narrowing since §1.43 (same HC4 node table, same bisection, same
       // counter-commit rule), so a constrained search walks the same boxes. A
-      // profile read is what `certifyCBlockers` still refuses
+      // and — since §1.44 — a profile read inside it, so the two backends now
+      // refuse the same certified searches for the same reasons and nothing else
       // (tests/certify_c.test.mjs compares the records, counters included).
     }),
     refusedStatements: Object.freeze({
@@ -671,46 +670,6 @@ function certifyNativeBlockers(ast, node) {
   return found;
 }
 
-/**
- * The C backend's `certify` subset (`src/codegen/c_certify.mjs`).
- *
- * Everything the native backend already refuses is refused here too — the two
- * walkers share the sentence list, so a construct that has no enclosure cannot
- * become legal by changing backend. On top of that, one thing is refused that
- * the Rust emission *can* carry and this one cannot, and it is a refusal of
- * evidence rather than of convenience:
- *
- *   * **profile reads** — the emitted enclosure closes over space coordinates
- *     only, so a certified search that reads a profile has no enclosure to
- *     search, and approximating one would prove a different bound under the same
- *     name than the interpreter proves.
- *
- * Two refusals have left this list because the passes behind them were
- * *emitted*, not approximated: the `exp`/`log`/`sin`/`cos` enclosures
- * (docs/ESIR-v0.2.md §1.42) and — the one that made the certificate
- * three-engine — `subject to` narrowing (§1.43: the same HC4 node table, the
- * same bisection, the same counter-commit rule), which is why a constrained
- * search now walks the same boxes, in the same order, in all three engines.
- */
-function certifyCBlockers(ast, node) {
-  const found = [...certifyNativeBlockers(ast, node)];
-  const push = (reason) => {
-    const message = `search strategy 'certify': ${reason}`;
-    if (!found.includes(message)) found.push(message);
-  };
-  if (node.profile) {
-    push(`profile '${node.profile}' (the C backend's enclosure closes over space dimensions only)`);
-  }
-  // Two refusals left this list on measurements, not on intent: the
-  // transcendental enclosures (§1.42) and then constraint narrowing (§1.43).
-  // What the C backend proves for a constrained search is now the certificate the
-  // interpreter and the native binary prove, field for field, boxes and counters
-  // included (tests/certify_c.test.mjs), which is the condition both refusals
-  // were waiting on. Profile reads are the one thing still refused here, because
-  // the emitted enclosure closes over space dimensions only.
-  return found;
-}
-
 // The second backend's subset (`src/codegen/c.mjs`). C lowers spaces,
 // constraints, laws, profiles, functions, records, memoized functions and
 // `grid` searches; tasks and everything else is refused with its own name,
@@ -808,9 +767,6 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
       }
       if (name === 'certify' && spec.certifyOverIntervals === 'full') {
         found.push(...certifyNativeBlockers(ast, node));
-      }
-      if (name === 'certify' && spec.certifyOverIntervals === 'constraints') {
-        found.push(...certifyCBlockers(ast, node));
       }
     }
     for (const v of childrenOf(node)) {

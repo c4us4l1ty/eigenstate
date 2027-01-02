@@ -862,8 +862,8 @@ and exits 1. `evidence: none` still stops the run and prints nothing;
 C backend refused around the bound was the `certify` strategy; `subsample` joined
 on the same day and `certify` itself lowered on 2026-12-31 (`src/codegen/c_certify.mjs`,
 `tests/certify_c.test.mjs` — the algebraic half, then the transcendentals in
-§1.42 and `subject to` narrowing in §1.43; a profile read inside a certified
-search is the one refusal left), so `examples/degraded_modes.es` (three profile rungs,
+§1.42, `subject to` narrowing in §1.43 and profile reads in §1.44, after which
+there is nothing left to refuse), so `examples/degraded_modes.es` (three profile rungs,
 1071 configurations under one 1200 bound) and `examples/budgeted_search.es` (48
 drawn points of 289) both compile and run in C (`tests/budgets.test.mjs`,
 `tests/subsample.test.mjs`).
@@ -3029,8 +3029,9 @@ reads inside a certified search: the reference narrows each box with bisection
 and HC4 inverse propagation before sampling it, and neither pass was emitted in C.
 A C search that skipped them would split a different box order and report a
 different certificate under the same name. `examples/certified_beam.es` was
-therefore a two-engine certificate at the end of this slice; §1.43 is the slice
-that closed the constraint half, and the profile read is the one refusal left.
+therefore a two-engine certificate at the end of this slice; §1.43 closed the
+constraint half, and §1.44 the profile read — after which this backend refuses
+nothing about `certify` that the native backend does not.
 
 **Evidence.** `tests/certify_c.test.mjs` grew three things. (1) A direct
 enclosure-parity claim: the test assembles a probe out of the same two preludes
@@ -3128,7 +3129,8 @@ corpus with `pruned_infeasible: 1`), a root the constraints refute
 round is not a fixpoint — each comparing the entire `certified` block, the row,
 the `constraint_results` evidence list and the `classification` map, with the
 interpreter's own counters pinned so a stale expectation fails. One claim is the
-refusal list (empty for a constrained search, one sentence for a profile read);
+refusal list (empty for a constrained search, and for a profile-reading one —
+§1.44, which deleted the last sentence in `certifyCBlockers`);
 one is the example: `examples/certified_beam.es` is compared across **three**
 engines (interpreter, native, C) on the full record, with the header's own
 numbers (55 boxes, 173 evaluations, gap 9.114583333334064e-6, 13 revisions)
@@ -3139,10 +3141,9 @@ backend), and the differential fuzzer gained a `certify_constrained` shape whose
 seed picks the space and the constraint form — half-plane, product, difference,
 square — so each narrowing rule is fuzzed and the whole `certified` block is
 compared interpreter against native on every seed. The support record's column
-value changed from `'unconstrained'` to `'constraints'`; `certifyCBlockers` is
-down to one sentence (the profile read, whose enclosure closes over space
-dimensions only), and the committed matrix in `docs/SUPPORT-MATRIX.md` was
-regenerated from it.
+value changed from `'unconstrained'` to `'constraints'` (and to `'full'` in
+§1.44, when the last refusal went), and the committed matrix in
+`docs/SUPPORT-MATRIX.md` was regenerated from it.
 
 **Falsifier, measured** — each defect introduced into the emitter, the suite run,
 the tree restored:
@@ -3165,6 +3166,57 @@ pinned (row three), and the `div` enclosure itself is pinned elsewhere (§1.42's
 bit-exact probe), but the HC4 evaluation of a division node is covered only by
 construction. A future program with a division whose upper bound is tighter than
 its sibling's would close it.
+
+### 1.44 The C certificate reads profiles, and that is the last `certify` refusal
+
+`certifyCBlockers` had one sentence left after §1.43: a certified search that
+reads a profile. The reason it gave was true of the emitter and false of the
+language — a profile is a **compile-time constant record**, so a read of
+`profile.alpha` inside an enclosure is a point, not an interval, in every engine
+(`src/certify.mjs` `encloses` it that way). Nothing about the semantics needed
+approximating; the C emitter simply had no path for the node.
+
+**What changed.** `ivExpr` learned the field (`eig_point((double)(profile->f))`),
+and the profile is threaded through the emitted certify functions as a pointer —
+`eig_iv_obj_<idx>`, `eig_bounds_<idx>`, `eig_iv_ck_*`, `eig_refutable_<idx>`,
+`eig_narrow_<idx>`, `eig_consider_<idx>`. The three spellings the emitter needs
+are named in the code so they cannot be mixed up: `profArg` (inside the emitted
+functions, where the record is a pointer), `profPass` (from the search, where it
+is a local value), and `profDeref`/`profValue` for the scalar predicate and
+objective functions the constrained-strategy path already emits, which take the
+record **by value** because their signatures are shared with that path and are
+not this module's to change. A search without a profile emits byte-identical code
+— all four strings are empty — which the snapshot corpus checks. The record's
+`profile` field is the profile's name now instead of `null`, which is what the
+interpreter and the native binary already reported.
+
+**The claim this closes.** `certifyCBlockers` (and its `'constraints'` column
+value) is deleted: `BACKEND_SUPPORT.c.certifyOverIntervals` is `'full'`, the
+per-reason walker for both compiled backends is `certifyNativeBlockers`, and the
+C backend now refuses **nothing** about `certify` that the native backend does
+not — a discrete dimension, a second objective, a builtin with no enclosure, or
+an undeclared profile. The support matrix's C section is the native section, and
+the docs say so with one sentence instead of two paragraphs.
+
+**Evidence.** `tests/certify_c.test.mjs` (29 claims) gained one: a certified
+search whose constraint *and* objective both read `profile.alpha`, compared field
+for field against the interpreter (239 boxes, 725 evaluations, 148 halvings,
+gap 8.461028337494736e-5), plus the record's `profile` field. The refusal claim
+became a lowering claim that asserts the refusal list is empty for both a
+constrained search and a profile-reading one, and that what *is* still refused —
+a discrete dimension — is refused with the same words by both backends
+(`assert.deepEqual` of the two lists, which is the strongest form of "the
+walkers are one list"). `tests/backend_conformance.test.mjs` gained the same
+program as an obligation for any third backend.
+
+**Falsifier, measured.** (1) Enclosing a profile read as a whole line instead of
+a point fails the profile certificate claim — 1 of 29 — and leaves the other 28
+green. (2) Reporting `profile: null` in the record, which is what C did before,
+fails the same claim. (3) Passing the pointer where the by-value scalar functions
+expect the record does not merely fail a claim: it fails the **build**, with
+twelve `cc` errors naming each site — the exact failure this threading had to be
+written against, and the reason the three spellings are separate constants rather
+than one.
 
 ## 2. A divergence this gate found and fixed
 

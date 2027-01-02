@@ -293,9 +293,10 @@ endpoints, the same \`exp\`/\`log\`/\`sin\`/\`cos\` rules (docs/ESIR-v0.2.md
 \§1.42, compared interval by interval against \`src/interval.mjs\`), and since
 \§1.43 the same constraint narrowing — the HC4 inverse pass over the node table
 both compiled backends share, then the bisection, so a constrained search visits
-the same boxes in the same order. What it still refuses inside a certified search
-is a profile read, by name and before any toolchain runs: the emitted enclosure
-closes over space coordinates only.
+the same boxes in the same order. A profile read inside a certified search
+encloses a point in every engine, because a profile is a compile-time constant
+record (\§1.44) — so the C backend refuses nothing about \`certify\` that the
+native backend does not.
 
 The enclosures cover + - * / sqrt pow exp log sin cos; floor and ceil are step
 functions with no interval image that is not the whole line, so a certified

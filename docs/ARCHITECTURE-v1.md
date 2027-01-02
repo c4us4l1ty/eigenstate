@@ -1044,9 +1044,12 @@ neutral node table both compiled backends now share (`src/codegen/hc4-ir.mjs`),
 then the six-round box-consistency bisection, with the reference's own commit
 rule for the two counters. (The distinction §1.29 drew still stands and is now
 discharged rather than cited: an enclosure is not a scalar, so the rules were
-ported, not borrowed from the host.) One thing is still refused by name instead
-of approximated (`certifyCBlockers`, `src/esir.mjs`): profile reads, because the
-emitted enclosure closes over space coordinates only. `examples/certified_beam.es`
+ported, not borrowed from the host.) Since §1.44 there is nothing left for the C
+backend to refuse about `certify` that the native backend does not: a profile is a
+compile-time constant record, so its enclosure is a point, and the record is
+threaded through the emitted enclosure functions. `certifyCBlockers` and its
+`'constraints'` column value are deleted; both compiled backends refuse the same
+certified searches per reason, with the same sentences. `examples/certified_beam.es`
 — a constrained search whose optimum sits on the constraint boundary — is
 therefore a **three-engine certificate** now, compared across the interpreter,
 the native binary and the C binary on the full record; `tests/certify_c.test.mjs`
@@ -1217,7 +1220,7 @@ claims (§3 separation rule).
 | `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; budget and law enforcement are here (I1), reuse counters and evaluated-node measurement are here (I2 slice 1) |
 | `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; constraint pruning is implemented experimentally (I2 slice 1) and subexpression memoization (I2 slice 2) begins here, witness handling remains I4 |
 | `src/node-memo.mjs` | **new 2026-12-30** (I2 slice 2): per-search cache of pure scalar subexpressions keyed by their configuration read set, with the fail-closed purity plan it shares with `constraint-reuse.mjs`; interpreter-only, and it reports rather than claims (§8) |
-| `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage. A native branch-and-bound backend now exists: `src/codegen/c_certify.mjs` emits it in C over the reference's whole fragment (2026-12-31, §12) — algebraic, transcendental (§1.42) and constrained, through the shared HC4 node table (`src/codegen/hc4-ir.mjs`, §1.43) — and refuses only profile reads by name |
+| `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage. A native branch-and-bound backend now exists: `src/codegen/c_certify.mjs` emits it in C over the reference's whole fragment (2026-12-31, §12) — algebraic, transcendental (§1.42), constrained through the shared HC4 node table (`src/codegen/hc4-ir.mjs`, §1.43) and profile-reading (§1.44) — so `certify` in C has no refusal the native backend does not have |
 | `src/lineage.mjs`, `src/cache.mjs` | retain; closure keys become candidate identity (I7); add causal edges (I2) |
 | `src/thermo.mjs` | retain; **is** erasure accounting under a declared-width calibration (2026-12-30): typed widths at every destructive write, per-site breakdown, `unaccounted_erasures` for sites it cannot type; the energy half of I5 stays open (`ES0409`) |
 | `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |
