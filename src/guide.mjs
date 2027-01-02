@@ -10,6 +10,25 @@
 // not add one. When a statement here disagrees with SYNTAX-v0.2.md or
 // ESIR-v0.2.md, those documents win and this file is a bug.
 
+import { CODES } from './diagnostics.mjs';
+
+/**
+ * The code table, generated from `CODES` rather than typed out again.
+ *
+ * It was typed out again, and drifted: ES0408, ES0801, ES0802 were in the
+ * checker and absent here, and every new code would have widened the gap (§1.78).
+ * Two columns, read left to right, derived from the same object the checker and
+ * docs/DIAGNOSTICS.md are held to.
+ */
+function codeRows() {
+  // One code per line, in code order. Two columns were tried and read badly: the
+  // summaries are sentences, so a column long enough not to wrap is a column too
+  // long to scan.
+  return Object.keys(CODES).sort()
+    .map((code) => `  ${code}  ${CODES[code].summary}`)
+    .join('\n');
+}
+
 const TOPICS = {
   start: {
     title: 'Start here',
@@ -426,20 +445,7 @@ runs one table of obligations against both.`,
 
 Codes (docs/DIAGNOSTICS.md is normative):
 
-  ES0100  parse failure                    ES0201  unbound identifier
-  ES0202  unknown declaration              ES0203  declaration used as a value
-  ES0204  wrong argument count             ES0205  duplicate/missing name or field
-  ES0301  type error                       ES0302  dimension mismatch
-  ES0303  same dimension, different units   ES0304  unknown unit factor
-  ES0305  conversion into an int truncates ES0306  array length/type/index
-  ES0307  quantity declaration             ES0401  design-space constant invalid
-  ES0402  strategy or mode unusable        ES0403  budget invalid or nothing to bound
-  ES0404  law has nothing to check         ES0405  contract names no function
-  ES0406  clause false for the whole domain (warning, not an error)
-  ES0407  store record holds a real (only int, bool, string encode)
-  ES0501  @derive Memo on an impure fn     ES0502  capability required, not held
-  ES0601  no engine executes it            ES0701  reserved eig_ prefix
-  ES0900  other
+${codeRows()}
 
 Example: real<km> + real<m> is ES0303 with the fix
 'let b_in_km: real<km> = b'; real<km> + real<s> is ES0302, because no unit

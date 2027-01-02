@@ -807,11 +807,21 @@ function promotionDirectory(flags) {
 }
 
 function readCandidateJson(file) {
+  let parsed;
   try {
-    return JSON.parse(readFileSync(file, 'utf8'));
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch (e) {
     throw new PromotionError(`candidate: cannot read a valid JSON artifact '${file}': ${e.message}`);
   }
+  // `promote` read `candidate.admission` before anything validated the shape, so
+  // a file containing `null` — or a number, or a string — died with
+  // `TypeError: Cannot read properties of null` and a stack trace instead of a
+  // refusal (§1.76). A candidate is a JSON object; say so, by name.
+  const shape = parsed === null ? 'null' : Array.isArray(parsed) ? 'an array' : typeof parsed;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new PromotionError(`candidate: '${file}' is ${shape}, not a JSON object; a candidate artifact is an object with at least 'kind' and 'payload'`);
+  }
+  return parsed;
 }
 
 function promotionFailure(e, flags) {

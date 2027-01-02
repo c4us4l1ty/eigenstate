@@ -4051,6 +4051,89 @@ positional) and changes no digest, while a literal inside a closure changes the
 key — which is what the cache's safety depends on and what the first draft of the
 hunt got wrong by keying digests by id instead of by name.
 
+
+### 1.76 A candidate that is not an object was dereferenced before it was checked
+
+`promote` read `candidate.admission` to default the admission record, and the
+shape of the artifact was validated later, inside the promotion module. A file
+containing `null` therefore died before validation could refuse it:
+
+```
+$ eigenstate promote null.json --promotion dir
+TypeError: Cannot read properties of null (reading 'admission')
+    at promoteCmd (bin/eigenstate.mjs:…)
+```
+
+Exit 1, no record, and nothing a caller could act on — the least useful way for a
+command that exists to validate artifacts to fail. `readCandidateJson` now
+refuses the shape by name, for `null`, a number, a string and an array alike:
+
+```
+candidate: 'null.json' is null, not a JSON object; a candidate artifact is an
+object with at least 'kind' and 'payload'
+```
+
+and under `--json` that refusal is the record §1.69 defines
+(`ok: false`, `exit: 1`, `error.category: "promotion"`). Nothing is written to the
+journal on any of those paths — `tests/promotion.test.mjs` asserts the replay is
+still empty after four malformed candidates.
+
+### 1.77 The depth limit of an engine is a diagnostic, not a traceback
+
+A flat sum is not a syntax error, but it recurses once per operator in the
+checker, and the engine's stack is finite. The measured boundary on this machine:
+**975 summed terms check, 1000 do not**. At 1000 the process used to die like
+this:
+
+```
+RangeError: Maximum call stack size exceeded
+    at checkExpr (file:///…/src/check.mjs:924:21)
+    at unifyNumericPair (…)
+    at checkBinary (…)
+```
+
+— exit 1, no diagnostic, no code, and no way for a caller to distinguish "your
+program is too deep for this engine" from "the compiler is broken". The checker
+is now wrapped: a stack overflow becomes `ES0110`, category `resource`, with the
+fix in the record:
+
+```
+CHECK FAILED in deep.es (1 error(s)):
+  deep.es  ES0110  the checker recursed past this engine's stack: the program
+  nests deeper than the engine can follow (a resource limit, not a syntax error —
+  split the expression into named values)
+      fix: split the expression into named values, or flatten the nesting
+```
+
+`check`, `run`, `esir` and `compile --support` all answer this way, in text and
+under `--json` (`tests/checker.test.mjs`). The parser keeps its own limit and its
+own code — 5 000 nested parentheses still report `ES0100`, because that failure
+happens while reading the source and the source really is beyond the grammar
+reader's depth. The two limits are different limits and the codes say so.
+
+### 1.78 The guide's code table had drifted from the code table
+
+`guide diagnostics` printed a table typed out by hand. It was missing three codes
+the checker already produced — `ES0408`, `ES0801`, `ES0802` — so an agent that
+followed the offline guide could read its own `check --json` result and find no
+row for the code. The table is now generated from `CODES` (one code per line, in
+code order), which is the same object `docs/DIAGNOSTICS.md` is held to, so the
+two cannot part company again. `tests/agent_cli.test.mjs` asserts the direction
+that failed (every code appears with its summary) and the one that would be
+worse: the guide mentions no code the table does not have.
+
+### 1.79 Two more hunts: artifacts and scale
+
+| hunt | what it feeds | coverage | problems |
+| --- | --- | --- | --- |
+| `artifact_hunt.mjs` | `candidate`, `promote`, `ontology` with eleven malformed JSON artifacts each, `verify` with five damaged journals — truncated, wrong-typed, hand-edited | 78 cases | 1 (§1.76) |
+| `scale_hunt.mjs` | shapes the corpus does not contain: 100 / 975 / 1000 / 5000-term sums, 300 and 5000 nested parentheses, 400 functions, a 2000-call chain, a 20-field space, 30 constraints, a 500-element array, a 10 KB string literal — each through four commands | 12 shapes × 4 commands | 1 (§1.77) |
+
+Both hunts are written to the failure mode rather than the feature: an artifact
+hunt exists because a reader's input is hostile by default, and a scale hunt
+because a compiler that answers a hard program with a traceback has failed in the
+way that costs the caller the most time.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -4111,14 +4194,14 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 949 tests, native parity included
+npm test                                  # 952 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run measure:certify-cost                                        # what a tolerance buys, and what it costs (§1.62)
 npm run measure:split-rule                                          # the axis rule, measured (§1.66)
-npm run hunt                                                        # the fifteen bug hunts, with their seed counts (§1.72, §1.75)
+npm run hunt                                                        # the seventeen bug hunts, with their seed counts (§1.72, §1.75, §1.79)
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -4134,7 +4217,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **949/949 tests**, 200 fuzz
+Measured on this machine at the time of writing: **952/952 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

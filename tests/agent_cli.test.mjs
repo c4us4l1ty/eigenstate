@@ -468,3 +468,24 @@ test('§1.71 an option the command does not read is refused, not ignored', () =>
   assert.equal(record.error.category, 'usage');
   assert.match(record.error.message, /--profile/);
 });
+
+test('§1.78 guide diagnostics lists every code in the table, because it is generated from it', () => {
+  // The topic printed a code table that was typed out a second time, and it had
+  // drifted: ES0408, ES0801 and ES0802 were in the checker and absent from the
+  // guide, so an agent reading the offline guide could not find the code its own
+  // check had just returned. The table is now generated from `CODES`.
+  const out = spawnSync(process.execPath, [join(ROOT, 'bin', 'eigenstate.mjs'), 'guide', 'diagnostics'],
+    { encoding: 'utf8' });
+  assert.equal(out.status, 0);
+  return import('../src/diagnostics.mjs').then(({ CODES }) => {
+    for (const code of Object.keys(CODES)) {
+      assert.ok(out.stdout.includes(`${code}  ${CODES[code].summary}`),
+        `${code} is in CODES but not in 'guide diagnostics'`);
+    }
+    // …and the guide does not invent codes the table does not have.
+    const mentioned = [...out.stdout.matchAll(/\bES\d{4}\b/g)].map((m) => m[0]);
+    for (const code of new Set(mentioned)) {
+      assert.ok(CODES[code], `guide diagnostics mentions ${code}, which is not in CODES`);
+    }
+  });
+});

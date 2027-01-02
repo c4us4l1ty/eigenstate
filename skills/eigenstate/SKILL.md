@@ -267,6 +267,13 @@ and that key is the one `run --cache` stores under (§1.73). Success shapes of
 `run --json` and `solve --json` (a report, an array) are frozen on purpose —
 retained realizations compare their stdout digests.
 
+Two limits worth knowing before blaming your program: a source that nests deeper
+than the checker can follow answers `ES0110` (category `resource`, measured at
+975 summed terms checking and 1000 not) rather than a traceback (§1.77), and a
+candidate artifact that is not a JSON object is refused by name instead of being
+dereferenced (§1.76). `guide diagnostics` lists every code, generated from
+`src/diagnostics.mjs` rather than typed out again (§1.78).
+
 `certify` is interval branch and bound over the whole space, and **all three
 engines run it**: the generated Rust and C carry their own outward-rounded
 intervals, box splitting, heap and stopping rule, and

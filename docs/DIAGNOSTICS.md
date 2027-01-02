@@ -18,6 +18,7 @@ capability, rename an identifier — without parsing English.
 | Code | Category | Meaning | Typical fix |
 |---|---|---|---|
 | `ES0100` | parse | source does not parse (lexer or parser) | fix the syntax at the reported line |
+| `ES0110` | resource | the source nests deeper than this engine can follow (a limit of the engine, not a syntax error) | split the expression into named values |
 | `ES0201` | names | unbound identifier | declare it, or fix the spelling |
 | `ES0202` | names | unknown function, record, space, store, constraint or service | declare it before use |
 | `ES0203` | names | a declaration used as a value (`f` without a call) | call it |
