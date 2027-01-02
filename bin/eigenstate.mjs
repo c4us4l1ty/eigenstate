@@ -729,9 +729,17 @@ async function solveCmd(args) {
       }
       if (es.certified) {
         const c = es.certified;
-        console.log(`  certified: ${c.status}, proven gap ${c.gap} (tolerance ${c.tolerance}), ` +
+        // `c.gap` is `null` when the search has no incumbent (docs/ESIR-v0.2.md
+        // §1.52): a record says "no gap was proven", not "the gap is Infinity".
+        console.log(`  certified: ${c.status}, proven gap ${c.gap === null ? 'none' : c.gap} (tolerance ${c.tolerance}), ` +
           `${c.boxes} box(es), ${c.splits} split(s), ${c.evaluated} exact evaluation(s)`);
         console.log(`  claim: ${c.claim}`);
+        // Which pass each constraint got, so a bisection-only constraint is
+        // visible in the report and not only in the record (ESIR §1.48).
+        if (c.narrowing && c.narrowing.length > 0) {
+          console.log(`  narrowing: ${c.narrowing.map((n) => `${n.constraint}(${n.method})`).join(', ')}, ` +
+            `${c.narrowed} halving(s), ${c.revised} revision(s)`);
+        }
       }
       for (const e of es.eigenstates) {
         const cfg = JSON.stringify(e.config);
@@ -1139,6 +1147,9 @@ function printReport(report) {
       console.log(`  ${es.space} [${es.mode}]: ${size}`);
       if (es.guarantee) console.log(`    guarantee: ${es.guarantee} (${es.strategy})`);
       if (es.certified) console.log(`    proof: ${es.certified.claim}`);
+      if (es.certified && es.certified.narrowing && es.certified.narrowing.length > 0) {
+        console.log(`    narrowing: ${es.certified.narrowing.map((n) => `${n.constraint}(${n.method})`).join(', ')}`);
+      }
     }
   }
   if (report.memo && report.memo.entries > 0) {

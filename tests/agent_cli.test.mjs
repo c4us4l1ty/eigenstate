@@ -156,6 +156,36 @@ test('agent: doctor --json answers the environment question in one shot', () => 
   assert.ok(doc.examples.includes('orbital_design.es'));
 });
 
+test('agent: the human report states the narrowing, and a missing gap as none', () => {
+  // The report is the interface most readers see, so the two things §1.48–§1.52
+  // added must be visible there and not only in the JSON record (docs/ESIR-v0.2.md):
+  // which pass each constraint got, and a gap that was never proven printed as
+  // `none` rather than as JavaScript's `Infinity`.
+  const dir = mkdtempSync(join(tmpdir(), 'eig-report-'));
+  const ruled = join(dir, 'ruled.es');
+  writeFileSync(ruled, `
+space s { x: real in [0.0, 2.0]  y: real in [0.0, 2.0] }
+constraint hp { cfg.x + cfg.y >= 1.0 }
+eigenstate { space s subject to [hp] minimize (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.00001 mode one }
+`);
+  const out = execFileSync(process.execPath, [CLI, 'run', ruled], { encoding: 'utf8' });
+  assert.match(out, /narrowing: hp\(inverse_rules\)/);
+
+  const starving = join(dir, 'starving.es');
+  writeFileSync(starving, `
+space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+constraint band { cfg.x + cfg.y >= 0.6 && cfg.x + cfg.y <= 0.65 }
+eigenstate { space s subject to [band] minimize cfg.x as err strategy certify 0.001 1 mode one }
+`);
+  const empty = execFileSync(process.execPath, [CLI, 'run', starving], { encoding: 'utf8' });
+  assert.match(empty, /narrowing: band\(bisection_only\)/);
+  // The JSON record is where the gap is: `null`, because no gap was proven.
+  const record = JSON.parse(execFileSync(process.execPath, [CLI, 'run', starving, '--json'], { encoding: 'utf8' }));
+  assert.equal(record.eigenstates[0].certified.gap, null);
+  assert.deepEqual(record.eigenstates[0].certified.narrowing,
+    [{ constraint: 'band', method: 'bisection_only' }]);
+});
+
 test('agent: compile --support --json refuses from the IR without a toolchain', () => {
   const ok = runJson(['compile', 'examples/orbital_design.es', '--support', '--json']);
   assert.equal(ok.status, 0);
