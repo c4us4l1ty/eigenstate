@@ -3590,13 +3590,14 @@ the root, the pop, the child and the budget-repush site. The goldens of
 `examples/certified_beam.es` and `examples/certified_transcendental.es` moved by
 exactly those lines and nothing else.
 
-**Evidence.** `tests/known_optima.test.mjs` (5 claims, new): four programs with
-closed-form optima, each checked twice — against the closed form and against a
-dense 201×201 feasible grid that must not beat the certified value — and the same
-closed forms asked of the compiled Rust and C binaries. `tests/certified_mixer.test.mjs`
+**Evidence.** `tests/known_optima.test.mjs` (6 claims, new; §1.56 adds the
+randomized half): four programs with closed-form optima, each checked twice —
+against the closed form and against a dense 201×201 feasible grid that must not
+beat the certified value — the same closed forms asked of the compiled Rust and C
+binaries, and 40 random linear programs against vertex enumeration. `tests/certified_mixer.test.mjs`
 (4 claims, new) pins the §1.54 example at 1.8973681… and shows the tolerance
 following the gap (1e-4 → 9.93e-5 in 1453 boxes; 1e-6 → 9.98e-7 in 13605 boxes).
-`tests/certify_c.test.mjs` re-pinned 20 rows; `npm test` is 921 of 921.
+`tests/certify_c.test.mjs` re-pinned 20 rows; `npm test` is 922 of 922 (§1.56 adds the randomized half).
 
 **Falsifiers, measured.** (1) On the tree before this section, `tests/
 known_optima.test.mjs` fails 3 of 5 — the two hyperbolic programs and the compiled
@@ -3613,6 +3614,39 @@ is unchanged at 55 boxes, but the profile program of §1.50 went 73 → 691 boxe
 the mixer needs 1453 boxes (4367 evaluations) to certify 1e-4, and 13605 (40823) for
 1e-6. That is the price of a certificate that is a bound on the *space* rather than
 on what survived the search. The §1.50 story it falsifies is corrected above.
+
+### 1.56 A hand-picked optimum is a demonstration, not a sample
+
+§1.55 was found by four closed forms. Four is enough to *find* a wrong rule and not
+enough to trust a right one: the defect it exposed was wrong for a subclass of
+programs, and no argument says the fix does not leave another subclass behind.
+
+So the truth check is drawn from a distribution. `tests/known_optima.test.mjs`'s
+last claim generates 40 random two-dimensional linear programs — a box cut by one
+or two half-planes, coefficients on a 0.05 grid, a random linear objective, both
+directions — computes each optimum **by enumerating the polygon's vertices** (a
+linear objective over a compact convex set attains it at one; the enumeration is
+computed from the coefficients, not from the search), and asks the certificate to
+reproduce it inside the declared tolerance 1e-3. The sample is asserted to contain
+a maximization *and* a minimization, because §1.55's error was one-sided and a fuzz
+that only minimizes tests half of the `sign *` handling.
+
+**Measured.** On the tree before §1.55, **8 of 60** drawn programs were certified
+wrong while carrying `certified_optimal` — 13% of a class of programs a user
+writes casually, with the worst case returning `0.16380952380952382` for a true
+optimum of `0.02424242424242427` and a gap of `2.7755575615628914e-17`. After the
+fix: **0 of 40** in the suite (0 of the 60 measured by hand), and the vertex
+enumeration and the intervals agree on every vertex it visits.
+
+**What this does not cover**, in the same breath: the generator only draws
+polytope constraints and linear objectives in two dimensions; nonlinear objectives
+are covered by the four fixed closed forms, and integer dimensions, disjunctions
+and non-convex constraints are covered by pins in `tests/certify_c.test.mjs`
+rather than by a closed form — those have no vertex to enumerate, so what is
+compared there is the certificate's internal consistency and its three-engine
+reproduction, which is exactly the class of evidence §1.55 proved insufficient on
+its own. Stating which half of the fragment is checked against an independent
+answer is part of the claim.
 
 ## 2. A divergence this gate found and fixed
 
@@ -3674,7 +3708,7 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 921 tests, native parity included
+npm test                                  # 922 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -3694,7 +3728,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **921/921 tests**, 200 fuzz
+Measured on this machine at the time of writing: **922/922 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

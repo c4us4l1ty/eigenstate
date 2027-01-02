@@ -133,3 +133,134 @@ test('known optima: the same closed forms hold in both compiled backends', () =>
     }
   }
 });
+
+// ---- §1.56: the same truth check, drawn from a distribution -------------------
+//
+// Four hand-written closed forms found §1.55, but four is not a sample: the rule
+// was wrong for a *class* of programs, not for two of them. These cases are
+// random two-dimensional linear programs — a box cut by one or two half-planes,
+// a random linear objective, both directions — whose optimum is computed by
+// enumerating the polygon's vertices. A linear objective over a compact convex
+// set attains its optimum at a vertex, so the enumeration is exact, and it is
+// computed from the program's coefficients rather than from the search.
+//
+// On the tree before §1.55, **8 of 60** of these were certified wrong while
+// claiming `certified_optimal` — including one that returned 0.1638 for a true
+// optimum of 0.0242 with a gap of 2.8e-17. Four textbook cases were enough to
+// find the bug and are not enough to trust the fix.
+
+function lcgRandom(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+const snap = (x) => Math.round(x * 20) / 20; // coefficients on a 0.05 grid
+const fmt = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
+
+function insidePolygon(x, lo, hi, halfPlanes, eps = 1e-9) {
+  for (let d = 0; d < 2; d += 1) if (x[d] < lo[d] - eps || x[d] > hi[d] + eps) return false;
+  for (const hp of halfPlanes) {
+    const v = hp.a[0] * x[0] + hp.a[1] * x[1];
+    if (hp.le ? v > hp.b + eps : v < hp.b - eps) return false;
+  }
+  return true;
+}
+
+function polygonVertices(lo, hi, halfPlanes) {
+  // Every boundary line as `a·x = b`: the four box sides, then the cuts.
+  const lines = [];
+  for (let d = 0; d < 2; d += 1) {
+    for (const v of [lo[d], hi[d]]) {
+      lines.push({ a: d === 0 ? [1, 0] : [0, 1], b: v });
+    }
+  }
+  for (const hp of halfPlanes) lines.push({ a: hp.a, b: hp.b });
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const det = lines[i].a[0] * lines[j].a[1] - lines[i].a[1] * lines[j].a[0];
+      if (Math.abs(det) < 1e-12) continue;
+      const x = [
+        (lines[i].b * lines[j].a[1] - lines[j].b * lines[i].a[1]) / det,
+        (lines[i].a[0] * lines[j].b - lines[j].a[0] * lines[i].b) / det,
+      ];
+      if (insidePolygon(x, lo, hi, halfPlanes)) out.push(x);
+    }
+  }
+  return out;
+}
+
+function drawLinearPrograms(count, seed, tolerance) {
+  const rand = lcgRandom(seed);
+  const cases = [];
+  while (cases.length < count) {
+    const lo = [snap(rand() * 0.4 - 0.2), snap(rand() * 0.4 - 0.2)];
+    const hi = [lo[0] + snap(0.4 + rand()), lo[1] + snap(0.4 + rand())];
+    const halfPlanes = [];
+    for (let i = 0; i < 1 + Math.floor(rand() * 2); i += 1) {
+      const a = [snap(rand() * 4 - 2), snap(rand() * 4 - 2)];
+      if (a[0] === 0 && a[1] === 0) continue;
+      const mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2];
+      const base = a[0] * mid[0] + a[1] * mid[1];
+      const le = rand() < 0.5;
+      halfPlanes.push({ a, b: snap(base + (le ? 1 : -1) * rand() * 0.3), le });
+    }
+    const cost = [snap(rand() * 4 - 2), snap(rand() * 4 - 2)];
+    if (cost[0] === 0 && cost[1] === 0) continue;
+    const maximize = rand() < 0.5;
+    const vertices = polygonVertices(lo, hi, halfPlanes);
+    if (vertices.length === 0) continue;
+    const sign = maximize ? -1 : 1;
+    const optimum = sign * vertices
+      .map((x) => sign * (cost[0] * x[0] + cost[1] * x[1]))
+      .reduce((m, v) => Math.min(m, v), Infinity);
+    const terms = [];
+    if (cost[0] !== 0) terms.push(`${fmt(cost[0])} * cfg.a`);
+    if (cost[1] !== 0) terms.push(`${fmt(cost[1])} * cfg.b`);
+    const declarations = halfPlanes.map((hp, i) => {
+      const parts = [];
+      if (hp.a[0] !== 0) parts.push(`${fmt(hp.a[0])} * cfg.a`);
+      if (hp.a[1] !== 0) parts.push(`${fmt(hp.a[1])} * cfg.b`);
+      return `constraint c${i} { ${parts.join(' + ')} ${hp.le ? '<=' : '>='} ${fmt(hp.b)} }`;
+    });
+    const names = halfPlanes.map((_, i) => `c${i}`).join(', ');
+    const src = `
+      space s { a: real in [${fmt(lo[0])}, ${fmt(hi[0])}]  b: real in [${fmt(lo[1])}, ${fmt(hi[1])}] }
+      ${declarations.join('\n      ')}
+      eigenstate {
+        space s ${names ? `subject to [${names}] ` : ''}
+        ${maximize ? 'maximize' : 'minimize'} ${terms.join(' + ')} as score
+        strategy certify ${tolerance} mode one
+      }`;
+    cases.push({ src, optimum, maximize, tolerance });
+  }
+  return cases;
+}
+
+test('known optima: random linear programs agree with vertex enumeration', async () => {
+  const tolerance = 0.001;
+  const cases = drawLinearPrograms(40, 20251230, tolerance);
+  // The sample must exercise both directions: the §1.55 bug was one-sided, and a
+  // fuzz that only minimizes would have missed the sign handling in `sign *`.
+  assert.ok(cases.some((c) => c.maximize), 'the sample must contain a maximization');
+  assert.ok(cases.some((c) => !c.maximize), 'the sample must contain a minimization');
+  let checked = 0;
+  for (const [i, c] of cases.entries()) {
+    const ast = parse(c.src);
+    const errors = checkProgram(ast).errors;
+    assert.deepEqual(errors, [], `case ${i}: ${c.src}`);
+    const report = await evaluateProgram(ast, { resolution: 16 });
+    assert.deepEqual(report.errors, [], `case ${i}`);
+    const es = report.eigenstates[0];
+    const value = es.eigenstates[0].objective;
+    assert.equal(es.certified.status, 'certified_optimal', `case ${i} (${c.maximize ? 'max' : 'min'}): ${c.src}`);
+    assert.ok(Math.abs(value - c.optimum) <= tolerance,
+      `case ${i} (${c.maximize ? 'maximize' : 'minimize'}): returned ${value}, vertices say ${c.optimum}, `
+      + `gap ${es.certified.gap}, boxes ${es.certified.boxes}\n${c.src}`);
+    checked += 1;
+  }
+  assert.equal(checked, 40);
+});

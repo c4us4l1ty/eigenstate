@@ -274,7 +274,9 @@ gap; `gap: 0` means the queue emptied. Before §1.55 all three engines pruned on
 box's *worst* score, which discarded exactly the boxes that were entirely better
 than the incumbent: `min 2a+3b s.t. ab >= 0.15` returned 1.9 (the corner) and
 called it optimal, and no parity suite could see it because all three engines
-agreed. `tests/known_optima.test.mjs` now checks closed forms in all three.
+agreed. `tests/known_optima.test.mjs` now checks closed forms in all three, and
+40 random linear programs against vertex enumeration (8 of 60 were certified
+wrong on the pre-§1.55 tree — §1.56).
 
 ## What a compiled backend refuses (by name, never silently)
 
