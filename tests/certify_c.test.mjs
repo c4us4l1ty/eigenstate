@@ -431,12 +431,27 @@ const CONSTRAINED = {
       eigenstate { space s subject to [lower, upper] minimize (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.00001 mode one }`,
     pinned: { status: 'certified_optimal', boxes: 1869, evaluated: 5615, revised: 647 },
   },
+  // The one status neither backend had ever *reached* (docs/ESIR-v0.2.md §1.47):
+  // a budget so small that every shipped sample is inadmissible and infeasibility
+  // is not provable, so the search exhausts with no incumbent. The band
+  // `0.6 <= x + y <= 0.65` is between every pair of sample sums, and one box of
+  // budget runs out before the split finds one.
+  'no feasible point found, the budget runs out': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint band { cfg.x + cfg.y >= 0.6 && cfg.x + cfg.y <= 0.65 }
+      eigenstate { space s subject to [band] minimize (cfg.x - 0.5) * (cfg.x - 0.5) + (cfg.y - 0.5) * (cfg.y - 0.5) as err strategy certify 0.001 1 mode one }`,
+    pinned: { status: 'no_feasible_point_found', boxes: 1, splits: 0, evaluated: 11, remaining: 1, narrowed: 0, revised: 0 },
+  },
 };
 
 for (const [name, { src, pinned }] of Object.entries(CONSTRAINED)) {
   test(`certify in C: a constrained search proves the interpreter's certificate — ${name}`, async () => {
     const { interp, fromC, printed, cText } = await both(src);
     assert.equal(cText, printed, `C record differs from the interpreter for ${name}`);
+    // A certificate record is JSON, and a record that only *looks* like JSON is
+    // how §1.47's `Infinity` gap survived: a gap with no incumbent is `null`.
+    assert.doesNotThrow(() => JSON.parse(cText), `the C record for ${name} is not JSON`);
     for (const [key, value] of Object.entries(pinned)) {
       const seen = key in interp.certified ? interp.certified[key] : interp[key];
       assert.equal(seen, value, `the interpreter's own ${key} moved — the pinned value is stale`);

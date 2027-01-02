@@ -1078,7 +1078,12 @@ export function emitCertifySearch(ctx) {
   L.push(`        fputs(${cLit(',"budget":')}, stdout);`);
   L.push('        printf("%zu", box_budget);');
   L.push(`        fputs(${cLit(',"gap":')}, stdout);`);
-  L.push('        fputs(gaptext, stdout);');
+  // A certificate with no incumbent has no finite gap, and `JSON.stringify`
+  // writes that as `null` — the reference's own text. Printing `Infinity` here
+  // produced a record no JSON parser could read (docs/ESIR-v0.2.md §1.47); the
+  // native emitter has always gone through `eig_json_f64`, which is where the
+  // rule comes from.
+  L.push('        if (isfinite(gap)) fputs(gaptext, stdout); else fputs("null", stdout);');
   L.push(`        fputs(${cLit(',"boxes":')}, stdout); printf("%zu", boxes);`);
   L.push(`        fputs(${cLit(',"splits":')}, stdout); printf("%zu", splits);`);
   L.push(`        fputs(${cLit(',"evaluated":')}, stdout); printf("%zu", evaluated);`);

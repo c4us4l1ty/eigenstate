@@ -3296,6 +3296,53 @@ counters pinned.
 same defect that failed nothing in §1.43 — now fails **2 of 32**: both new rows,
 and nothing else, which is what a targeted corpus addition should look like.
 
+### 1.47 A status nothing had ever reached, and the record it printed
+
+`certify` has four statuses when there is no incumbent to certify: `proven_infeasible`
+(the constraints refute the whole space, zero evaluations) and
+`no_feasible_point_found` (the budget ran out first). The first was covered in
+§1.43 by folding a constraint that is false everywhere. The second had never been
+reached by any test, in any engine — nothing in the corpus exhausted a budget
+before finding an admissible point.
+
+**Reaching it.** A band `0.6 <= x + y <= 0.65` over `[0, 1]²`: the sample grid's
+sums are `0, 0.25, 0.5, 0.75, 1, …`, and no pair lands inside the band, so all
+eleven shipped samples are inadmissible. HC4 narrows nothing (`x + y >= 0.6`
+allows the whole box on each axis), and one box of budget expires before the split
+finds a feasible pair. `boxes 1, splits 0, evaluated 11, remaining 1, narrowed 0,
+revised 0, status no_feasible_point_found`.
+
+**The defect it found.** C printed the record as
+`"gap":Infinity` — `eig_num_text` writes `Infinity` for a non-finite double, and
+the gap *is* infinite when there is no incumbent. That is not JSON; `JSON.parse`
+refuses it, and the reference prints `null`, because that is what
+`JSON.stringify` does with a non-finite number. The native emitter has gone through
+`eig_json_f64` (finite → text, else `null`) since it was written; the C path
+printed the claim text field and the record field with the same helper and only
+the claim wants `Infinity`'s spelling. **Fixed:** the gap field now writes `null`
+when it is not finite, and every row of the constrained table asserts that the
+record it printed parses as JSON.
+
+A record that only *looks* like JSON is the failure mode this repository keeps
+treating as a class rather than an incident: a consumer downstream of the C
+binary would take the whole record as garbage, not just one field.
+
+The class has one other member, and it is closed by a refusal rather than by
+formatting: an objective that evaluates to a non-finite number never reaches a
+record, because the evaluation layer refuses it by name — `grid` and `subsample`
+say *non-finite objective value for objective 'err' at configuration index 8*,
+`certify` says *non-finite objective value at configuration {"x":0}; search
+refused*. So the only non-finite number a record can carry is a gap with no
+incumbent behind it, which is exactly the one just fixed.
+
+**Evidence.** One new row in `tests/certify_c.test.mjs` (33 claims), compared
+field for field and text for text with the interpreter, plus the parse assertion
+applied to all twelve constrained rows.
+
+**Falsifier, measured.** Restoring `fputs(gaptext, …)` fails that row (1 of 33),
+and only that row — the other eleven certificates have finite gaps, which is
+exactly why the hole lasted this long.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
