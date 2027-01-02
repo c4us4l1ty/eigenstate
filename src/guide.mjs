@@ -264,7 +264,9 @@ compiled search evaluates each node once by construction.`,
 
   certify <tol> [budget] interval branch and bound over the whole space
                         guarantee: certified_optimal_within_tolerance, or an
-                        honest certified_gap when the budget runs out
+                        honest certified_gap when the budget runs out.
+                        The gap bounds every point in the space, not only the
+                        boxes the search kept (docs/ESIR-v0.2.md \u00a71.55)
 
 Total, considered and admissible are reported separately, so "how big is the
 space" and "how much did we look at" are never the same number.

@@ -130,7 +130,7 @@ const PROGRAMS = {
         strategy certify 0.000001
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 37, splits: 36, evaluated: 119, gap: 1.373291015625104e-7 },
+    pinned: { status: 'certified_optimal', boxes: 37, splits: 36, evaluated: 119, remaining: 11, narrowed: 0, revised: 0, pruned_by_bound: 8, pruned_infeasible: 0, gap: 1.373291015625104e-7 },
   },
   'a maximum that only proves after the default budget': {
     src: `
@@ -141,7 +141,7 @@ const PROGRAMS = {
         strategy certify 0.0000001
         mode one
       }`,
-    pinned: { status: 'certified_gap', boxes: 20001, splitFloor: 20000, gapBelow: 0.000001 },
+    pinned: { status: 'certified_gap', boxes: 20001, splits: 20000, evaluated: 60011, remaining: 3245, narrowed: 0, revised: 0, pruned_by_bound: 6756, pruned_infeasible: 0, gap: 2.1607184019778458e-7 },
   },
   'a square root over a ring': {
     src: `
@@ -152,7 +152,7 @@ const PROGRAMS = {
         strategy certify 0.000000001
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 221, gap: 0 },
+    pinned: { status: 'certified_optimal', boxes: 221, splits: 220, evaluated: 671, remaining: 56, narrowed: 0, revised: 0, pruned_by_bound: 51, pruned_infeasible: 0, gap: 0 },
   },
   'three dimensions, mixed signs': {
     src: `
@@ -163,7 +163,7 @@ const PROGRAMS = {
         strategy certify 0.0000001
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 145 },
+    pinned: { status: 'certified_optimal', boxes: 149, splits: 148, evaluated: 456, remaining: 23, narrowed: 0, revised: 0, pruned_by_bound: 52, pruned_infeasible: 0, gap: 6.914138793945746e-8 },
   },
   'an integer dimension beside a real one': {
     src: `
@@ -174,7 +174,7 @@ const PROGRAMS = {
         strategy certify 0.000001
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 29 },
+    pinned: { status: 'certified_optimal', boxes: 29, splits: 28, evaluated: 95, remaining: 11, narrowed: 0, revised: 0, pruned_by_bound: 4, pruned_infeasible: 0, gap: 1.5258789062498267e-7 },
   },
   'a division in the objective': {
     src: `
@@ -185,7 +185,7 @@ const PROGRAMS = {
         strategy certify 0.000001
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 1, splits: 0 },
+    pinned: { status: 'certified_optimal', boxes: 1, splits: 0, evaluated: 11, remaining: 1, narrowed: 0, revised: 0, pruned_by_bound: 0, pruned_infeasible: 0, gap: 5e-324 },
   },
   // §1.42: the transcendental enclosures. A sin/cos box straddling a critical
   // point is the case the phase rule exists for, and `exp` of a negative
@@ -201,7 +201,7 @@ const PROGRAMS = {
         strategy certify 0.001
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 3, splits: 2, evaluated: 11, gap: 2.220446049250313e-16 },
+    pinned: { status: 'certified_optimal', boxes: 3, splits: 2, evaluated: 11, remaining: 1, narrowed: 0, revised: 0, pruned_by_bound: 1, pruned_infeasible: 0, gap: 2.220446049250313e-16 },
   },
   'a cosine over a box wider than a period': {
     src: `
@@ -212,7 +212,7 @@ const PROGRAMS = {
         strategy certify 0.05
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 5, splits: 4, evaluated: 17, gap: 0.010007503399554807 },
+    pinned: { status: 'certified_optimal', boxes: 5, splits: 4, evaluated: 17, remaining: 2, narrowed: 0, revised: 0, pruned_by_bound: 1, pruned_infeasible: 0, gap: 0.010007503399554807 },
   },
   'a logarithm beside a sine': {
     src: `
@@ -223,7 +223,7 @@ const PROGRAMS = {
         strategy certify 0.02
         mode one
       }`,
-    pinned: { status: 'certified_optimal', boxes: 1, splits: 0, gap: 2.220446049250313e-16 },
+    pinned: { status: 'certified_optimal', boxes: 1, splits: 0, evaluated: 11, remaining: 1, narrowed: 0, revised: 0, pruned_by_bound: 0, pruned_infeasible: 0, gap: 2.220446049250313e-16 },
   },
   'a declared box budget of six': {
     src: `
@@ -234,7 +234,7 @@ const PROGRAMS = {
         strategy certify 0.00000000001 6
         mode one
       }`,
-    pinned: { status: 'certified_gap', boxes: 7, budget: 6, gap: 0.016133 },
+    pinned: { status: 'certified_gap', boxes: 7, splits: 6, evaluated: 29, remaining: 4, narrowed: 0, revised: 0, pruned_by_bound: 0, pruned_infeasible: 0, gap: 0.016133 },
   },
 };
 
@@ -313,14 +313,14 @@ const CONSTRAINED = {
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint hp { cfg.x + cfg.y >= 1.2 }
       eigenstate { space s subject to [hp] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
-    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 1177, evaluated: 3539, narrowed: 0, revised: 448, pruned_infeasible: 0},
+    pinned: { status: 'certified_optimal', boxes: 1177, splits: 1176, evaluated: 3539, remaining: 257, narrowed: 0, revised: 448, pruned_by_bound: 332, pruned_infeasible: 0, gap: 0.00009943962097203052, narrowing: 'inverse_rules' },
   },
   'an equality on an integer dimension': {
     src: `
       space s { n: int in [0, 16]  x: real in [0.0, 1.0] }
       constraint pick { cfg.n == 7 }
       eigenstate { space s subject to [pick] minimize (cfg.x - 0.3) * (cfg.x - 0.3) + (cfg.n - 7.0) * (cfg.n - 7.0) as err strategy certify 0.0001 mode one }`,
-    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 11, evaluated: 35, narrowed: 0, revised: 1},
+    pinned: { status: 'certified_optimal', boxes: 11, splits: 10, evaluated: 35, remaining: 3, narrowed: 0, revised: 1, pruned_by_bound: 3, pruned_infeasible: 0, gap: 0.00000976562499999993, narrowing: 'inverse_rules' },
   },
   'a disjunction': {
     src: `
@@ -330,21 +330,21 @@ const CONSTRAINED = {
     // `narrowed: 224` is bisection narrowing, not HC4: the HC4 subset has no
     // rule for `||`, so this program is the one that proves the box-consistency
     // pass is emitted and not merely the inverse pass.
-    pinned: { narrowing: 'bisection_only',  status: 'certified_optimal', boxes: 577, evaluated: 1739, narrowed: 224, revised: 0},
+    pinned: { status: 'certified_optimal', boxes: 577, splits: 576, evaluated: 1739, remaining: 79, narrowed: 224, revised: 0, pruned_by_bound: 210, pruned_infeasible: 0, gap: 0.00009930226951843091, narrowing: 'bisection_only' },
   },
   'a negated conjunction': {
     src: `
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint outside { !(cfg.x <= 0.5 && cfg.y <= 0.5) }
       eigenstate { space s subject to [outside] minimize (cfg.x - 0.25) * (cfg.x - 0.25) + (cfg.y - 0.25) * (cfg.y - 0.25) as err strategy certify 0.0001 mode one }`,
-    pinned: { narrowing: 'bisection_only',  status: 'certified_optimal', boxes: 115, evaluated: 353, narrowed: 1},
+    pinned: { status: 'certified_optimal', boxes: 127, splits: 126, evaluated: 389, remaining: 30, narrowed: 1, revised: 0, pruned_by_bound: 34, pruned_infeasible: 0, gap: 0.000061109662055997, narrowing: 'bisection_only' },
   },
   'a product': {
     src: `
       space s { x: real in [0.5, 2.0]  y: real in [0.5, 2.0] }
       constraint hyperbola { cfg.x * cfg.y >= 1.5 }
       eigenstate { space s subject to [hyperbola] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
-    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 1649, evaluated: 4955, revised: 553},
+    pinned: { status: 'certified_optimal', boxes: 1649, splits: 1648, evaluated: 4955, remaining: 361, narrowed: 0, revised: 553, pruned_by_bound: 464, pruned_infeasible: 0, gap: 0.00009993886656944895, narrowing: 'inverse_rules' },
   },
   'a quotient': {
     src: `
@@ -354,7 +354,8 @@ const CONSTRAINED = {
     // A division *inside the predicate*: the HC4 node table carries `Div` as its
     // own kind, and evaluating it as a product (the neighbouring kind) leaves
     // every other claim in this suite green while this one moves.
-    pinned: { status: 'certified_optimal', boxes: 45, evaluated: 143, revised: 4 },
+    pinned: { status: 'certified_optimal', boxes: 45, splits: 44, evaluated: 143, remaining: 7, narrowed: 0, revised: 4, pruned_by_bound: 16, pruned_infeasible: 0, gap: 0.0000024414062500000695, narrowing: 'inverse_rules' },
+
   },
   // The two programs that distinguish the `Div` node's *enclosure* from an
   // unbounded one (docs/ESIR-v0.2.md §1.46). §1.43 measured that no program in
@@ -367,21 +368,21 @@ const CONSTRAINED = {
       space s { x: real in [0.5, 2.0]  y: real in [1.0, 4.0] }
       constraint half { cfg.x / cfg.y <= 0.5 }
       eigenstate { space s subject to [half] minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err strategy certify 0.001 2000 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 29, evaluated: 95, revised: 13, narrowed: 0 },
+    pinned: { status: 'certified_optimal', boxes: 29, splits: 28, evaluated: 95, remaining: 15, narrowed: 0, revised: 13, pruned_by_bound: 0, pruned_infeasible: 0, gap: 0.000976562499999778, narrowing: 'inverse_rules' },
   },
   'a quotient that crosses zero': {
     src: `
       space s { x: real in [-1.0, 2.0]  y: real in [-2.0, 2.0] }
       constraint half { cfg.x / cfg.y <= 0.5 }
       eigenstate { space s subject to [half] minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err strategy certify 0.001 2000 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 43, evaluated: 137, revised: 18, narrowed: 0 },
+    pinned: { status: 'certified_optimal', boxes: 43, splits: 42, evaluated: 137, remaining: 11, narrowed: 0, revised: 18, pruned_by_bound: 11, pruned_infeasible: 0, gap: 0.000976562499999778, narrowing: 'inverse_rules' },
   },
   'a square root of a square': {
     src: `
       space s { x: real in [-1.0, 1.0] }
       constraint ring { cfg.x * cfg.x >= 0.5 }
       eigenstate { space s subject to [ring] minimize abs(cfg.x) as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 1, evaluated: 5 },
+    pinned: { status: 'certified_optimal', boxes: 45, splits: 44, evaluated: 137, remaining: 2, narrowed: 0, revised: 2, pruned_by_bound: 21, pruned_infeasible: 0, gap: 0.0000715071334993489, narrowing: 'inverse_rules' },
   },
   'a root the constraints refute': {
     src: `
@@ -391,7 +392,7 @@ const CONSTRAINED = {
     // No sampling at all: the narrowed root is empty, which the C search has to
     // learn before it pushes anything, or it reports `no_feasible_point_found`
     // after spending evaluations on a box it could already refute.
-    pinned: { status: 'proven_infeasible', boxes: 1, evaluated: 0, returned: 0 },
+    pinned: { status: 'proven_infeasible', boxes: 1, splits: 0, evaluated: 0, remaining: 0, narrowed: 0, revised: 0, pruned_by_bound: 0, pruned_infeasible: 0, gap: 0, narrowing: 'bisection_only' },
   },
   'a chain that gives out partway': {
     src: `
@@ -409,7 +410,7 @@ const CONSTRAINED = {
     // dropped for infeasibility rather than for the bound, so it is also the
     // only one that pins those two sites; removing either leaves the other
     // claims green.
-    pinned: { status: 'certified_optimal', boxes: 35, splits: 34, evaluated: 110, revised: 16, pruned_infeasible: 1 },
+    pinned: { status: 'certified_optimal', boxes: 35, splits: 34, evaluated: 110, remaining: 7, narrowed: 0, revised: 16, pruned_by_bound: 10, pruned_infeasible: 1, gap: 0.0006447029113770819 },
   },
   'three constraints where one HC4 round is not enough': {
     src: `
@@ -423,7 +424,7 @@ const CONSTRAINED = {
     // this search splits 17 boxes and evaluates 59 points instead of 15 and 53,
     // and the record stops matching. Measured by rebuilding with the loop bound
     // forced to 1 (docs/ESIR-v0.2.md §1.43).
-    pinned: { status: 'certified_optimal', boxes: 15, evaluated: 53, revised: 10 },
+    pinned: { status: 'certified_optimal', boxes: 15, splits: 14, evaluated: 53, remaining: 4, narrowed: 0, revised: 10, pruned_by_bound: 4, pruned_infeasible: 0, gap: 0.0009026853605653218 },
   },
   'two constraints': {
     src: `
@@ -431,7 +432,7 @@ const CONSTRAINED = {
       constraint lower { cfg.x + cfg.y >= 1.0 }
       constraint upper { cfg.x + cfg.y <= 1.6 }
       eigenstate { space s subject to [lower, upper] minimize (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.00001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 1869, evaluated: 5615, revised: 647 },
+    pinned: { status: 'certified_optimal', boxes: 1869, splits: 1868, evaluated: 5615, remaining: 412, narrowed: 0, revised: 647, pruned_by_bound: 523, pruned_infeasible: 0, gap: 0.000009962241165478725 },
   },
   // The one status neither backend had ever *reached* (docs/ESIR-v0.2.md §1.47):
   // a budget so small that every shipped sample is inadmissible and infeasibility
@@ -443,7 +444,7 @@ const CONSTRAINED = {
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint band { cfg.x + cfg.y >= 0.6 && cfg.x + cfg.y <= 0.65 }
       eigenstate { space s subject to [band] minimize (cfg.x - 0.5) * (cfg.x - 0.5) + (cfg.y - 0.5) * (cfg.y - 0.5) as err strategy certify 0.001 1 mode one }`,
-    pinned: { status: 'no_feasible_point_found', boxes: 1, splits: 0, evaluated: 11, remaining: 1, narrowed: 0, revised: 0 },
+    pinned: { status: 'no_feasible_point_found', boxes: 1, splits: 0, evaluated: 11, remaining: 1, narrowed: 0, revised: 0, pruned_by_bound: 0, pruned_infeasible: 0, narrowing: 'bisection_only' },
   },
 };
 
@@ -540,13 +541,17 @@ test('certify in C: a certified search over a profile proves the interpreter\'s 
   // The certificate leads with the profile it was computed under.
   assert.equal(fromC.profile, 'p');
   assert.equal(interp.certified.status, 'certified_optimal');
-  assert.equal(interp.certified.boxes, 73);
-  assert.equal(interp.certified.evaluated, 227);
+  // The numbers moved when §1.55 fixed the pruning rule: the search now keeps the
+  // boxes that can still beat the incumbent instead of discarding exactly those,
+  // so it refines to the tolerance rather than stopping early. Same certificate,
+  // honestly earned.
+  assert.equal(interp.certified.boxes, 691);
+  assert.equal(interp.certified.evaluated, 2081);
   // Since §1.50 a constraint written in terms of the profile carries an inverse
   // rule: `profile.alpha * (x + y) >= 0.6` is `0.5 * (x + y) >= 0.6` to the
   // encoder, so this certificate narrows by revision and not by bisection.
   assert.deepEqual(interp.certified.narrowing, [{ constraint: 'lower', method: 'inverse_rules' }]);
-  assert.equal(interp.certified.revised, 13);
+  assert.equal(interp.certified.revised, 236);
   assert.equal(interp.certified.narrowed, 0);
 });
 

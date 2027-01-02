@@ -263,7 +263,18 @@ six-round bisection, so a constrained search walks the same boxes — which make
 (`inverse_rules` or `bisection_only`, ESIR §1.48); the inverse subset is small, and
 a constraint outside it shows up in `narrowed`, never in `revised`. A profile read
 is folded to the constant it holds (§1.50), so writing a constraint in terms of
-the profile costs nothing: the certificate is the one the literal would carry.
+the profile costs nothing in accuracy: the certificate is the one the literal
+would carry (1.19x the boxes, measured after §1.55).
+
+What `gap` means, and what it took to mean it (§1.55): the search prunes a box
+only when *nothing* inside it can beat the incumbent, and the tolerance is only
+the stopping rule — so `gap` bounds the whole space, not the boxes the search
+happened to keep. `certified_optimal` therefore normally carries a small positive
+gap; `gap: 0` means the queue emptied. Before §1.55 all three engines pruned on the
+box's *worst* score, which discarded exactly the boxes that were entirely better
+than the incumbent: `min 2a+3b s.t. ab >= 0.15` returned 1.9 (the corner) and
+called it optimal, and no parity suite could see it because all three engines
+agreed. `tests/known_optima.test.mjs` now checks closed forms in all three.
 
 ## What a compiled backend refuses (by name, never silently)
 

@@ -253,7 +253,12 @@ evaluates the enumerated space, `subsample k` evaluates `k` seeded points, and
 `strategy certify <tolerance>` runs interval branch and bound over the whole
 space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
 an honest `certified_gap` when its budget runs out, instead of ranking a sample
-and calling it optimal. Example: `examples/certified_beam.es`.
+and calling it optimal. The gap is a bound on every point in the space, not on
+the boxes the search kept: pruning is exact and the tolerance is only the
+stopping rule (`docs/ESIR-v0.2.md` §1.55 — until that section all three engines
+pruned on the box's *worst* score and certified the corner of the very problem
+`examples/certified_mixer.es` poses). Examples:
+`examples/certified_beam.es`, `examples/certified_mixer.es`.
 
 That certificate is a property of the program, not of one engine: the interpreter,
 the emitted Rust binary and — since 2026-12-31 — the emitted C all report the same

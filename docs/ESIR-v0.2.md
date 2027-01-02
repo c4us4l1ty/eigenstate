@@ -3203,9 +3203,11 @@ the docs say so with one sentence instead of two paragraphs.
 
 **Evidence.** `tests/certify_c.test.mjs` (29 claims) gained one: a certified
 search whose constraint *and* objective both read `profile.alpha`, compared field
-for field against the interpreter (239 boxes, 725 evaluations, 148 halvings,
-gap 8.461028337494736e-5 — the numbers of that day: §1.50 folds the profile read
-and the same program now certifies in 73 boxes with 13 revisions), plus the
+for field against the interpreter (the numbers of that day: 239 boxes, 725
+evaluations, 148 halvings, gap 8.461028337494736e-5. §1.50 folded the profile read
+— 691 boxes and 236 revisions under §1.55's rule — and §1.55 moved both columns,
+so treat the pair as a shape, not as a ratio; §1.50's table is the re-measured
+one), plus the
 record's `profile` field. The refusal claim
 became a lowering claim that asserts the refusal list is empty for both a
 constrained search and a profile-reading one, and that what *is* still refused —
@@ -3444,15 +3446,27 @@ stood — certified far better:
 
 | program | method | boxes | evaluated | narrowed | revised | gap |
 | --- | --- | --- | --- | --- | --- | --- |
-| `profile.alpha * (x+y) >= 0.6`, tol 1e-4 | bisection_only, before | 239 | 725 | 148 | 0 | 8.461028337494736e-5 |
-| the same, after §1.50 | inverse_rules | **73** | **227** | **0** | **13** | **1.6653345369377348e-16** |
-| `0.5 * (x+y) >= 0.6`, written by hand | inverse_rules | 73 | 227 | 0 | 13 | 1.6653345369377348e-16 |
+| `profile.alpha * (x+y) >= 0.6`, tol 1e-4, fold disabled | bisection_only | 825 | 2483 | 488 | 0 | 9.78756695987626e-5 |
+| the same, with the fold | inverse_rules | **691** | **2081** | **0** | **236** | 9.993314743061976e-5 |
+| `0.5 * (x+y) >= 0.6`, written by hand | inverse_rules | 691 | 2081 | 0 | 236 | 9.993314743061976e-5 |
 
 The third row is the claim: after the fold, the two spellings produce the **same
 certificate, digit for digit** — and the same emitted C record, except for the one
 thing that *should* differ, the evidence quoting the predicate as the program
-spelled it. A profile read used to cost 3.3× the boxes, 3.2× the evaluations and
-eight orders of magnitude of proven gap, for a constant.
+spelled it. A profile read costs 1.19× the boxes and 1.19× the evaluations of the
+literal spelling, and the proof is the same proof.
+
+**The absolute numbers in the first two tables moved in §1.55, and the direction of
+the story changed with them.** When §1.50 was written the search reported 73 boxes
+against 239 and a gap of 1.7e-16 against 8.5e-5 — a factor of 3.3 and eight orders
+of magnitude. Both of those ratios were artifacts of the pruning bug §1.55 fixed:
+the broken rule stopped the *profile* program early (its `inverse_rules` fold made
+the boxes it wrongly discarded look settled sooner), so the fold looked far more
+valuable than it is. Re-measured under a correct pruning rule the fold is worth
+20% of the work and nothing at all in proven accuracy, because the accuracy was
+never the fold's to give. The claim §1.50 actually makes — one certificate for two
+spellings — is unchanged and is still exact; the cost claim is now the measured
+1.19×, not 3.3×.
 
 **What changed.** Both encoders take a profile-value map (`src/hc4.mjs`,
 `src/codegen/hc4-ir.mjs`), and all three engines pass it: the interpreter from
@@ -3460,8 +3474,9 @@ eight orders of magnitude of proven gap, for a constant.
 unbound case (a caller that forgets the map) still refuses the predicate in both
 encoders, so the fold cannot silently become a guess about a value nobody has.
 
-**Evidence.** `tests/certify_c.test.mjs` (34 claims): the profile certificate is
-re-pinned at 73 boxes / 227 evaluations / 13 revisions / `inverse_rules`, and a new
+**Evidence.** `tests/certify_c.test.mjs` (35 claims): the profile certificate is
+re-pinned at 691 boxes / 2081 evaluations / 236 revisions / `inverse_rules` (the
+§1.55 re-measurement; the day's pins were 73 / 227 / 13), and a new
 claim compares the profile program's `certified` block — and its C record, modulo
 the quoted predicate — against the hand-folded one. `tests/hc4_encoders.test.mjs`
 grew the encoder half: four profile/literal pairs must encode to the *same node
@@ -3503,6 +3518,101 @@ that found it, and `--fuzz 200` is green with it (5 of 5 claims, 200 seeds).
 **Falsifier, measured.** Restoring `Infinity` in memory fails the new claim **and**
 the seeded shape (2 failures), because the seed that reaches the status is part of
 the default 25-seed run now, not only of `--fuzz`.
+
+### 1.55 The pruning rule discarded the boxes that were right
+
+Branch and bound keeps a box only if something inside it can beat the incumbent.
+§1.49–§1.53 built a certificate that carries a proof of how much better than the
+incumbent the unsampled space could still be, and three engines that agree about it
+to the last digit. None of that checks the *rule*: `certify` was pruning with
+
+```js
+cannotBeat = (upper) => upper <= sign * incumbent + tolerance   // `upper` = enc.hi
+```
+
+where `bounds()` returned `{upper: enc.hi, floor: enc.lo}`. For a minimization the
+box's **best** score is `enc.lo`, and `enc.hi` is its *worst*; the test therefore
+dropped every box whose worst point failed to be better than the incumbent — which
+is most boxes, and in particular every box in which the objective rises steeply
+away from a flat optimum. The boxes it kept were the ones it had already refuted
+by sampling. The search then reported a `gap` computed from the survivors, so the
+record looked self-consistent: a small gap, a matching status, three engines that
+agreed, a parity suite with 23 green claims.
+
+**What found it.** The first program in `tests/known_optima.test.mjs`, asked of a
+closed form rather than of another engine:
+
+| program (tol 1e-4, resolution 16) | before §1.55 | after §1.55 | closed form |
+| --- | --- | --- | --- |
+| `min 2a+3b s.t. ab >= 0.15` | 1.9000237335811494, gap 9.68e-5 | **1.8973681019170976**, gap 9.93e-5 | 1.8973665961010275 |
+| `min a²+b² s.t. ab >= 0.15` | 0.34000827224889835, gap 9.61e-5 | **0.3000000082460742**, gap 9.93e-5 | 0.3 |
+| `min 2a+3b s.t. a+b >= 0.5` | 1, gap 6.10e-5 | 1, gap 6.10e-5 | 1 |
+| `min (a−0.7)²+(b−0.7)² s.t. a+b <= 1` | 0.07999999999999996, gap 9.76e-5 | 0.07999999999999996, gap 9.76e-5 | 0.08 |
+
+The two rows that do not move are the ones the broken rule happened to get right:
+`2a+3b` on `a+b >= 0.5`, whose optimum (0.5, 0) is an endpoint of the initial box
+that the sampler lands on exactly, and the quadratic on `a+b <= 1`, whose
+unconstrained minimiser (0.7, 0.7) lies outside the half-plane so the optimum sits
+on the shaved boundary at (0.5, 0.5) — a point the bisection path reaches before any
+bound is consulted. All four keep
+`certified_optimal`, which is exactly why the status was no help: at tol 1e-4 the
+wrong answers are *within two orders of magnitude* of what the tolerance allows,
+and only the closed form separates them from the right ones.
+
+The first row is the one that matters: 2.6e-3 of error under a 1e-4 tolerance —
+26× the promise — with the status `certified_optimal` on it. `examples/
+certified_mixer.es` is that program.
+
+**Two bugs, not one.** Fixing the sign exposed the second: the tolerance was folded
+into the pruning rule (`upper <= sign·inc + tol`). Pruning on `inc + tol` discards
+boxes that can hold a point better than the incumbent by up to `tol`, and the gap
+is then computed over the boxes that survived — so `gap` was never a bound on the
+space, it was a bound on the survivors. `tests/certified_search.test.mjs`'s dense
+cross-check caught it immediately after the sign fix:
+
+```
+trial 2 (centre 0.21): a grid point 7.7e-34 beat the proven bound 0.0016
+```
+
+with the record claiming `certified_optimal`, `gap: 0`, incumbent 0.0016 and the
+true optimum 0 at `x = 0.21`. Pruning is now exact (`best >= sign·inc`, no
+tolerance in it) and the tolerance is only the *stopping* rule
+(`provenGap(heap) <= tolerance`). Consequences, all measured: a `certified_optimal`
+certificate now usually carries a small positive gap instead of a decorative 0
+(the surviving boxes are what the gap is a bound over), and `gap = 0` now means
+what it says — the queue emptied.
+
+**Three engines, one rule.** `src/certify.mjs`, `src/codegen/rust.mjs` and
+`src/codegen/c_certify.mjs` each carried the same wrong comparison, faithfully
+ported; `eig_bounds_*` now returns `(best, worst)` in score space,
+`eig_cannot_beat(best, …)` reads `best >= sign·v`, and the heap keys are `best` at
+the root, the pop, the child and the budget-repush site. The goldens of
+`examples/certified_beam.es` and `examples/certified_transcendental.es` moved by
+exactly those lines and nothing else.
+
+**Evidence.** `tests/known_optima.test.mjs` (5 claims, new): four programs with
+closed-form optima, each checked twice — against the closed form and against a
+dense 201×201 feasible grid that must not beat the certified value — and the same
+closed forms asked of the compiled Rust and C binaries. `tests/certified_mixer.test.mjs`
+(4 claims, new) pins the §1.54 example at 1.8973681… and shows the tolerance
+following the gap (1e-4 → 9.93e-5 in 1453 boxes; 1e-6 → 9.98e-7 in 13605 boxes).
+`tests/certify_c.test.mjs` re-pinned 20 rows; `npm test` is 921 of 921.
+
+**Falsifiers, measured.** (1) On the tree before this section, `tests/
+known_optima.test.mjs` fails 3 of 5 — the two hyperbolic programs and the compiled
+row — with `1.9000237335811494` against a closed form of `1.8973665961010275`, and
+`0.34000827224889835` against `0.3`.
+(2) Keeping the tolerance inside the pruning rule after fixing the sign fails
+`certified_search`'s dense cross-check (grid `7.7e-34` against a claimed bound of
+`0.0016`), which is why the fix is two rules and not one. (3) Disabling the
+narrowing pass does not change either failure, which is how the sweep knew the
+defect was not in the HC4 work of §1.49–§1.52.
+
+**What this costs, stated plainly.** A correct rule searches more: the beam example
+is unchanged at 55 boxes, but the profile program of §1.50 went 73 → 691 boxes and
+the mixer needs 1453 boxes (4367 evaluations) to certify 1e-4, and 13605 (40823) for
+1e-6. That is the price of a certificate that is a bound on the *space* rather than
+on what survived the search. The §1.50 story it falsifies is corrected above.
 
 ## 2. A divergence this gate found and fixed
 
@@ -3564,13 +3674,13 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 857 tests, native parity included
+npm test                                  # 921 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
-node tests/codegen_snapshot.test.mjs            # 2 assertions, 36 golden files
+node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
 node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md   # regenerate; CI asserts equality
 node bin/eigenstate.mjs esir --effects            # the F6 classification table (no program needed)
@@ -3584,7 +3694,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **857/857 tests**, 200 fuzz
+Measured on this machine at the time of writing: **921/921 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

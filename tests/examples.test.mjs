@@ -51,6 +51,12 @@ const EXPECTED = {
   // Certified search: interval branch and bound, emitted natively as of §1.13's
   // native slice (the certificate is compared in tests/certified_parity.test.mjs).
   'certified_beam.es': { ok: true, lowers: true },
+  // The program that found §1.55: a linear cost on a hyperbola, whose optimum is
+  // irrational, so nothing short of a proof can return it. Before §1.55 the same
+  // program returned (0.5, 0.3) — cost 1.9, which is 2.6e-3 above the true
+  // optimum — and certified it as optimal within 1e-6. Pinned against the closed
+  // form in tests/known_optima.test.mjs.
+  'certified_mixer.es': { ok: true, lowers: true },
   // The second backend's program: no functions, no records, a profile and a
   // Pareto front — the subset the C backend lowers (a snapshot pins the Rust
   // output, and tests/backend_conformance.test.mjs runs both backends against

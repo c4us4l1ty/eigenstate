@@ -1026,9 +1026,14 @@ branch and bound — the same outward-rounded interval arithmetic (each operatio
 widened one ulp at both ends via `nextafter`, division by an interval spanning
 zero yielding `WHOLE`), the same min-heap keyed by each box's floor, the same
 sample pattern (12 points at the root, `[0.5, 0, 1, 0.25, 0.75]` per child), the
-same incumbent rule (`-upper <= sign*inc + tol`), the same stopping rule
-(`provenGap <= tol`, or the box budget popped once more and pushed back so the
-`remaining` count is honest), and the same record: `certified` with `method`,
+same incumbent rule (`best >= sign*inc`, where `best` is the box's *smallest*
+score — §1.55; until that section all three engines pruned on the box's largest
+score and discarded exactly the boxes that were entirely better than the
+incumbent, which three-engine parity could not see), the same stopping rule
+(`provenGap <= tol`, with the tolerance deliberately *not* folded into pruning so
+that the reported `gap` is a bound on the space rather than on the surviving
+boxes, or the box budget popped once more and pushed back so the `remaining` count
+is honest), the same record: `certified` with `method`,
 `tolerance`, `budget`, `gap`, `boxes`, `splits`, `evaluated`, `remaining`,
 `pruned_by_bound`, `pruned_infeasible`, `narrowed`, `revised`, `narrowing`
 (which pass each constraint is eligible for — a profile read is the constant it
@@ -1068,7 +1073,10 @@ an integer dimension beside a real one, `abs`/`sqrt`/`pow`/division, and `exp`/
 `log`/`sin`/`cos` (whose enclosures are additionally compared bit for bit against
 `src/interval.mjs` on a probe built from the same preludes), plus ten constrained
 ones covering every narrowing rule, the counters they move, a root the constraints
-refute and the beam example itself. This is parity, not new search power: the
+refute and the beam example itself. Parity is not correctness, and §1.55 is the
+proof: `tests/known_optima.test.mjs` checks four programs against their closed-form
+optima (and against a dense feasible grid) in all three engines, because a shared
+bug passes every parity suite. This is parity, not new search power: the
 boxes, the gap and the evaluation count are the interpreter's, and the honest
 caveats are the interpreter's too (a run-dependent certificate over the stated
 fragment; no wall-time claim here).

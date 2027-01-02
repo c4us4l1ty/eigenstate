@@ -216,10 +216,12 @@ export function certifyPrelude(needsFdlibm = false, needsConstraints = false) {
     '    g = sign * inc - best;',
     '    return g > 0.0 ? g : 0.0;',
     '}',
-    '/* `cannotBeat`: the box cannot beat the incumbent by more than the tolerance. */',
-    'static int eig_cannot_beat(double upper, int has_inc, double inc, double sign, double tol) {',
+    '/* `cannotBeat`: nothing in the box can beat the incumbent by more than the',
+    '   tolerance. `best` is the box\'s smallest score (`score = sign * f`), never its',
+    '   largest — docs/ESIR-v0.2.md §1.55. */',
+    'static int eig_cannot_beat(double best, int has_inc, double inc, double sign) {',
     '    if (!has_inc) return 0;',
-    '    return isfinite(upper) && upper <= sign * inc + tol;',
+    '    return isfinite(best) && best >= sign * inc;',
     '}',
     ...numTextLines(),
   ];
@@ -850,9 +852,13 @@ export function emitCertifySearch(ctx) {
 
   // ---- enclosure of the objective over a box ----
   L.push(`static EigIv eig_iv_obj_${idx}(const EigCoord *b${profType}) { return ${ivOf(objectiveExpr)}; }`);
-  L.push(`static void eig_bounds_${idx}(const EigCoord *b, double sign, double *upper, double *floor${profType}) {`);
+  // `(best, worst)` in score space — docs/ESIR-v0.2.md §1.55. Until §1.55 the
+  // pair was named `(upper, floor)` and `eig_cannot_beat` was handed `upper` (the
+  // box's *largest* score), which discards exactly the boxes that are entirely
+  // better than the incumbent.
+  L.push(`static void eig_bounds_${idx}(const EigCoord *b, double sign, double *best, double *worst${profType}) {`);
   L.push(`    EigIv enc = eig_iv_obj_${idx}(b${profArg});`);
-  L.push('    if (sign == 1.0) { *upper = enc.hi; *floor = enc.lo; } else { *upper = -enc.lo; *floor = -enc.hi; }');
+  L.push('    if (sign == 1.0) { *best = enc.lo; *worst = enc.hi; } else { *best = -enc.hi; *worst = -enc.lo; }');
   L.push('}');
 
   // ---- exact evaluation of one sampled point ----
@@ -942,7 +948,7 @@ export function emitCertifySearch(ctx) {
   L.push('    size_t evaluated = 0, boxes = 1, splits = 0, pruned_by_bound = 0, pruned_infeasible = 0, narrowed = 0, revised = 0;');
   L.push('    int exhausted = 0, has_inc = 0;');
   L.push(`    ${structName} inc_cfg; double inc_val = 0.0;`);
-  L.push('    typedef struct { EigCoord *box; double upper; } EigNode;');
+  L.push('    typedef struct { EigCoord *box; double best; } EigNode;');
   L.push('    EigNode *arena = NULL; size_t arena_n = 0, arena_cap = 0;');
   L.push(`    EigCoord root_raw[${N}] = { ${dims.map(coordInit).join(', ')} };`);
   L.push(`    EigCoord root[${N}];`);
@@ -967,16 +973,16 @@ export function emitCertifySearch(ctx) {
   L.push('        }');
   L.push('    }');
   L.push(`    if (!eig_all_settled(root, ${N})) {`);
-  L.push('        double upper, floor;');
+  L.push('        double best, worst;');
   L.push(`        EigCoord *copy = malloc(sizeof(EigCoord) * ${N});`);
   L.push('        if (!copy) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
   L.push(`        for (int d = 0; d < ${N}; d++) copy[d] = root[d];`);
   L.push('        arena = malloc(sizeof(EigNode) * 64);');
   L.push('        if (!arena) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
   L.push('        arena_cap = 64;');
-  L.push(`        eig_bounds_${idx}(root, sign, &upper, &floor${profPass});`);
-  L.push('        arena[0].box = copy; arena[0].upper = upper; arena_n = 1;');
-  L.push('        eig_heap_push(&heap, floor, 0);');
+  L.push(`        eig_bounds_${idx}(root, sign, &best, &worst${profPass});`);
+  L.push('        arena[0].box = copy; arena[0].best = best; arena_n = 1;');
+  L.push('        eig_heap_push(&heap, best, 0);');
   L.push('    }');
   L.push('    }');
   L.push('    while (heap.n > 0) {');
@@ -984,15 +990,15 @@ export function emitCertifySearch(ctx) {
   L.push('        if (has_inc && eig_proven_gap(&heap, has_inc, inc_val, sign) <= tol) break;');
   L.push('        if (!eig_heap_pop(&heap, &node_key, &node_idx)) break;');
   L.push('        (void)node_key;');
-  L.push('        if (eig_cannot_beat(arena[node_idx].upper, has_inc, inc_val, sign, tol)) { pruned_by_bound += 1; continue; }');
+  L.push('        if (eig_cannot_beat(arena[node_idx].best, has_inc, inc_val, sign)) { pruned_by_bound += 1; continue; }');
   // A box the constraints refute everywhere is infeasible evidence, counted
   // separately from a box pruned by the bound.
   L.push(`        if (eig_refutable_${idx}(arena[node_idx].box${profPass})) { pruned_infeasible += 1; continue; }`);
   L.push('        if (boxes >= box_budget) {');
-  L.push('            double upper, floor;');
+  L.push('            double best, worst;');
   L.push('            exhausted = 1;');
-  L.push(`            eig_bounds_${idx}(arena[node_idx].box, sign, &upper, &floor${profPass});`);
-  L.push('            eig_heap_push(&heap, floor, node_idx);');
+  L.push(`            eig_bounds_${idx}(arena[node_idx].box, sign, &best, &worst${profPass});`);
+  L.push('            eig_heap_push(&heap, best, node_idx);');
   L.push('            break;');
   L.push('        }');
   L.push('        {');
@@ -1001,7 +1007,7 @@ export function emitCertifySearch(ctx) {
   L.push('            for (int side = 0; side < 2; side++) {');
   L.push('                EigCoord *child = side == 0 ? left : right;');
   L.push(`                EigCoord narrowed_child[${N}];`);
-  L.push('                double upper, floor;');
+  L.push('                double best, worst;');
   L.push(`                double vals[3 * ${N}];`);
   L.push('                size_t got;');
   L.push('                boxes += 1; splits += 1;');
@@ -1019,8 +1025,8 @@ export function emitCertifySearch(ctx) {
   L.push('                        exit(1);');
   L.push('                    }');
   L.push('                }');
-  L.push(`                eig_bounds_${idx}(child, sign, &upper, &floor${profPass});`);
-  L.push('                if (eig_cannot_beat(upper, has_inc, inc_val, sign, tol)) { pruned_by_bound += 1; continue; }');
+  L.push(`                eig_bounds_${idx}(child, sign, &best, &worst${profPass});`);
+  L.push('                if (eig_cannot_beat(best, has_inc, inc_val, sign)) { pruned_by_bound += 1; continue; }');
   L.push(`                if (eig_refutable_${idx}(child${profPass})) { pruned_infeasible += 1; continue; }`);
   L.push('                {');
   L.push(`                    EigCoord *copy = malloc(sizeof(EigCoord) * ${N});`);
@@ -1031,8 +1037,8 @@ export function emitCertifySearch(ctx) {
   L.push('                        if (!grown) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
   L.push('                        arena = grown; arena_cap *= 2;');
   L.push('                    }');
-  L.push('                    arena[arena_n].box = copy; arena[arena_n].upper = upper;');
-  L.push('                    eig_heap_push(&heap, floor, arena_n);');
+  L.push('                    arena[arena_n].box = copy; arena[arena_n].best = best;');
+  L.push('                    eig_heap_push(&heap, best, arena_n);');
   L.push('                    arena_n += 1;');
   L.push('                }');
   L.push('            }');
