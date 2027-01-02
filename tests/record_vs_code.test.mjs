@@ -22,6 +22,8 @@ import { checkProgram } from '../src/check.mjs';
 import { compileRust } from '../src/codegen/rust.mjs';
 import { compileC } from '../src/codegen/c.mjs';
 import { compileNative, compileC as buildC } from '../src/codegen/native.mjs';
+import { evaluateProgram } from '../src/program.mjs';
+import { buildEsir } from '../src/esir.mjs';
 
 const RESOLUTION = 16;
 const DIR = mkdtempSync(join(tmpdir(), 'es-record-code-'));
@@ -82,4 +84,45 @@ test('record vs code: an unconstrained certificate emits no rule at all', () => 
     assert.deepEqual(rec.certified.narrowing, []);
     assert.equal(/eig_hc4_ck_0_/.test(text), false, `${lang}: an unconstrained certificate emitted a rule`);
   }
+});
+
+test('record vs code: the IR, the interpreter and both backends agree on the method list', async () => {
+  // Three answers to one question (docs/ESIR-v0.2.md §1.48–§1.50): the IR's,
+  // computed from the program before any toolchain exists; the interpreter's,
+  // computed when it narrows; and each backend's, computed from its own encoder.
+  // They are compared here as *lists*, in declaration order.
+  const cases = {
+    mixed: MIXED,
+    profile: `
+      profile p { alpha: real = 0.5 }
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint foldable { profile.alpha * (cfg.x + cfg.y) >= 0.6 }
+      constraint notFoldable { sin(cfg.x) >= 0.0 }
+      eigenstate {
+        space s profile p subject to [foldable, notFoldable]
+        minimize cfg.x as err
+        strategy certify 0.001
+        mode one
+      }`,
+    unconstrained: `
+      space s { x: real in [0.0, 1.0] }
+      eigenstate { space s minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`,
+  };
+  for (const [name, src] of Object.entries(cases)) {
+    const ast = parse(src);
+    checkProgram(ast);
+    const ir = buildEsir(ast).module.searches[0];
+    const interp = (await evaluateProgram(ast, { resolution: RESOLUTION })).eigenstates[0].certified;
+    assert.deepEqual(ir.narrowing, interp.narrowing, `the IR and the interpreter disagree for ${name}`);
+    for (const lang of ['rust', 'c']) {
+      const { record: rec } = record(src, lang);
+      assert.deepEqual(rec.certified.narrowing, ir.narrowing, `${lang} disagrees with the IR for ${name}`);
+    }
+  }
+  // The profile case is the one §1.50 changed: the foldable constraint carries an
+  // inverse rule, the sine does not, and that is visible before compiling.
+  const ast = parse(cases.profile);
+  checkProgram(ast);
+  assert.deepEqual(buildEsir(ast).module.searches[0].narrowing,
+    [{ constraint: 'foldable', method: 'inverse_rules' }, { constraint: 'notFoldable', method: 'bisection_only' }]);
 });

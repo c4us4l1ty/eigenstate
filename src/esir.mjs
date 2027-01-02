@@ -33,6 +33,7 @@ import { buildLineage, closureBlock } from './lineage.mjs';
 import { foldConstant } from './fold.mjs';
 import { analyzeProgramReuse } from './constraint-reuse.mjs';
 import { assertEffectTotality, effectOfExpression, effectOfStatement } from './effects.mjs';
+import { encodeAstPredicate } from './hc4.mjs';
 
 export const ESIR_VERSION = '0.2.0';
 
@@ -820,6 +821,31 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
 // Construction
 // ---------------------------------------------------------------------------
 
+/**
+ * The record's `narrowing` list, computed from the program rather than the run
+ * (`docs/ESIR-v0.2.md` §1.48, §1.50). A constraint is `inverse_rules` when at
+ * least one of its predicates encodes with the profile's constants folded in;
+ * otherwise it is `bisection_only`.
+ */
+function certifyNarrowing(d, ast) {
+  const space = ast.decls.find((x) => x.kind === 'Space' && x.name === d.space);
+  const dims = space && space.dims ? space.dims : [];
+  const profileDecl = d.profile ? ast.decls.find((x) => x.kind === 'Profile' && x.name === d.profile) : null;
+  // The AST's profile fields carry the literal as `expr` (the IR carries the
+  // folded `value` after the checker); a field whose expression is not a plain
+  // number simply does not participate in the fold.
+  const profileValues = profileDecl && profileDecl.fields
+    ? new Map(profileDecl.fields
+      .filter((f) => f.expr && f.expr.kind === 'Number')
+      .map((f) => [f.name, f.expr.value]))
+    : null;
+  return [...(d.subjectTo || [])].map((name) => {
+    const c = ast.decls.find((x) => x.kind === 'Constraint' && x.name === name);
+    const encodable = (c?.body || []).some((line) => encodeAstPredicate(line, dims, profileValues));
+    return { constraint: name, method: encodable ? 'inverse_rules' : 'bisection_only' };
+  });
+}
+
 export function buildEsir(ast, options = {}) {
   const source = options.source ?? null;
   const checked = options.checked !== false;
@@ -1158,6 +1184,14 @@ export function buildEsir(ast, options = {}) {
       boxBudget: strategyName(d) === 'certify'
         ? (d.strategy ? d.strategy.budget : (d.strategyBudget ? foldLimit(d.strategyBudget) : null))
         : null,
+      // Which pass each constraint is eligible for (docs/ESIR-v0.2.md §1.48,
+      // §1.50). It is a property of the predicate and of the profile's constants,
+      // both of which the IR has, so the answer does not need a toolchain: a
+      // reader of `eigenstate esir` sees the same list the certificate will carry.
+      // The reference encoder is the source here; the two backend emitters derive
+      // it from their own encoder, and `tests/esir.test.mjs` holds all three to
+      // each other.
+      narrowing: strategyName(d) === 'certify' ? certifyNarrowing(d, ast) : null,
       status: STATUS.RUNTIME_CHECKED,
       // Null for a declaration; the enclosing function for a statement search,
       // which is where it runs and why its status key is namespaced below.
@@ -1639,6 +1673,12 @@ export function describeEsir(ir) {
     const budget = s.strategy === 'subsample' ? ` (${s.sampleBudget} points)`
       : s.strategy === 'certify' ? ` (tolerance ${s.tolerance})` : '';
     lines.push(`    guarantee: ${s.guarantee} via ${s.strategy}${budget}`);
+    // Which pass each constraint gets, answered from the program rather than
+    // from a run (docs/ESIR-v0.2.md §1.48, §1.50). Printed only when a certified
+    // search has constraints, so no other program's summary gains a line.
+    if (s.strategy === 'certify' && s.narrowing && s.narrowing.length > 0) {
+      lines.push(`    narrowing: ${s.narrowing.map((n) => `${n.constraint}(${n.method})`).join(', ')}`);
+    }
   }
   const byStatus = new Map();
   for (const o of ir.obligations) byStatus.set(o.status, (byStatus.get(o.status) || 0) + 1);
