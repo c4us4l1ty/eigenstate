@@ -3472,6 +3472,38 @@ table* in both encoders, and an unbound profile field is refused by both.
 same 2 fail. Both directions are needed, because the failure they produce is a
 *different certificate under the same status*, not a crash.
 
+### 1.52 The record agreed with its own text about a gap — until it didn't
+
+§1.47 fixed a real defect: C printed `"gap":Infinity` where the reference prints
+`null`, because a certificate with no incumbent has no finite gap and
+`JSON.stringify` writes a non-finite number as `null`. What §1.47 did not check is
+the other end of the same wire: the interpreter's **in-memory** record kept
+`Infinity`, so the object and the text it serialises to disagreed. Every test
+compared texts (which agree) or numbers by `deepEqual` (where `Infinity === Infinity`
+holds), so nothing saw it.
+
+**What found it.** Not a hand-written test — a seeded differential shape. The new
+`certify_profile_constraint` generator emits four variants (a profile-bound
+constraint, a quotient, a squeezed band under a one-box budget, and a foldable and
+non-foldable pair), and the `squeezed` variant reaches `no_feasible_point_found`.
+`tests/differential.test.mjs` compares the interpreter's record object against the
+*native record parsed from its own stdout*, so `Infinity` against `null` failed at
+seed 73.
+
+**Fixed** at the boundary where the certified record is built (`src/solver.mjs`): a
+`gap` that is not finite becomes `null` in memory, which is what all three engines
+already print. The record is now JSON-safe as an object, not only as text, and the
+new claim asserts the round trip: `JSON.parse(JSON.stringify(record))` equals the
+record, with `gap === null` for both no-incumbent statuses.
+
+**Evidence.** `tests/certify_c.test.mjs` (35 claims) gained the round-trip claim and
+the `null` assertion in both engines; `tests/differential.test.mjs` gained the shape
+that found it, and `--fuzz 200` is green with it (5 of 5 claims, 200 seeds).
+
+**Falsifier, measured.** Restoring `Infinity` in memory fails the new claim **and**
+the seeded shape (2 failures), because the seed that reaches the status is part of
+the default 25-seed run now, not only of `--fuzz`.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any

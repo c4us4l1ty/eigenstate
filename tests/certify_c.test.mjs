@@ -485,6 +485,26 @@ for (const [name, { src, pinned }] of Object.entries(CONSTRAINED)) {
   });
 }
 
+test('certify in C: a certificate with no incumbent has a null gap in memory too', async () => {
+  // `no_feasible_point_found` and `proven_infeasible` have no finite gap, and the
+  // record is a JSON artifact: `JSON.stringify` writes a non-finite number as
+  // `null`, and §1.47 fixed the C printer to do the same. The interpreter's
+  // in-memory record kept `Infinity`, so the object disagreed with its own text
+  // (docs/ESIR-v0.2.md §1.52) — found by the seeded `certify_profile_constraint`
+  // shape in tests/differential.test.mjs, not by this file.
+  const src = `
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint band { cfg.x + cfg.y >= 0.6 && cfg.x + cfg.y <= 0.65 }
+    eigenstate { space s subject to [band] minimize (cfg.x - 0.5) * (cfg.x - 0.5) + (cfg.y - 0.5) * (cfg.y - 0.5) as err strategy certify 0.001 1 mode one }`;
+  const { interp, fromC } = await both(src);
+  assert.equal(interp.certified.status, 'no_feasible_point_found');
+  assert.equal(interp.certified.gap, null);
+  assert.equal(fromC.certified.gap, null);
+  // The object and its own round trip are the same record: no value in it is
+  // outside JSON's number range.
+  assert.deepEqual(JSON.parse(JSON.stringify(interp.certified)), interp.certified);
+});
+
 test('certify in C: a constrained search is no longer refused, and neither is a profile read', () => {
   const src = `
     space beam { h: real in [0.05, 0.30]  w: real in [0.02, 0.15] }

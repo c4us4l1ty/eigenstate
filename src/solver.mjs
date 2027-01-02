@@ -580,7 +580,12 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
   // than spread and appended.
   const certified = {};
   for (const [key, value] of Object.entries(outcome.certified)) {
-    certified[key] = value;
+    // A certificate with no incumbent has no finite gap, and the record is a JSON
+    // artifact: `JSON.stringify` writes a non-finite number as `null`, so the
+    // object carries `null` too (docs/ESIR-v0.2.md §1.52). Leaving `Infinity` in
+    // memory made the record disagree with its own text, which is exactly what the
+    // native backends print.
+    certified[key] = key === 'gap' && !Number.isFinite(value) ? null : value;
     if (key === 'revised') certified.narrowing = narrowing;
   }
   return {
