@@ -246,9 +246,11 @@ for (const [name, { src, pinned }] of Object.entries(PROGRAMS)) {
     // streaming parser sees `method` before `status`, and the reference says so.
     assert.deepEqual(Object.keys(fromC.certified), [
       'method', 'tolerance', 'budget', 'gap', 'boxes', 'splits', 'evaluated', 'remaining',
-      'pruned_by_bound', 'pruned_infeasible', 'narrowed', 'revised', 'status', 'objective',
-      'direction', 'claim',
+      'pruned_by_bound', 'pruned_infeasible', 'narrowed', 'revised', 'narrowing', 'status',
+      'objective', 'direction', 'claim',
     ]);
+    // No constraints, so there is no pass to describe (docs/ESIR-v0.2.md §1.48).
+    assert.deepEqual(fromC.certified.narrowing, []);
     assert.equal(fromC.certified.method, 'branch_and_bound_over_intervals');
     assert.equal(fromC.certified.status, pinned.status);
     if (pinned.boxes !== undefined) assert.equal(fromC.certified.boxes, pinned.boxes);
@@ -311,14 +313,14 @@ const CONSTRAINED = {
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint hp { cfg.x + cfg.y >= 1.2 }
       eigenstate { space s subject to [hp] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 1177, evaluated: 3539, narrowed: 0, revised: 448, pruned_infeasible: 0 },
+    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 1177, evaluated: 3539, narrowed: 0, revised: 448, pruned_infeasible: 0},
   },
   'an equality on an integer dimension': {
     src: `
       space s { n: int in [0, 16]  x: real in [0.0, 1.0] }
       constraint pick { cfg.n == 7 }
       eigenstate { space s subject to [pick] minimize (cfg.x - 0.3) * (cfg.x - 0.3) + (cfg.n - 7.0) * (cfg.n - 7.0) as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 11, evaluated: 35, narrowed: 0, revised: 1 },
+    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 11, evaluated: 35, narrowed: 0, revised: 1},
   },
   'a disjunction': {
     src: `
@@ -328,21 +330,21 @@ const CONSTRAINED = {
     // `narrowed: 224` is bisection narrowing, not HC4: the HC4 subset has no
     // rule for `||`, so this program is the one that proves the box-consistency
     // pass is emitted and not merely the inverse pass.
-    pinned: { status: 'certified_optimal', boxes: 577, evaluated: 1739, narrowed: 224, revised: 0 },
+    pinned: { narrowing: 'bisection_only',  status: 'certified_optimal', boxes: 577, evaluated: 1739, narrowed: 224, revised: 0},
   },
   'a negated conjunction': {
     src: `
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint outside { !(cfg.x <= 0.5 && cfg.y <= 0.5) }
       eigenstate { space s subject to [outside] minimize (cfg.x - 0.25) * (cfg.x - 0.25) + (cfg.y - 0.25) * (cfg.y - 0.25) as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 115, evaluated: 353, narrowed: 1 },
+    pinned: { narrowing: 'bisection_only',  status: 'certified_optimal', boxes: 115, evaluated: 353, narrowed: 1},
   },
   'a product': {
     src: `
       space s { x: real in [0.5, 2.0]  y: real in [0.5, 2.0] }
       constraint hyperbola { cfg.x * cfg.y >= 1.5 }
       eigenstate { space s subject to [hyperbola] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 1649, evaluated: 4955, revised: 553 },
+    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 1649, evaluated: 4955, revised: 553},
   },
   'a quotient': {
     src: `
@@ -453,9 +455,23 @@ for (const [name, { src, pinned }] of Object.entries(CONSTRAINED)) {
     // how §1.47's `Infinity` gap survived: a gap with no incumbent is `null`.
     assert.doesNotThrow(() => JSON.parse(cText), `the C record for ${name} is not JSON`);
     for (const [key, value] of Object.entries(pinned)) {
+      if (key === 'narrowing') continue; // a list, checked below
       const seen = key in interp.certified ? interp.certified[key] : interp[key];
       assert.equal(seen, value, `the interpreter's own ${key} moved — the pinned value is stale`);
       assert.equal(key in fromC.certified ? fromC.certified[key] : fromC[key], value, `C disagrees on ${key} for ${name}`);
+    }
+    // Which pass each constraint gets (docs/ESIR-v0.2.md §1.48). A constraint
+    // outside the HC4 subset is listed as bisection-only: its coordinates are
+    // narrowed only by discarding halves, so its contribution shows up in
+    // `narrowed` and never in `revised`.
+    if (pinned.narrowing !== undefined) {
+      assert.deepEqual(interp.certified.narrowing.map((n) => n.method), [pinned.narrowing],
+        `the interpreter's own method list moved for ${name}`);
+      assert.deepEqual(fromC.certified.narrowing, interp.certified.narrowing,
+        `C disagrees on the method list for ${name}`);
+      if (pinned.narrowing === 'bisection_only') {
+        assert.equal(fromC.certified.revised, 0, `a bisection-only constraint revised a coordinate in ${name}`);
+      }
     }
     // The certificate names the checks the returned point passed, in both
     // engines: a row with an empty evidence list is a different record.

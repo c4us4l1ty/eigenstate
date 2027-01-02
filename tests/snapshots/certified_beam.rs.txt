@@ -521,6 +521,7 @@ fn eig_cert_json_0(c: &EigCert) -> String {
     s.push_str(&format!("\"pruned_infeasible\":{},", c.pruned_infeasible));
     s.push_str(&format!("\"narrowed\":{},", c.narrowed));
     s.push_str(&format!("\"revised\":{},", c.revised));
+    s.push_str("\"narrowing\":[{\"constraint\":\"stiff_enough\",\"method\":\"inverse_rules\"}],");
     s.push_str(&format!("\"status\":\"{}\",", c.status));
     s.push_str("\"objective\":\"area\",");
     s.push_str("\"direction\":\"minimize\",");

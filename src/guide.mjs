@@ -286,7 +286,8 @@ pass then bisects each dimension and drops a half whose constraints are
 definitely false (up to six halvings per dimension). The report counts bisection
 halvings as \`narrowed\` and inverse coordinate tightenings as \`revised\`,
 separately from \`pruned_infeasible\`. Both passes run in the interpreter and the
-emitted Rust backend with the same round order.
+emitted Rust backend with the same round order, and the record's \`narrowing\` list
+names the pass each constraint gets (\`inverse_rules\` or \`bisection_only\`).
 
 The C backend certifies the same fragment: the same enclosures, the same fdlibm
 endpoints, the same \`exp\`/\`log\`/\`sin\`/\`cos\` rules (docs/ESIR-v0.2.md

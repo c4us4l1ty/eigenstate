@@ -783,6 +783,14 @@ export function emitCertifySearch(ctx) {
 
   // ---- HC4-style inverse propagation (src/hc4.mjs) ----
   const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints || new Map(), dimIndex);
+  // The record says which pass each constraint gets (docs/ESIR-v0.2.md §1.48).
+  // This list is derived from `collectHc4IrPredicates`, the same call that
+  // decides which rules are emitted, so a constraint listed as `inverse_rules`
+  // has an `eig_hc4_ck_*` and one listed as `bisection_only` does not.
+  const narrowingJson = JSON.stringify(constraintNames.map((cname, ci) => ({
+    constraint: cname,
+    method: hc4Predicates.some((p) => p.ci === ci) ? 'inverse_rules' : 'bisection_only',
+  })));
   if (hc4Predicates.length > 0) {
     for (const p of hc4Predicates) {
       L.push(`static const EigHc4Node eig_hc4_nodes_${idx}_${p.ci}_${p.k}[] = { ${p.nodes.map(cHc4Node).join(', ')} };`);
@@ -1092,6 +1100,9 @@ export function emitCertifySearch(ctx) {
   L.push(`        fputs(${cLit(',"pruned_infeasible":')}, stdout); printf("%zu", pruned_infeasible);`);
   L.push(`        fputs(${cLit(',"narrowed":')}, stdout); printf("%zu", narrowed);`);
   L.push(`        fputs(${cLit(',"revised":')}, stdout); printf("%zu", revised);`);
+  // Which constraints have an inverse rule and which narrow by bisection only
+  // (docs/ESIR-v0.2.md §1.48): a static list, emitted as data.
+  L.push(`        fputs(${cLit(`${',"narrowing":' + narrowingJson}`)}, stdout);`);
   L.push(`        fputs(${cLit(',"status":"')}, stdout); fputs(status, stdout);`);
   L.push(`        fputs(${cLit(`","objective":${JSON.stringify(objectiveName)},"direction":${JSON.stringify(direction)},"claim":"`)}, stdout);`);
   L.push('        fputs(claim, stdout);');

@@ -258,7 +258,10 @@ with a second objective, or over a builtin outside that set, naming the reason �
 constraints are carried by C too (docs/ESIR-v0.2.md §1.43): the same HC4 inverse
 propagation over a node table both compiled backends share, then the same
 six-round bisection, so a constrained search walks the same boxes — which makes
-`examples/certified_beam.es` a three-engine certificate.
+`examples/certified_beam.es` a three-engine certificate. The certificate's
+`narrowing` list states which pass each constraint is eligible for
+(`inverse_rules` or `bisection_only`, ESIR §1.48); the inverse subset is small, and
+a constraint outside it shows up in `narrowed`, never in `revised`.
 
 ## What a compiled backend refuses (by name, never silently)
 

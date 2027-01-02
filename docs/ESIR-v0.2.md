@@ -1075,7 +1075,9 @@ shortcut would have made it false:
    refutation test above, and the inverse pass is covered by sampled
    feasible-point preservation tests plus exact interpreter/native certificate
    parity. `narrowed` counts bisection halvings; `revised` counts inverse
-   coordinate tightenings; `pruned_infeasible` counts boxes killed outright.
+   coordinate tightenings; `pruned_infeasible` counts boxes killed outright, and
+   since §1.48 the record also says which pass each constraint is eligible for
+   (`narrowing`).
 6. **Transcendental enclosures use the same rules in both engines.** `exp` and
    `log` are monotone, so the image of a box is the image of its ends;
    `sin`/`cos` additionally check whether the box straddles a critical point and
@@ -3342,6 +3344,70 @@ applied to all twelve constrained rows.
 **Falsifier, measured.** Restoring `fputs(gaptext, …)` fails that row (1 of 33),
 and only that row — the other eleven certificates have finite gaps, which is
 exactly why the hole lasted this long.
+
+### 1.48 Which pass each constraint gets, and the two encoders that decide it
+
+The record counts two passes — `narrowed` (bisection halves discarded) and
+`revised` (inverse coordinate tightenings) — but it never said *which* pass a
+given constraint was eligible for. A reader could see `revised: 448` and not know
+whether every constraint contributed. The predicate subset that has inverse rules
+is small (numbers, `+ - * /`, unary minus, `cfg` fields, `PI`, relation
+operators), and a constraint outside it narrows only by bisection.
+
+**The field.** `certified.narrowing` is a list in declaration order, one entry per
+`subject to` constraint:
+
+```
+"narrowing":[{"constraint":"hp","method":"inverse_rules"}]
+"narrowing":[{"constraint":"either","method":"bisection_only"}]
+"narrowing":[]
+```
+
+It sits directly after `revised` in the record, so the two counters and the
+statement of which pass produced them are adjacent. All three engines emit it —
+the list is a static property of the predicate, so each emitter derives it from
+its own encoder and the field is a *cross-check* of the encoders rather than a
+constant: an engine that disagreed about the subset would print a different list
+under the same name, and `tests/certify_c.test.mjs` compares the record text.
+
+**What the field is worth, measured.** The half-plane program of §1.43, run with
+the inverse rules and with the interpreter's encoder switched off (so the record
+says `bisection_only`, exactly as a backend without the subset would):
+
+| program | method | boxes | evaluated | narrowed | revised | gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| half-plane `x + y >= 1` | inverse_rules | 1,721 | 5,171 | 0 | 575 | 9.823404252651269e-9 |
+| the same | bisection_only | 2,801 | 8,399 | 6,432 | 0 | 9.823404252651269e-9 |
+| product `x*y >= 1` | inverse_rules | 15 | 53 | 0 | 7 | 4.441473476047003e-6 |
+| the same | bisection_only | 33 | 107 | 22 | 0 | 1.9073486328125e-6 |
+| `1 <= x + y <= 1.6` | inverse_rules | 1,869 | 5,615 | 0 | 647 | 9.962241165478725e-9 |
+| the same | bisection_only | 2,801 | 8,399 | 6,433 | 0 | 9.823404252651269e-9 |
+
+Two things to read there. The inverse rules buy 1.6× fewer boxes and 1.6× fewer
+evaluations on the half-plane, and 2.2× on the product — but they change the
+*proven gap* too (4.44e-6 against 1.91e-6 on the product, 9.96e-9 against
+9.82e-9 on the two-constraint program), which is the §1.43 point restated: two
+engines that disagree about this subset do not disagree about an internal
+counter, they certify different numbers under the same status.
+
+**The audit the field demanded.** The subset is decided twice — `src/hc4.mjs`
+`encodeAstPredicate` over the parser AST for the interpreter, and
+`src/codegen/hc4-ir.mjs` `encodeHc4IrPredicate` over the checked IR for both
+compiled backends. Two implementations of "which predicates have an inverse rule"
+is two answers to a question that decides certificates. `tests/hc4_encoders.test.mjs`
+now checks them *against each other*: same null-ness, and the same node table
+node for node when both accept, over a 27-predicate family (17 accepted, 10
+rejected), a seeded 60-predicate generated sweep (22 accepted, 38 rejected) and
+every constraint in `examples/` (37 constraints, 37 predicates). **Result: zero
+disagreements** — the audit found nothing, which is stated rather than implied,
+because an audit that reports only when it finds something is not an audit.
+
+**Falsifiers, measured.** (1) The compiled encoder accepts nothing: 11 of 33
+certify claims fail, because the C text no longer matches the interpreter's.
+(2) The interpreter's encoder accepts nothing: 3 of 3 encoder-audit claims fail.
+(3) The C record's method list inverted (`inverse_rules` ↔ `bisection_only`): 16
+of 33 fail. Falsifier (3) is the one worth keeping: the list is compared as text,
+so a *plausible* list that names the wrong pass is caught, not just a missing one.
 
 ## 2. A divergence this gate found and fixed
 

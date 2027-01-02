@@ -1030,8 +1030,9 @@ same incumbent rule (`-upper <= sign*inc + tol`), the same stopping rule
 (`provenGap <= tol`, or the box budget popped once more and pushed back so the
 `remaining` count is honest), and the same record: `certified` with `method`,
 `tolerance`, `budget`, `gap`, `boxes`, `splits`, `evaluated`, `remaining`,
-`pruned_by_bound`, `pruned_infeasible`, `narrowed`, `revised`, `status`,
-`objective`, `direction` and the claim sentence, digits printed by the
+`pruned_by_bound`, `pruned_infeasible`, `narrowed`, `revised`, `narrowing`
+(which pass each constraint is eligible for), `status`, `objective`, `direction`
+and the claim sentence, digits printed by the
 shortest-round-trip `eig_num_text` both backends carry rather than by `%f`.
 
 What it certifies is the reference's own fragment: numbers, `+ - * /`, unary
