@@ -903,6 +903,11 @@ export function buildEsir(ast, options = {}) {
       calls: facts.calls,
       effects: facts.effects,
       serviceCalls: facts.serviceCalls,
+      // `fn f(x: int) -> int ! {print}` — the author's declared effect set, or
+      // null when the body's set is inferred (docs/ESIR-v0.2.md §1.38). The
+      // checker has already held the body to it, so it travels as the claim
+      // callers were checked against, not as a second derivation.
+      declaredEffects: d.effects || null,
       status: checked ? STATUS.STATICALLY_CHECKED : STATUS.UNCHECKED,
     };
   });
@@ -925,20 +930,78 @@ export function buildEsir(ast, options = {}) {
   // sets only grow. The checker separately enforces that gated calls are
   // covered by held capabilities at every hop (ES0502); this closure is the
   // IR-level, derived record of what each transform can actually reach.
-  const closureOf = new Map(transforms.map((tr) => [tr.name, {
-    effects: new Set(tr.effects),
-    serviceCalls: new Set(tr.serviceCalls),
-  }]));
+  // Service methods are nodes of this fold as well, keyed `service.method`
+  // (the spelling `serviceCalls` uses). Until they were, a body that called a
+  // service method whose body printed folded in *nothing*: the caller's closure
+  // said `[]` while the interpreter ran the method and reported `print` under
+  // the caller's name. No corpus program made a service method effect
+  // anything, so the sweep could not see it — the same shape as §1.37's
+  // untraced expression `replay`, found the same way (by asking what a
+  // derivation with no observation would look like).
+  const serviceMethodFacts = new Map();
+  for (const decl of ast.decls.filter((d) => d.kind === 'Service')) {
+    for (const method of decl.methods || []) {
+      serviceMethodFacts.set(`${decl.name}.${method.name}`, collectFacts(method.body, userFns, services));
+    }
+  }
+  const nodes = new Map(); // key -> { own, calls, serviceCalls, declared }
+  for (const tr of transforms) {
+    nodes.set(tr.name, {
+      own: new Set(tr.effects),
+      calls: tr.calls,
+      serviceCalls: new Set(tr.serviceCalls),
+      declared: tr.declaredEffects ? new Set(tr.declaredEffects) : null,
+    });
+  }
+  for (const [key, facts] of serviceMethodFacts) {
+    nodes.set(key, {
+      own: new Set(facts.effects),
+      calls: facts.calls,
+      serviceCalls: new Set(facts.serviceCalls),
+      declared: null,
+    });
+  }
+  // `closure` is what a body actually performs, directly or through its calls;
+  // `assume` is what a *caller* folds in for it — the declaration when the
+  // author wrote one, the closure when the set is inferred (§1.38). Folding the
+  // declaration rather than the body is the point of declaring: a caller's
+  // effects are checked against the promise, so a function whose body becomes
+  // quieter does not silently loosen its callers' obligations.
+  const closureOf = new Map();
+  const assumeOf = new Map();
+  for (const [key, node] of nodes) {
+    closureOf.set(key, { effects: new Set(node.own), serviceCalls: new Set(node.serviceCalls) });
+    assumeOf.set(key, {
+      effects: new Set(node.declared || node.own),
+      serviceCalls: new Set(node.serviceCalls),
+    });
+  }
   let closureChanged = true;
   while (closureChanged) {
     closureChanged = false;
-    for (const tr of transforms) {
-      const mine = closureOf.get(tr.name);
-      for (const callee of tr.calls) {
-        const theirs = closureOf.get(callee);
+    for (const [key, node] of nodes) {
+      const mine = closureOf.get(key);
+      const nextEffects = new Set(node.own);
+      const nextCalls = new Set(node.serviceCalls);
+      // A method's own `serviceCalls` name other services; its `calls` name
+      // transforms. Both are edges into the same node set.
+      for (const callee of [...node.calls, ...node.serviceCalls]) {
+        const theirs = assumeOf.get(callee);
         if (!theirs) continue;
-        for (const e of theirs.effects) if (!mine.effects.has(e)) { mine.effects.add(e); closureChanged = true; }
-        for (const s of theirs.serviceCalls) if (!mine.serviceCalls.has(s)) { mine.serviceCalls.add(s); closureChanged = true; }
+        for (const e of theirs.effects) nextEffects.add(e);
+        for (const s of theirs.serviceCalls) nextCalls.add(s);
+      }
+      const grew = nextEffects.size !== mine.effects.size
+        || [...nextEffects].some((e) => !mine.effects.has(e))
+        || nextCalls.size !== mine.serviceCalls.size
+        || [...nextCalls].some((x) => !mine.serviceCalls.has(x));
+      if (!grew) continue;
+      mine.effects = nextEffects;
+      mine.serviceCalls = nextCalls;
+      closureChanged = true;
+      if (node.declared === null) {
+        // An inferred unit's callers fold its closure, so growth propagates.
+        assumeOf.set(key, { effects: new Set(nextEffects), serviceCalls: new Set(nextCalls) });
       }
     }
   }
@@ -1143,12 +1206,19 @@ export function buildEsir(ast, options = {}) {
       // The checker annotates a method with `_sig` (service methods are not
       // ordinary functions and never get `_type` on their parameters).
       const sig = m._sig || {};
+      const facts = serviceMethodFacts.get(`${d.name}.${m.name}`);
+      const closure = closureOf.get(`${d.name}.${m.name}`);
       return {
         name: m.name,
         parameters: (sig.params || []).map((p) => ({ name: p.name, type: typeToEsir(p.type) })),
         returns: typeToEsir(sig.ret),
         statements: (m.body || []).length,
         body: lower.block(m.body),
+        // What the method itself does, and what it reaches through the calls
+        // in its body (§1.38). A caller's `effectsClosure` folds these, so a
+        // calm-looking `db.get()` cannot hide the `print` inside it.
+        effects: facts.effects,
+        effectsClosure: closure ? [...closure.effects].sort() : facts.effects,
       };
     }),
     // The interpreter calls service methods; the native backend refuses the
@@ -1545,6 +1615,19 @@ export function describeEsir(ir) {
   if (withEffects.length) {
     lines.push('  effects: ' + withEffects.map((t) => `${t.name}(${(t.effectsClosure || t.effects).join(',')})`).join(', '));
   }
+  // Declared effect sets (§1.38). Printed only when a program declares one, so
+  // no existing program's summary changes.
+  const declared = m.transforms.filter((t) => t.declaredEffects);
+  if (declared.length) {
+    lines.push('  declared: ' + declared.map((t) => `${t.name} ! {${t.declaredEffects.join(',')}}`).join(', '));
+  }
+  const loudMethods = [];
+  for (const svc of m.services) {
+    for (const method of svc.methods || []) {
+      if ((method.effects || []).length) loudMethods.push(`${svc.name}.${method.name}(${method.effects.join(',')})`);
+    }
+  }
+  if (loudMethods.length) lines.push(`  service effects: ${loudMethods.join(', ')}`);
   const memo = m.transforms.filter((t) => t.memoized).map((t) => t.name);
   if (memo.length) lines.push(`  memoized (purity checked): ${memo.join(', ')}`);
   if (ir.dependencies.length) {

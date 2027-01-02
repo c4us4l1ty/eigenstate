@@ -225,9 +225,8 @@ flowchart LR
    corpus, exiting 1 on any effect performed but not derived. Scope bodies
    — executable code that is not a transform — gained
    `effects`/`effectsClosure` because the sweep found them unclaimed
-   (docs/ESIR-v0.2.md §1.24). Remaining from F6: the `f : A → B ! ℰ`
-   surface notation is proposal-only (FRONTIER App. A.2), not v0.2
-   syntax.
+   (docs/ESIR-v0.2.md §1.24). The `f : A → B ! ℰ` surface notation landed
+   with §1.38 (below).
    *Coverage landed 2026-12-30 (docs/ESIR-v0.2.md §1.37):* the corpus
    exercised two of ten effects, which meant eight derivations were tested
    by nothing — and a tracer that never fires for an effect is
@@ -244,9 +243,29 @@ flowchart LR
    (`observe`/`fit`/`provide`, record-only), and `observe`'s unit suffix got
    the same same-line rule `admit` needed (§1.35) — the corpus is what
    writes two statements in a row.
-   Remaining from F6: the `f : A → B ! ℰ` surface notation.
+   *Declared effects landed 2026-12-30 (docs/ESIR-v0.2.md §1.38):* the
+   surface notation is now syntax — `fn f(x: int) -> int ! {print}` on
+   `fn`/`task`, after the return type and any `requires` list, names the
+   ten-effect vocabulary. The checker derives each body's effects (own plus
+   the call graph, including service methods) and refuses an effect the
+   declaration omits (`ES0801`, naming the callee the effect arrives
+   through) or a word outside the vocabulary (`ES0802`, with the list);
+   `! {}` and no annotation are different claims (`[]` vs `null`); a
+   superset is legal because a declaration is an *interface* — callers fold
+   the declared set, not the callee's body, so a body that becomes quieter
+   cannot silently loosen its callers. Service methods enter the fold: they
+   never declared anything, and their effects were missing from every
+   caller's closure (a body could print through `db.get()` while the
+   derivation said it could not), which the corpus now exercises because
+   `effect_vocabulary.es` performs `observe` only inside a service method.
+   `effectsClosure` is the fold with `assume = declared ?? derived` in both
+   implementations (checker and IR, cross-checked over the corpus); the IR
+   carries `declaredEffects`, `esir` prints a `declared:` line, and lineage
+   digests fold `effects: null` to nothing so earlier programs keep their
+   hashes. Both backends erase the annotation — byte-identical emission.
    *Unblocks:* the demand-driven runtime (§9 of FRONTIER App. A) — you
-   cannot include only reachable facilities until reachability is checked.
+   cannot include only reachable facilities until reachability is checked,
+   and reachability is now stated *and* verified per function.
 3. **F3 — Fidelity morphism with ε (M5; regime B).** Appendix-B pair grows
    a `tolerance ε` witness: interval-enclosed max deviation over the
    declared domain, promotion requires measured ≤ ε.

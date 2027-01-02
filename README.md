@@ -322,6 +322,14 @@ does not enforce (`capability`) print `registered`, not `checked`; a `scope`
 prints `statically_checked`, because its body is type-checked with the grant
 narrowed — see [`docs/ESIR-v0.2.md`](docs/ESIR-v0.2.md).
 
+A signature can also **declare** the effects its body may perform —
+`fn render(x: int) -> int ! {print}` — and the checker holds the body to it
+(through the call graph, service methods included): an omitted effect is a
+refusal (`ES0801`) that names the callee it arrives through, `! {}` is a claim
+distinct from no annotation, and a caller is held to the callee's declaration
+rather than its body. Both native backends erase the annotation — the emitted
+bytes are identical with and without it.
+
 Every effect the IR derives is one the corpus actually performs: `node
 bench/effects_sweep.mjs` runs every example and workload with the interpreter's
 trace on and fails if a performed effect is outside the derived closure *or* if

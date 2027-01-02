@@ -781,7 +781,10 @@ one executable block that is not a transform — carries its own effect set
 direction too: every effect in the vocabulary must be performed by some
 program the sweep ran, and all ten are (§1.37), which is how the untraced
 expression-position `replay` was found. The surface notation `A → B ! ℰ`
-itself is still unbuilt. No other slice changes; no gate in ARCHITECTURE-v1.md is
+itself was unbuilt at the time of writing; it landed with
+docs/ESIR-v0.2.md §1.38 as `fn f(x: int) -> int ! {print}` — a checked
+declaration, erased by both backends, folded into callers as an
+interface. No other slice changes; no gate in ARCHITECTURE-v1.md is
 renumbered, waived or reordered by this appendix.
 
 ---

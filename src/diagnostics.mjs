@@ -53,6 +53,9 @@ export const CODES = Object.freeze({
   // purity and authority
   ES0501: { category: 'purity', summary: '@derive Memo on an impure function' },
   ES0502: { category: 'authority', summary: 'capability required but not held, or capability not declared' },
+  // declared effects (`fn f(x: int) -> int ! {print}`)
+  ES0801: { category: 'effects', summary: 'a declared effect set omits an effect the body performs (directly or through a call)' },
+  ES0802: { category: 'effects', summary: 'an effect declaration names something outside the vocabulary' },
   // backend and reserved names
   ES0601: { category: 'backend', summary: 'construct has no engine that executes it (refused rather than ignored)' },
   ES0701: { category: 'backend', summary: 'identifier uses the reserved eig_ prefix' },
@@ -108,6 +111,12 @@ const RULES = [
   [/^store '.*record '.*': a store holds/, 'ES0407'],
   [/^cost model '[^']*': (calibration '[^']*' is a measured claim|'unit' must be|'calibration' must be|'samples' must be|'uncertainty' must be|declares measurement metadata)/, 'ES0408'],
   [/^objective 'energy' has no calibrated model/, 'ES0409'],
+  // An effect declaration is checked against the body's derived closure, so a
+  // refusal names the effect the declaration leaves out (ES0801) or the word
+  // that is not in the vocabulary at all (ES0802).
+  [/^fn '[^']*': the declaration '! [^']*' omits /, 'ES0801'],
+  [/^task '[^']*': the declaration '! [^']*' omits /, 'ES0801'],
+  [/ is not an effect; the vocabulary is /, 'ES0802'],
   [/reserved 'eig_'|reserved for the native backend/, 'ES0701'],
   [/no engine executes|no execution mode/, 'ES0601'],
   [/^operator |^unary |requires numbers|may complete without returning|non-boolean|cannot compare|used where|void/, 'ES0301'],
@@ -128,6 +137,7 @@ const FIX_RULES = [
   [/;\s*(convert one of them first[^;]*)/, (m) => m[1]],
   [/;\s*(fractional dimensions are not representable)/, (m) => m[1]],
   [/—\s*(remove the scope or run its body directly)/, (m) => m[1]],
+  [/—\s*(add '[^']+' to the declaration, or remove it from the body)/, (m) => m[1]],
   [/;\s*(a field name must have the same type in every (space|profile))/, (m) => m[1]],
   [/(identifiers beginning with 'eig_' are reserved for the native backend)/, () => 'rename the identifier; eig_ is reserved'],
   [/(write it as a real literal or use a real-typed position)/, (m) => m[1]],

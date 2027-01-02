@@ -56,6 +56,13 @@ export function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   const keys = Object.keys(value)
     .filter((k) => !isAnnotation(k) && !isPosition(k) && value[k] !== undefined)
+    // A function's *declared effect set* (`fn f() ! {print}`, §1.38) is part of
+    // its interface, so a declared set is part of the digest. **Absent** is not
+    // a value: a program written before the notation existed and one written
+    // without it are the same program, so `effects: null` folds to nothing —
+    // while `effects: []` (the explicit `! {}` claim) does not, because the
+    // author asserted something there.
+    .filter((k) => !(k === 'effects' && value[k] === null))
     .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
 }

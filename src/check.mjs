@@ -29,6 +29,7 @@ import { allSearches } from './search-index.mjs';
 import { provePostcondition, proveInvariant } from './discharge.mjs';
 import { diagnosticFrom } from './diagnostics.mjs';
 import { registerChecker } from './esir.mjs';
+import { checkEffectDeclarations } from './effectcheck.mjs';
 
 const BASE_DIMS = new Set(['M', 'L', 'T', 'Q']);
 const BUILTIN_NAMES = new Set([
@@ -2398,6 +2399,18 @@ export function checkProgram(ast) {
           + `(${p.domain}), so a search that names it admits nothing — check the invariant or the space`);
       }
     }
+  }
+
+  // Declared effects (`fn f(x: int) -> int ! {print}`) — the one check that
+  // cannot run while the declaration is being typed, because it folds the call
+  // graph: a body's effects include what its callees do, transitively, and a
+  // callee may be declared later in the file (docs/ESIR-v0.2.md §1.38). The
+  // derivation is a second implementation of ESIR's fold on purpose; a test
+  // compares the two over the whole corpus.
+  for (const v of checkEffectDeclarations(ast)) {
+    at.line = v.line ?? null;
+    at.declaration = v.declaration ?? null;
+    err(v.message);
   }
 
   return { errors, warnings, diagnostics };
