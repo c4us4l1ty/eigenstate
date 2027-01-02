@@ -110,7 +110,10 @@ race/par (lowered: a par runs every branch in source order, a race stops between
 branches at the first that cannot fail — a scan, not threads), and the
 record-only observe/fit/provide (the interpreter executes and records them, both
 compiled backends refuse them by name, and nothing carries the record out of the
-run).
+run). A fn/task signature may declare the effects its body may perform —
+\`fn f(x: int) -> int ! {print}\` — checked against the body's derived set
+through the call graph (an omitted effect is refused), folded into callers as an
+interface, and erased by both backends.
 
 Expressions: literals, identifiers, field access, record literals, array
 literals (\`[a, b, c]\`), index reads (\`xs[i]\`), calls, unary -/!,

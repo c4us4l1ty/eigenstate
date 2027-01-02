@@ -501,6 +501,36 @@ class Parser {
    * body holds: an explicit list *narrows* the program's authority rather than
    * adding to it).
    */
+  /**
+   * `! {a, b}` — the declared effect set of a function body.
+   *
+   * A list of effect names from the closed vocabulary (src/effects.mjs), or the
+   * empty set `! {}`. The names are *not* interpreted here: an unknown name is
+   * a checker diagnostic (ES0802), not a parse error, so the message can list
+   * the vocabulary the author was choosing from.
+   */
+  parseEffectDecl() {
+    if (!this.at(TT.PUNCT, '!')) return null;
+    this.eat(); // '!'
+    this.expectPunct('{');
+    const effects = [];
+    while (!this.at(TT.PUNCT, '}')) {
+      // Nine of the ten effect names are keywords (`print`, `race`, `par`, …),
+      // so this is a *word*, not an identifier: the vocabulary decides, not the
+      // lexer's keyword table (an unknown word is ES0802, listing the ten).
+      const t = this.cur();
+      if (t.type !== TT.IDENT && t.type !== TT.KEYWORD) {
+        this.fail(`expected an effect name, got ${t.type} '${t.value}'`, t);
+      }
+      effects.push(this.eat().value);
+      // `optPunct` returns nothing, so the separator must be tested directly.
+      if (!this.at(TT.PUNCT, ',')) break;
+      this.eat();
+    }
+    this.expectPunct('}');
+    return effects;
+  }
+
   parseRequires() {
     // `requires` is a keyword in the lexer (contracts use it), so it arrives as
     // KEYWORD, not IDENT. Absent returns null, which is *not* the same as an
@@ -841,7 +871,8 @@ class Parser {
 
   // ---- functions / tasks ----
   parseFn(isTask) {
-    this.eat(); // fn or task
+    const kw = this.eat(); // fn or task
+    const line = kw.line;
     const name = this.expect(TT.IDENT).value;
     let params = [];
     if (this.at(TT.PUNCT, '(')) {
@@ -862,10 +893,17 @@ class Parser {
     const capabilities = before === null && after === null
       ? null
       : [...(before || []), ...(after || [])];
+    // `! {print, replay}` declares the effects the body may perform
+    // (docs/SYNTAX-v0.2.md §4.14, ESIR-v0.2 §1.38). It comes last, after the
+    // return type and any `requires` list, so reading the signature left to
+    // right gives name, arguments, result, authority, effects — the same order
+    // `f : A → B ! ℰ` reads. Absent is `null` (inferred, unchecked); `! {}` is
+    // the empty set, which is a claim the checker verifies.
+    const effects = this.parseEffectDecl();
     this.expectPunct('{');
     const body = this.parseBlock();
     this.expectPunct('}');
-    return { kind: isTask ? 'Task' : 'Fn', name, params, ret, capabilities, body };
+    return { kind: isTask ? 'Task' : 'Fn', name, params, ret, capabilities, effects, body, line };
   }
 
   parseParams() {

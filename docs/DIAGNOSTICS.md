@@ -41,6 +41,8 @@ capability, rename an identifier — without parsing English.
 | `ES0406` | proofs | **warning**: a contract postcondition or law invariant is *false for every input* in the analysed domain, so it can never hold (found by the static analysis, never an error: the domain may be narrower than the author's intent) | check the clause against the body, or widen the precondition the analysis may assume |
 | `ES0501` | purity | `@derive Memo` on a function that is not pure | remove the derive, or make the function pure |
 | `ES0502` | authority | capability required but not held, or named but never declared | add `requires [...]`, or declare the capability |
+| `ES0801` | effects | a declared effect set (`fn f(x: int) -> int ! {print}`) omits an effect the body performs, directly or through a call | add the effect to the declaration, or remove it from the body |
+| `ES0802` | effects | an effect declaration names something outside the vocabulary (`admit`, `fit`, `observe`, `par`, `print`, `provide`, `race`, `refuse`, `replay`, `scope`) | use a name from the vocabulary the message lists |
 | `ES0601` | backend | construct has no engine that executes it (refused, not ignored) | remove it, or run it where it is supported |
 | `ES0701` | backend | identifier uses the reserved `eig_` prefix | rename it |
 | `ES0900` | other | diagnostic with no more specific code | read the message |

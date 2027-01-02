@@ -45,6 +45,10 @@ A v0.2 program is a sequence of declarations:
 - `@derive Name` prefix on a declaration (parsed and recorded; no code
   generation is attached to it yet).
 
+Declarations: `fn`/`task` (with an optional `requires [...]` authority list and
+an optional `! {…}` declared effect set, §4.14), `record`, `space`, `service`,
+`scope`, `store`, `quantity`, `cost`, `budget`, `law`, `contract`, `capability`.
+
 Statements: `let` (optionally annotated), assignment, `if`/`else`,
 `while`, `for x in lo..hi` (inclusive range), `return`, `print`,
 expression statements, plus `admit`/`refuse` (lowered in every engine, §4.11),
@@ -1185,6 +1189,57 @@ corpus performs them anyway, because an effect in the vocabulary that no program
 performs is a derivation tested by nothing (`bench/effects_sweep.mjs`,
 `--require-coverage`).
 
+### 4.14 Declared effects: `fn f(x: int) -> int ! {print}`
+
+A function or task signature may state the effects its body is allowed to
+perform. The notation is `f : A → B ! ℰ` from FRONTIER's appendix, written
+where signatures are written:
+
+```text
+fn announce(x: int) -> int ! {print} { print x  return x }   // checks: the body prints
+fn quiet(x: int)    -> int ! {}      { return x }            // the empty set: a claim
+fn inferred(x: int) -> int           { return x }            // no annotation: inferred
+fn gated(x: int)    -> int requires [net] ! {print} { … }    // after `requires`
+task t ! {admit} { admit y = 1 }                             // tasks too
+```
+
+- **Position.** The annotation is last — after the return type and after any
+  `requires` list — so the signature reads name, arguments, result, authority,
+  effects. That is the order `A → B ! ℰ` reads, and the parser admits it
+  nowhere else.
+- **`! {}` is not the same claim as no annotation.** `! {}` says the body
+  performs no effect and the checker verifies it; a signature with no annotation
+  says nothing, and the effect set is *inferred* from the body and its callees.
+  Both are accepted everywhere; only the annotated one can be violated.
+- **The vocabulary is closed.** `admit`, `fit`, `observe`, `par`, `print`,
+  `provide`, `race`, `refuse`, `replay`, `scope` (`src/effects.mjs`). A name
+  outside it is `ES0802`, and the message lists the ten.
+- **The check is a superset test, not equality.** The body's derived effects must
+  be *inside* the declaration (`ES0801` names what is missing). Declaring an
+  effect the body does not currently perform is legal — the declaration is an
+  interface, so a caller is held to it whether or not the body uses it today.
+- **Callers are held to the declaration.** A function that calls `f` folds `f`'s
+  *declared* set, not `f`'s body. A body that becomes quieter therefore does not
+  loosen its callers' obligations, and a body that starts printing is refused at
+  the declaration immediately.
+- **Transitive through the call graph**, including service methods: `db.get()`
+  folds the method's effects under the caller's name, because that is where they
+  are observed. A cycle terminates the same way the derivation does — sets only
+  grow, and the vocabulary is finite.
+- **Erased.** No engine emits anything for the annotation: the Rust and C
+  sources are byte-identical with and without it, all three engines print the
+  same program, and no support record moves. It is a checked claim about a body,
+  not code.
+- **Not polymorphic.** There are no effect variables, no rows, no inferred
+  declarations: `ℰ` is a literal list. `scope` bodies and constraints take no
+  annotation; the notation is on `fn`/`task` signatures.
+
+**What this replaced.** "The `f : A → B ! ℰ` surface notation is proposal-only"
+— a line the roadmap carried through F6. The derivation (§4.13's table, the IR's
+`effectsClosure`) already existed; what was missing was a way for a *program* to
+state an effect set and for the compiler to refuse it. That is now
+`docs/ESIR-v0.2.md` §1.38.
+
 ## 5. Checker guarantees and limits
 
 `eigenstate check` (and every other subcommand) rejects programs with:
@@ -1281,7 +1336,9 @@ records/enums). Indexing is no longer refused; what the checker refuses instead
 is an array the backend cannot copy element-wise (§3). `admit` and `refuse` left
 this list on 2026-12-31 (§4.11), and `race`/`par` left it with §4.12: both
 backends emit the binding, the evaluation and the one-bit charge for the first
-pair, and the scan and the sequence for the second.
+pair, and the scan and the sequence for the second. A declared effect set
+(`! {…}`, §4.14) is not a construct the backends see at all — it is checked by
+the checker and erased by both emitters, so it changes neither list nor output.
 Inert declarations (`capability`) are accepted and ignored — it registers
 intent in the interpreter and has no executable effect in either engine's main
 path. A `contract` is not inert: it lowers to a check around the function it

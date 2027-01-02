@@ -1409,14 +1409,11 @@ scope is the `scope` effect, and the body's callees are folded in the same way a
 transform's are — and the interpreter attributes what the body does to
 `scope:<name>` rather than to `(top level)`.
 
-What this does **not** claim. The corpus exercises two of the ten effects
-(`print` wherever an example prints, `scope` in `capability_scope.es`); the other
-eight are exercised by fixtures, not by a shipped workload, and the sweep prints
-that list rather than reporting coverage it cannot see. And the closures are not
-claimed minimal: the trace sees the paths that ran, so a branch nobody took can
-still contribute an effect the closure conservatively names, and no dynamic
-observation can prove a bound *decrease*. The notation `f : A → B ! ℰ` remains
-proposal-only (FRONTIER App. A.2), not v0.2 syntax.
+What this does **not** claim. The closures are not claimed minimal: the trace
+sees the paths that ran, so a branch nobody took can still contribute an effect
+the closure conservatively names, and no dynamic observation can prove a bound
+*decrease*. Corpus coverage, which this section once listed as a gap, is gated
+since §1.37, and the notation `f : A → B ! ℰ` is v0.2 syntax since §1.38.
 
 ### 1.25 Path assignment: one grammar for three engines, and a copy that had to get deeper
 
@@ -2609,7 +2606,116 @@ this slice is about what the corpus *exercises*.
 effect is coverage, not thoroughness, and `observe`/`fit`/`provide` remain
 record-only — executable in the interpreter, refused by name in both compiled
 backends (docs/SYNTAX-v0.2.md §6), so their "coverage" is coverage of the
-interpreter. The `f : A → B ! ℰ` surface notation is still proposal-only.
+interpreter. Coverage is not thoroughness, and the notation `f : A → B ! ℰ` —
+still proposal-only when this section was written — landed in §1.38.
+
+### 1.38 Declared effects: `fn f(x: int) -> int ! {print}`
+
+F6 derived an effect set for every body and measured it against the engine
+(§1.24, §1.37). That is the compiler's claim about code it can see. The other
+direction — `f : A → B ! ℰ` — was still a proposal in FRONTIER's appendix: a
+notation no program could write and no compiler could refuse. It is now a
+declaration on `fn`/`task` signatures:
+
+```text
+fn announce(x: int) -> int ! {print} { print x  return x }
+fn quiet(x: int)    -> int ! {}      { return x }
+fn inferred(x: int) -> int           { return x }     // no declaration: inferred
+fn gated(x: int)    -> int requires [net] ! {print} { … }
+```
+
+The annotation comes last, after the return type and any `requires` list, so a
+signature reads name → arguments → result → authority → effects, the order
+`A → B ! ℰ` reads. `! {}` and *no annotation* are different claims and the AST
+keeps them apart (`[]` versus `null`).
+
+**Three rules.**
+
+1. **A declaration is a promise.** The checker derives the body's effect set —
+   own effects plus, transitively, its callees' — and refuses any effect the
+   declaration omits (`ES0801`), naming the effect and, when it arrives through a
+   call, the callee it arrives through: `fn 'outer': the declaration '! {}'
+   omits 'print', performed via 'mid'`. A *superset* is allowed: declaring an
+   effect the body does not currently perform is an honest widening, and the next
+   rule is what it buys.
+2. **A declaration is used.** A caller folds the callee's *declared* set, not the
+   callee's body, when the callee declares one. That is what makes the annotation
+   an interface instead of a comment — a body that becomes quieter does not
+   silently loosen its callers' obligations, and a checker can verify a caller
+   without descending into a callee. `tests/effect_annotations.test.mjs` pins
+   this with a pure body that declares `print`: its caller must declare `print`
+   too, and the caller's derived closure contains it while the callee's is empty.
+3. **Inference is not weakened.** An unannotated function's derived set is folded
+   into its callers exactly as before, so adding annotations cannot make an
+   existing program's effects disappear from the derivation.
+
+The names are the closed vocabulary of `src/effects.mjs`, and an unknown one is
+`ES0802` with the ten names in the message rather than a parse error — the
+message is the list.
+
+**Service methods join the fold.** They never declared anything, and their
+effects were absent from every caller's closure: a body could `print` inside
+`db.get()` while the derivation said it could not, under the caller's name. The
+interpreter attributes a method's effects to the *caller's* transform (that is
+where the trace is), so the derivation now folds service-method effects through
+`serviceCalls`, keyed `service.method`. `bench/workloads/effect_vocabulary.es`
+performs `observe` **only** inside a service method for exactly this reason: the
+sweep's `observed ⊆ derived` check fails without the fold.
+
+**What the IR carries.** Transform records gain `declaredEffects` (the author's
+list, or `null`), and `effectsClosure` is the fold with `assume = declared ??
+derived` — the same rule the checker implements. Service method records gain
+`effects` and `effectsClosure`. `eigenstate esir` prints a `declared:` line and a
+`service effects:` line, both only when there is something to print, so no
+existing program's summary changes. Lineage digests keep a declared set (it is
+part of a function's interface) but fold `effects: null` to nothing, so a program
+written before the notation existed keeps its digests.
+
+**Two implementations, on purpose.** The check cannot run while the declaration
+is being typed — it folds the call graph, and a callee may be declared later in
+the file. So the checker has its own fold (`src/effectcheck.mjs`) and the IR has
+its own (`src/esir.mjs`), sharing the body walk and the effect tables but not the
+fixpoint. `tests/effect_annotations.test.mjs` compares the two over the whole
+corpus, unit for unit; a shared helper would make that test vacuous.
+
+**Erasure.** Neither backend emits anything for the annotation: the Rust and C
+sources are byte-identical with and without it, all three engines print the same
+program, and the support records do not move.
+
+**Evidence.** `tests/effect_annotations.test.mjs`, 12 claims: the syntax (order
+preserved, `! {}` ≠ absent, after `requires`, on `task`, trailing comma
+accepted, malformed lists are parse errors); `ES0801` for a direct body, with
+line, declaration and the fix extracted from the message; `ES0801` through two
+hops naming the immediate callee; a declaration folded into callers (rule 2); a
+vocabulary refusal naming all ten effects and a repeat as `ES0205`; inference
+unchanged over a three-hop chain with no annotations; a service method's effects
+reaching its caller and the method's own IR record; the two derivations agreeing
+over the corpus; byte-identical emission from both backends plus agreement of all
+three engines; the CLI (`esir --json` carries `declaredEffects`, the human summary prints
+`declared:` only when a program declares one); and the lineage rule — a declared
+set is part of a function's interface digest, while `effects: null` folds to
+nothing, which is why the 36 committed codegen snapshots (whose lineage digests
+travel inside the emitted Rust) did not move when this slice landed.
+
+**Falsifier.** Measured, three ways. With the checker's pass unwired (the loop
+over `checkEffectDeclarations` emptied), 5 of the 12 claims fail — the direct
+refusal, the transitive one, the folded-into-callers one, the vocabulary one and
+the service-method one — while the syntax, erasure and CLI claims still pass,
+because nothing about them depends on the check. With the IR's caller→service-
+method edge removed (the fold kept, the edge dropped), 2 of the 12 claims fail and
+`bench/effects_sweep.mjs` reports exactly one disagreement:
+`bench/workloads/effect_vocabulary.es: main performed 'observe', derived [fit,
+print, provide]` — the corpus program exists to make that line impossible. With
+the checker's fixpoint propagation removed (an unannotated unit's growth no
+longer reaching its callers), 1 claim fails — the two-hop refusal — because that
+is the only claim whose chain runs through an inferred callee.
+
+**What this does not claim.** That every effect is declared: an unannotated
+function is inferred, and nothing forces an annotation. That a declaration is
+*tight*: a superset is legal. That the notation is polymorphic: there are no
+effect variables, no rows, no inference of a declaration — `ℰ` is a literal list
+from a closed vocabulary. And that `scope` bodies or constraints take
+annotations; the notation is on `fn`/`task` signatures only.
 
 ## 2. A divergence this gate found and fixed
 
@@ -2654,10 +2760,11 @@ backend as well (§1.13), including `exp`/`log`/`sin`/`cos`; the remaining
 asymmetries are the explicitly refused dimensions, objectives, calls and
 builtins listed above, not a missing transcendental enclosure. Effect sets are
 now derived per transform *and* per scope body and measured against the engine
-(§1.24), and the corpus performs all ten — gated, so it cannot silently stop
-(§1.37) — but the surface notation `f : A → B ! ℰ` does not exist, and three of
-the ten (`observe`, `fit`, `provide`) remain record-only: the interpreter
-executes them, records the effect, and no compiled backend does either.
+(§1.24), the corpus performs all ten — gated, so it cannot silently stop
+(§1.37) — and a signature can declare its effect set (`! {…}`, §1.38), which
+both backends erase after the checker has held the body to it. Three of the ten
+(`observe`, `fit`, `provide`) remain record-only: the interpreter executes them,
+records the effect, and no compiled backend does either.
 
 The generator now covers every shape in the table above, including stores: with
 both engines keeping the same chain, a store program is compared for *agreement*
@@ -2670,7 +2777,7 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 845 tests, native parity included
+npm test                                  # 857 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
@@ -2690,7 +2797,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **845/845 tests**, 200 fuzz
+Measured on this machine at the time of writing: **857/857 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

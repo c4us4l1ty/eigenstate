@@ -14,17 +14,22 @@
 // `bench/workloads/effect_vocabulary.es` (which holds the record-only three:
 // `observe`, `fit`, `provide`): this one runs identically in all three engines
 // and erases the same bits in each, and the erasure-parity corpus says so.
-fn miss(n: int) -> bool {
+//
+// The `! {…}` lists are declared effect sets (docs/SYNTAX-v0.2.md §4.14): each
+// signature states what its body may do, the checker derives the body's effects
+// through the call graph and refuses a declaration that omits one (ES0801), and
+// both backends erase the annotation — it is a checked claim, not code.
+fn miss(n: int) -> bool ! {print} {
   print n
   return false
 }
 
-fn hit(n: int) -> bool {
+fn hit(n: int) -> bool ! {print} {
   print n
   return true
 }
 
-fn main {
+fn main ! {admit, refuse, print, race, par} {
   admit gain = 3
   refuse drift = 7 noise
   print gain
