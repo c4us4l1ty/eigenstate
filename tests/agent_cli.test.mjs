@@ -388,3 +388,83 @@ test('agent: an unknown option is refused by name, with a suggestion (ESIR §1.6
     { encoding: 'utf8' });
   assert.equal(ok.status, 0);
 });
+
+test('§1.70 an integer flag that is not an integer is refused by name', () => {
+  // `--resolution 1.5` used to be accepted and silently truncated by the loop
+  // that consumed it: `run` on a 2-field grid program reported the same 2x2
+  // sample as `--resolution 1` while the report echoed nothing about the
+  // fraction. And `--resolution abc` printed "Invalid --resolution value: NaN",
+  // which names neither the argument nor the fault.
+  const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'bin', 'eigenstate.mjs'), ...args], { encoding: 'utf8' });
+  const file = join(ROOT, 'examples', 'certified_mixer.es');
+
+  for (const bad of ['1.5', 'abc', '0', '-1', '']) {
+    const r = cli('check', file, '--resolution', bad);
+    assert.equal(r.status, 2, `--resolution '${bad}' must be refused (exit 2), got ${r.status}`);
+    assert.match(r.stderr, new RegExp(`Invalid --resolution value: '${bad === '' ? '' : bad}'`));
+    assert.equal(r.stdout, '', 'a refused argument may not run the command');
+  }
+  // The text is echoed as given, not as a parsed number.
+  assert.match(cli('check', file, '--resolution', 'abc').stderr, /Invalid --resolution value: 'abc' — expected an integer >= 1/);
+  assert.match(cli('measure', file, '--runs', '2.5').stderr, /Invalid --runs value: '2.5' — expected an integer >= 1/);
+  assert.match(cli('measure', file, '--energy', '--idle-ms', '-5').stderr, /Invalid --idle-ms value: '-5' — expected a number >= 0/);
+
+  // A value-taking flag at the end of the command line used to read `undefined`
+  // into the flag; it now says what is missing.
+  for (const flag of ['--resolution', '--runs', '--cache', '--promotion', '--emit-c', '--out']) {
+    const r = cli('run', file, flag);
+    assert.equal(r.status, 2, `${flag} with no value must be refused`);
+    assert.match(r.stderr, new RegExp(`option '${flag}' needs a value`));
+  }
+  // The same command with an integer still runs.
+  assert.equal(cli('run', file, '--resolution', '4').status, 0);
+});
+
+test('§1.71 an option the command does not read is refused, not ignored', () => {
+  // Before this, every flag parsed on every command and most of them were then
+  // dropped on the floor: `check f.es --profile lto`, `run f.es --runs 9` and
+  // `esir f.es --energy` all exited 0 with the option ignored. `--profile` is the
+  // sharpest case — on `measure` it selects the build profile, on `check` there
+  // is nothing for it to act on, and a program declares its own profiles in
+  // source.
+  const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'bin', 'eigenstate.mjs'), ...args], { encoding: 'utf8' });
+  const file = join(ROOT, 'examples', 'certified_mixer.es');
+
+  const cases = [
+    ['check', '--profile', 'lto', /unknown option for 'check': --profile \(used by: measure, compile\)/],
+    ['run', '--runs', '9', /unknown option for 'run': --runs \(used by: measure\)/],
+    ['run', '--energy', null, /unknown option for 'run': --energy \(used by: measure\)/],
+    ['esir', '--resolution', '4', /unknown option for 'esir': --resolution/],
+    ['compile', '--cache', '/tmp/x', /unknown option for 'compile': --cache \(used by: run, solve\)/],
+    ['run', '--effects', null, /unknown option for 'run': --effects \(used by: esir\)/],
+    ['doctor', '--execute', null, /unknown option for 'doctor': --execute \(used by: verify\)/],
+  ];
+  for (const [cmd, flag, value, pattern] of cases) {
+    const args = [cmd, file, ...(value === null ? [flag] : [flag, value])];
+    const r = cli(...args);
+    assert.equal(r.status, 2, `${args.join(' ')}: expected exit 2, got ${r.status}`);
+    assert.match(r.stderr, pattern);
+    assert.equal(r.stdout, '', `${args.join(' ')}: nothing may run once an option is refused`);
+  }
+
+  // Options that do belong to the command still work.
+  assert.equal(cli('run', file, '--resolution', '4').status, 0);
+  assert.equal(cli('check', file, '--json').status, 0);
+  assert.equal(cli('esir', file, '--effects', '--json').status, 0);
+
+  // A command with no options refuses every option, including --json — it used
+  // to print Markdown and exit 0 whatever it was handed.
+  const matrix = cli('support-matrix', '--json');
+  assert.equal(matrix.status, 2);
+  assert.match(matrix.stdout, /"ok": false/);
+  const plain = cli('support-matrix');
+  assert.equal(plain.status, 0);
+  assert.match(plain.stdout, /^<!-- GENERATED FILE/);
+
+  // Under --json the refusal is the same record shape as any other (§1.69).
+  const record = JSON.parse(cli('check', file, '--profile', 'lto', '--json').stdout);
+  assert.equal(record.ok, false);
+  assert.equal(record.exit, 2);
+  assert.equal(record.error.category, 'usage');
+  assert.match(record.error.message, /--profile/);
+});
