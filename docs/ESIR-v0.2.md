@@ -3869,6 +3869,109 @@ Both certify inside the tolerance, and in both the returned gap covers the
 distance to the oracle — the check §1.56 makes in two dimensions, asked again one
 order up.
 
+
+### 1.69 With `--json`, a refusal is a record — on every command
+
+`--json` was a promise kept only when the command succeeded. Six failure paths on
+five commands answered in prose instead, while `check --json` answered the same
+file with a document:
+
+| command (with `--json`) | before | now |
+| --- | --- | --- |
+| `run` on a file that does not parse | `CHECK FAILED …` on stderr, empty stdout, exit 1 | one document, `ok: false`, `exit: 1`, `diagnostics` |
+| `esir`, `run`, `compile` on a program that fails the check | `CHECK FAILED in f (1 error(s)):` on stderr | the same document `check --json` returns |
+| `run`, `check`, `esir`, `lineage`, `solve`, `measure`, `compile` with no file | `run: missing <file.es>` on stderr | `{ok: false, exit: 1, error: {category: "usage", message: …}}` |
+| `measure --backend cobol`, `compile --emit-rust … --backend c` | prose | record with `error.category: "usage"` |
+| `guide no-such-topic` | prose listing topics | record whose message lists the topics |
+| `measure --energy` with no readable counter | the measurement document **and** the prose, two answers to one question | one record carrying `probed` |
+| `promote` of a candidate without an executable verifier | prose | record with `error.category: "promotion"` |
+
+The rule the tests pin (`tests/json_refusals.test.mjs`, 5 tests): under `--json`,
+a refusal is exactly one JSON document on stdout, with `ok: false`, an `exit`
+equal to the process status, and either `diagnostics` (a program that failed to
+read, parse or check) or `error: {category, message}` (a usage refusal). Under
+the flag the human sentence is *gone*, and without the flag it is byte-identical
+to before — both directions are asserted, because a "fix" that moves the human
+path would be a second bug wearing the first one's clothes.
+
+What is deliberately *not* changed: the success shapes. `run --json` still prints
+the report, and `solve --json` still prints the array of searches. Wrapping them
+in an envelope with `ok`/`exit` was tried first and reverted — the promotion
+suite caught it, correctly: the retained realizations compare stdout digests, so
+changing a success document invalidates admitted records. A caller wanting the
+verdict on a success path still reads the exit code; the document is the report,
+not a status.
+
+### 1.70 A flag that says "integer" is refused when it is not one
+
+Three numeric options were validated with `Number.isFinite` and `Number(x)`:
+
+| argument | before | now |
+| --- | --- | --- |
+| `--resolution 1.5` | accepted, and the grid loop truncated it: a 2-field `grid` program reported `total: 4` — the same 2×2 sample as `--resolution 1`, objective 0.18 instead of 0.08 | exit 2, `Invalid --resolution value: '1.5' — expected an integer >= 1` |
+| `--resolution abc` | exit 1, `Invalid --resolution value: NaN` (names neither the argument nor the fault) | exit 2, `Invalid --resolution value: 'abc' — expected an integer >= 1` |
+| `--runs 2.5`, `--idle-ms -5`, `--idle-ms abc` | `NaN` in the message where the text was not a number; `2.5` refused by `Number.isInteger` but never as text | the text as typed, and the requirement is stated |
+| `--resolution` as the last argument | `args[++i]` was `undefined`, so the message read `Invalid --resolution value: NaN` | exit 2, `option '--resolution' needs a value` — for all 15 value-taking options |
+
+The measurement is the first row: the defect is that a fraction was *partially
+honoured*. The evidence is a program whose grid is countable, so a truncation
+changes the answer instead of merely the pacing — resolution 1 gives `total: 4`
+and objective 0.18, resolution 2 gives `total: 9` and 0.08, and 1.5 gave 1's
+answer while echoing nothing. `tests/agent_cli.test.mjs` pins all four values
+(`1.5`, `abc`, `0`, `-1`) plus the missing-value refusals for six options.
+
+### 1.71 An option the command does not read is refused by name
+
+`parseFlags` accepted all 25 options on every command, and each command then read
+the handful it used. The rest were dropped without a word:
+
+| command line | before | now |
+| --- | --- | --- |
+| `check f.es --profile lto` | exit 0, checked, flag ignored | exit 2, `unknown option for 'check': --profile (used by: measure, compile)` |
+| `run f.es --runs 9` | exit 0, flag ignored | exit 2, `unknown option for 'run': --runs (used by: measure)` |
+| `esir f.es --energy`, `run f.es --effects` | exit 0, flag ignored | exit 2, naming the command that reads it |
+| `compile f.es --cache /tmp/x` | exit 0, flag ignored | exit 2 (the cache is the interpreter's; the compiled binary evaluates once) |
+| `support-matrix --json` | printed Markdown, exit 0 | exit 2 — the command takes no options at all |
+
+`--profile` is the sharpest case: on `measure` it selects the build profile
+(`default`, `strip`, `lto`, `abort`, `small`), while on `check` and `run` a
+program declares its own profiles in source — so the flag had nothing to act on
+and the report silently disproved the command line that produced it.
+
+The table is `FLAG_SCOPE` in `bin/eigenstate.mjs`, one line per option, and it was
+derived from the code rather than from the usage text — which caught two
+documentation bugs in the same sweep: the usage synopsis for `compile` advertises
+`--profile` (it *is* read, and the first draft of the table wrongly refused it),
+and `--resolution` was missing from the `verify` line (it is read there). The
+check lives in `parseFlags`, so a new command cannot forget it; the message ends
+with `(used by: …)`, so a caller who picked the wrong command is told which one
+to use. `tests/agent_cli.test.mjs` pins seven refusals, five options that still
+work, and the record shape under `--json` (`ok: false`, `exit: 2`).
+
+### 1.72 What seven hunts found, and what they did not
+
+The three slices above came from bug hunts rather than from a specification. The
+hunts are committed (`hunt/`, `npm run hunt`) so the negative results are
+reproducible, and they are reported as carefully as the positive one:
+
+| hunt | what it compares | seeds run | problems |
+| --- | --- | --- | --- |
+| `certify_hunt.mjs` | random LPs (2–3 fields, 1–3 half-planes, min/max, budgets) against vertex enumeration, plus record invariants | 1010 programs, tolerances 1e-3/1e-4/1e-5 | 0 |
+| `nonlinear_hunt.mjs` | `abs`/`sqrt`/`pow`/`exp`/`log`/`sin`/quadratic objectives × hyperbola/band/abs-band constraints, with an `int` axis | 280 programs, against a 120×120 grid | 0 |
+| `compiled_hunt.mjs` | `certify` in the interpreter, in Rust and in C, against each other and the oracle | 22 programs, three engines | 0 |
+| `cli_hunt.mjs` | 41 examples × `check`/`esir`/`run`/`compile`: JSON validity, exit-code agreement, determinism across two runs, the refusal record, every `guide` topic | all 41 | 0 |
+| `cache_hunt.mjs` | cold vs warm vs no cache over 4 configurations × 3 programs, a shared cache across two profile values, and a corrupted entry | 3 programs, 4 configs | 0 |
+| `reuse_hunt.mjs` | `constraintReuse` × `nodeMemo`, four settings, field-by-field on the verdict (value, config, gap, boxes) | 310 programs | 0 |
+| `fuzz_hunt.mjs` | 246 mutated programs (truncated, byte-flipped, token-spliced, duplicated lines) through `check`/`esir`/`run`, expecting refusals and never a stack trace | 41 examples × 6 rounds | 0 |
+
+The negative result is worth stating plainly: the search, the certificate and the
+two acceleration switches survived every hunt without a disagreement, and the
+defects were all on the *surface* — the interface a caller automates against, not
+the arithmetic it depends on. That is also the shape of the risk that remains:
+`hunt/compiled_hunt.mjs` covers 22 programs, not the space of programs, and the
+grid oracles only run in two dimensions (`certify_hunt.mjs` adds a 3-field
+vertex oracle, `nonlinear_hunt.mjs` does not).
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -3929,13 +4032,14 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 939 tests, native parity included
+npm test                                  # 946 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run measure:certify-cost                                        # what a tolerance buys, and what it costs (§1.62)
 npm run measure:split-rule                                          # the axis rule, measured (§1.66)
+npm run hunt                                                        # the seven bug hunts, with their seed counts (§1.72)
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -3951,7 +4055,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **939/939 tests**, 200 fuzz
+Measured on this machine at the time of writing: **946/946 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

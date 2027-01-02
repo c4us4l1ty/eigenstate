@@ -247,7 +247,17 @@ Offset units (`degC`) do not exist; there is no conversion function to call.
 | `certify <tol> [budget]` | `certified_optimal_within_tolerance`, or an honest `certified_gap` |
 
 An unknown `--flag` is refused by name with the available list (and a suggestion
-within two edits), exit status 2 — never ignored (`docs/ESIR-v0.2.md` §1.67).
+within two edits), exit status 2 — never ignored (`docs/ESIR-v0.2.md` §1.67). The
+same goes for a flag the chosen command does not read: `check f.es --profile lto`
+exits 2 with `unknown option for 'check': --profile (used by: measure, compile)`
+rather than running with the option dropped (§1.71). Numeric options must be what
+their name says — `--resolution 1.5` is refused, not truncated to 1 (§1.70).
+
+Under `--json`, every refusal is one document on stdout with `ok: false` and an
+`exit` equal to the process status: either the `check` payload (`diagnostics`)
+for a program that fails to read, parse or check, or `error: {category, message}`
+for a usage refusal (§1.69). A caller never has to parse a human sentence out of
+stderr to find out what went wrong.
 
 `certify` is interval branch and bound over the whole space, and **all three
 engines run it**: the generated Rust and C carry their own outward-rounded

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Eigenstate — command-line interface
 // Subcommands: run · check · solve · compile · esir · lineage · candidate · promote · rollback · verify
-//   eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
+//   eigenstate run <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
 //   eigenstate check <file.es>
 //   eigenstate solve <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
 //   eigenstate lineage <file.es> [--json]
@@ -41,6 +41,83 @@ import { describeOntology, loadOntology, OntologyError } from '../src/ontology.m
 
 const CLI_VERSION = '0.2.0';
 
+/**
+ * Where each option is used.
+ *
+ * The CLI accepted every flag on every command: `check f.es --profile lto`,
+ * `run f.es --runs 9` and `esir f.es --energy` all exited 0 having ignored the
+ * option, so a caller who misread the manual got a report that silently disproved
+ * its own command line. `--profile` is the sharp case — on `measure` it picks the
+ * build profile, everywhere else a program declares its own profiles in source,
+ * so the flag has nothing to act on. A flag that does nothing is refused by name,
+ * with the commands that do read it (§1.71).
+ */
+const FLAG_SCOPE = {
+  resolution: ['run', 'solve', 'measure', 'compile', 'lineage', 'verify'],
+  runs: ['measure'],
+  energy: ['measure'],
+  idleMs: ['measure'],
+  profile: ['measure', 'compile'],
+  backend: ['measure', 'compile', 'verify'],
+  support: ['compile'],
+  evidence: ['compile'],
+  effects: ['esir'],
+  execute: ['verify'],
+  out: ['measure', 'compile'],
+  emitC: ['compile'],
+  emitRust: ['compile'],
+  cache: ['run', 'solve'],
+  store: ['run', 'solve', 'measure', 'compile', 'candidate', 'promote', 'rollback', 'verify'],
+  promotion: ['candidate', 'promote', 'rollback', 'verify'],
+  witnessVerifier: ['promote'],
+  by: ['promote', 'rollback'],
+  reason: ['promote', 'rollback'],
+  constraintReuse: ['run', 'solve', 'measure', 'compile'],
+  nodeMemo: ['run', 'solve', 'compile'],
+  quiet: ['run', 'solve'],
+  json: ['run', 'check', 'solve', 'compile', 'measure', 'esir', 'lineage', 'candidate',
+    'promote', 'rollback', 'verify', 'doctor', 'guide', 'ontology'],
+};
+
+const FLAG_NAMES = {
+  resolution: '--resolution', runs: '--runs', energy: '--energy', idleMs: '--idle-ms',
+  profile: '--profile', backend: '--backend', support: '--support', evidence: '--evidence',
+  effects: '--effects', execute: '--execute', out: '--out', emitC: '--emit-c',
+  emitRust: '--emit-rust', cache: '--cache', store: '--store', promotion: '--promotion',
+  witnessVerifier: '--witness-verifier', by: '--by', reason: '--reason',
+  constraintReuse: '--constraint-reuse/--no-constraint-reuse', nodeMemo: '--node-memo/--no-node-memo',
+  quiet: '--quiet', json: '--json',
+};
+
+let CURRENT_COMMAND = null;
+
+/**
+ * Refuse an option the chosen command does not read. Returns false when every
+ * option belongs, so a caller can `if (!checkFlagScope(cmd, flags)) return`.
+ */
+function checkFlagScope(cmd, flags) {
+  const used = [];
+  for (const [key, commands] of Object.entries(FLAG_SCOPE)) {
+    if (flags[key] === undefined) continue;
+    if (!commands.includes(cmd)) used.push(key);
+  }
+  if (used.length === 0) return true;
+  const lines = used.map((key) => {
+    const name = FLAG_NAMES[key];
+    const elsewhere = FLAG_SCOPE[key].length === 0 ? 'no command' : FLAG_SCOPE[key].join(', ');
+    return `unknown option for '${cmd}': ${name} (used by: ${elsewhere})`;
+  });
+  if (flags.json) {
+    console.log(JSON.stringify({
+      tool: 'eigenstate', version: CLI_VERSION, ok: false, exit: 2,
+      error: { category: 'usage', message: lines.join('; ') },
+    }, null, 1));
+  } else {
+    for (const line of lines) console.error(line);
+  }
+  process.exit(2);
+}
+
 function main(argv) {
   const args = argv.slice(2);
   if (args.length === 0) {
@@ -49,6 +126,7 @@ function main(argv) {
   }
   const cmd = args[0];
   const rest = args.slice(1);
+  CURRENT_COMMAND = cmd;
 
   switch (cmd) {
     case 'run': return runCmd(rest);
@@ -81,7 +159,9 @@ function usage() {
   console.log(`Eigenstate v0.2.0
 
 Usage:
-  eigenstate run <file.es> [--resolution N] [--json] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
+  (an option the chosen command does not read is refused by name with the
+   commands that do read it, exit status 2 — docs/ESIR-v0.2.md §1.71)
+  eigenstate run <file.es> [--resolution N] [--json] [--cache <dir>] [--store <dir>] [--constraint-reuse|--no-constraint-reuse] [--node-memo|--no-node-memo]
      Check and evaluate a program on the reference interpreter; print the report.
   eigenstate check <file.es>
      Parse and statically check (types, dimensions, names) without running.
@@ -220,33 +300,46 @@ function refuseUnknownFlags(flags) {
   return true;
 }
 
+/** The argument after a value-taking flag, refused by name when it is missing. */
+function takeValue(args, i, flag) {
+  const value = args[i];
+  if (value === undefined || value.startsWith('--')) {
+    console.error(`option '${flag}' needs a value`);
+    process.exit(2);
+  }
+  return value;
+}
+
 function parseFlags(args) {
   const flags = {};
   const files = [];
   const unknownFlags = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--resolution') { flags.resolution = Number(args[++i]); }
-    else if (a === '--runs') { flags.runs = Number(args[++i]); }
+    // Every value-taking flag records the text it was given as well as the
+    // number: `--resolution abc` used to print "Invalid --resolution value: NaN",
+    // which names neither the argument nor the fault (§1.70).
+    if (a === '--resolution') { flags.resolutionRaw = takeValue(args, ++i, a); flags.resolution = Number(flags.resolutionRaw); }
+    else if (a === '--runs') { flags.runsRaw = takeValue(args, ++i, a); flags.runs = Number(flags.runsRaw); }
     else if (a === '--energy') { flags.energy = true; }
-    else if (a === '--idle-ms') { flags.idleMs = Number(args[++i]); }
-    else if (a === '--profile') { flags.profile = args[++i]; }
+    else if (a === '--idle-ms') { flags.idleMsRaw = takeValue(args, ++i, a); flags.idleMs = Number(flags.idleMsRaw); }
+    else if (a === '--profile') { flags.profile = takeValue(args, ++i, '--profile'); }
     else if (a === '--json') { flags.json = true; }
     else if (a === '--quiet') { flags.quiet = true; }
     else if (a === '--support') { flags.support = true; }
     else if (a === '--effects') { flags.effects = true; }
     else if (a === '--execute') { flags.execute = true; }
-    else if (a === '--backend') { flags.backend = args[++i]; }
-    else if (a === '--evidence') { flags.evidence = args[++i]; }
-    else if (a === '--emit-c') { flags.emitC = args[++i]; }
-    else if (a === '--out') { flags.out = args[++i]; }
-    else if (a === '--emit-rust') { flags.emitRust = args[++i]; }
-    else if (a === '--cache') { flags.cache = args[++i]; }
-    else if (a === '--store') { flags.store = args[++i]; }
-    else if (a === '--promotion') { flags.promotion = args[++i]; }
-    else if (a === '--witness-verifier') { flags.witnessVerifier = args[++i]; }
-    else if (a === '--by') { flags.by = args[++i]; }
-    else if (a === '--reason') { flags.reason = args[++i]; }
+    else if (a === '--backend') { flags.backend = takeValue(args, ++i, '--backend'); }
+    else if (a === '--evidence') { flags.evidence = takeValue(args, ++i, '--evidence'); }
+    else if (a === '--emit-c') { flags.emitC = takeValue(args, ++i, '--emit-c'); }
+    else if (a === '--out') { flags.out = takeValue(args, ++i, '--out'); }
+    else if (a === '--emit-rust') { flags.emitRust = takeValue(args, ++i, '--emit-rust'); }
+    else if (a === '--cache') { flags.cache = takeValue(args, ++i, '--cache'); }
+    else if (a === '--store') { flags.store = takeValue(args, ++i, '--store'); }
+    else if (a === '--promotion') { flags.promotion = takeValue(args, ++i, '--promotion'); }
+    else if (a === '--witness-verifier') { flags.witnessVerifier = takeValue(args, ++i, '--witness-verifier'); }
+    else if (a === '--by') { flags.by = takeValue(args, ++i, '--by'); }
+    else if (a === '--reason') { flags.reason = takeValue(args, ++i, '--reason'); }
     else if (a === '--no-constraint-reuse') { flags.constraintReuse = false; }
     else if (a === '--constraint-reuse') { flags.constraintReuse = true; }
     else if (a === '--no-node-memo') { flags.nodeMemo = false; }
@@ -254,15 +347,21 @@ function parseFlags(args) {
     else if (a.startsWith('--')) unknownFlags.push(a);
     else files.push(a);
   }
-  if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
-    console.error(`Invalid --resolution value: ${flags.resolution}`);
-    process.exit(1);
+  // `--resolution 1.5` used to be accepted and silently behaved as 1: a grid
+  // sample count is an integer, and a fractional one was truncated in the loop
+  // that consumed it while the report still said what the user typed. Refused
+  // now, by name, with the text that was actually given.
+  if (flags.resolution !== undefined && (!Number.isInteger(flags.resolution) || flags.resolution < 1)) {
+    refuse(flags, 'usage', `Invalid --resolution value: '${flags.resolutionRaw ?? flags.resolution}' — expected an integer >= 1`, 2);
   }
   if (flags.runs !== undefined && (!Number.isInteger(flags.runs) || flags.runs < 1)) {
-    console.error(`Invalid --runs value: ${flags.runs}`);
-    process.exit(1);
+    refuse(flags, 'usage', `Invalid --runs value: '${flags.runsRaw ?? flags.runs}' — expected an integer >= 1`, 2);
+  }
+  if (flags.idleMs !== undefined && (!Number.isFinite(flags.idleMs) || flags.idleMs < 0)) {
+    refuse(flags, 'usage', `Invalid --idle-ms value: '${flags.idleMsRaw ?? flags.idleMs}' — expected a number >= 0`, 2);
   }
   flags.unknown = unknownFlags;
+  if (CURRENT_COMMAND) checkFlagScope(CURRENT_COMMAND, flags);
   return { flags, files };
 }
 
@@ -314,12 +413,56 @@ function readProgram(file) {
   }
 }
 
-function loadProgram(file) {
-  const read = readProgram(file);
-  if (read.error) {
-    console.error(formatDiagnostic(read.error, file));
-    process.exit(1);
+
+/**
+ * A refusal, in the shape the caller asked for.
+ *
+ * `--json` used to be a promise kept only on the happy path: `run --json` on a
+ * file that failed to parse, `measure --json` when the backend was missing, and
+ * `compile --json` on a refused program all printed a human sentence to stderr
+ * and exited non-zero, so an agent automating the CLI had to parse English to
+ * learn what went wrong — while `check --json` answered the same file with a
+ * document. Every refusal now carries `ok: false`, an `exit`, and one error with
+ * a `category` and a `message`; stderr is unchanged when `--json` is absent.
+ */
+function refuse(flags, category, message, exit = 1, extra = {}) {
+  if (flags && flags.json) {
+    console.log(JSON.stringify({
+      tool: 'eigenstate',
+      version: CLI_VERSION,
+      ok: false,
+      exit,
+      error: { category, message },
+      ...extra,
+    }, null, 1));
+  } else {
+    console.error(message);
   }
+  process.exit(exit);
+}
+
+/**
+ * A program that cannot be read or parsed, reported in the shape the caller
+ * asked for.
+ *
+ * `--json` is a contract, not a hint: before this, `run --json` on a program that
+ * failed to parse printed a human sentence to stderr and exited 1, so a machine
+ * caller had to parse English to find out what went wrong while `check --json`
+ * on the same file returned a document. A surface that answers in two shapes
+ * depending on which command you picked is a surface you cannot automate against.
+ */
+function failRead(file, error, flags) {
+  if (flags.json) {
+    console.log(JSON.stringify(checkPayload(file, null, null, [error], [], 1), null, 1));
+  } else {
+    console.error(formatDiagnostic(error, file));
+  }
+  process.exit(1);
+}
+
+function loadProgram(file, flags = {}) {
+  const read = readProgram(file);
+  if (read.error) failRead(file, read.error, flags);
   return read.ast;
 }
 
@@ -332,22 +475,28 @@ function printDiagnostics(file, diagnostics) {
   }
 }
 
-function enforceCheck(ast, file) {
+function enforceCheck(ast, file, flags = {}) {
   const { errors, warnings, diagnostics } = checkProgram(ast);
-  for (const w of warnings) console.error(`warning: ${w}`);
   if (errors.length > 0) {
-    console.error(`CHECK FAILED in ${file} (${errors.length} error(s)):`);
-    printDiagnostics(file, diagnostics);
+    // Same contract as `check --json` (see failRead): a refusal is a record.
+    if (flags.json) {
+      console.log(JSON.stringify(checkPayload(file, ast, null, diagnostics, warnings, 1), null, 1));
+    } else {
+      for (const w of warnings) console.error(`warning: ${w}`);
+      console.error(`CHECK FAILED in ${file} (${errors.length} error(s)):`);
+      printDiagnostics(file, diagnostics);
+    }
     process.exit(1);
   }
+  if (!flags.json) for (const w of warnings) console.error(`warning: ${w}`);
   return ast;
 }
 
 async function runCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('run: missing <file.es>'); process.exit(1); }
-  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  if (!files[0]) refuse(flags, 'usage', 'run: missing <file.es>');
+  const ast = enforceCheck(loadProgram(files[0], flags), files[0], flags);
   let report;
   try {
     report = await evaluateProgram(ast, {
@@ -359,7 +508,7 @@ async function runCmd(args) {
       nodeMemo: flags.nodeMemo,
     });
   } catch (e) {
-    if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
+    if (e && e.name === 'CacheError') refuse(flags, 'cache', e.message);
     throw e;
   }
   if (flags.json) {
@@ -382,7 +531,7 @@ async function runCmd(args) {
 async function checkCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('check: missing <file.es>'); process.exit(1); }
+  if (!files[0]) refuse(flags, 'usage', 'check: missing <file.es>');
   const file = files[0];
   const read = readProgram(file);
 
@@ -581,8 +730,8 @@ async function esirCmd(args) {
       `${unclassified.length} unclassified (F6: fail-closed, so a non-zero count is an error, not a line)`);
     return;
   }
-  if (!files[0]) { console.error('esir: missing <file.es> (or pass --effects for the classification table)'); process.exit(1); }
-  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  if (!files[0]) refuse(flags, 'usage', 'esir: missing <file.es> (or pass --effects for the classification table)');
+  const ast = enforceCheck(loadProgram(files[0], flags), files[0], flags);
   const ir = buildEsir(ast, { source: files[0], checked: true });
   if (flags.json) {
     console.log(serializeEsir(ir));
@@ -594,15 +743,18 @@ async function esirCmd(args) {
 // M0 slice c: the support matrix is generated, committed, and CI-checked.
 // `node bin/eigenstate.mjs support-matrix > docs/SUPPORT-MATRIX.md` refreshes
 // it; tests/support_matrix.test.mjs fails when the committed file is stale.
-function supportMatrixCmd() {
+function supportMatrixCmd(args) {
+  // It takes no options. It used to ignore every argument it was given, so
+  // `support-matrix --json` printed Markdown and exited 0.
+  parseFlags(args);
   console.log(renderSupportMatrix());
 }
 
 async function lineageCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('lineage: missing <file.es>'); process.exit(1); }
-  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  if (!files[0]) refuse(flags, 'usage', 'lineage: missing <file.es>');
+  const ast = enforceCheck(loadProgram(files[0], flags), files[0], flags);
   const lineage = buildLineage(ast);
   if (flags.json) {
     console.log(JSON.stringify({
@@ -631,10 +783,7 @@ async function lineageCmd(args) {
 
 function promotionDirectory(flags) {
   const dir = flags.promotion || flags.store;
-  if (!dir) {
-    console.error('promotion: missing --promotion <dir>');
-    process.exit(1);
-  }
+  if (!dir) refuse(flags, 'usage', 'promotion: missing --promotion <dir>');
   return dir;
 }
 
@@ -646,11 +795,8 @@ function readCandidateJson(file) {
   }
 }
 
-function promotionFailure(e) {
-  if (e && e.name === 'PromotionError') {
-    console.error(e.message);
-    process.exit(1);
-  }
+function promotionFailure(e, flags) {
+  if (e && e.name === 'PromotionError') refuse(flags, 'promotion', e.message);
   throw e;
 }
 
@@ -672,7 +818,7 @@ function printPromotionResult(result, flags) {
 async function candidateCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('candidate: missing <file.json>'); process.exit(1); }
+  if (!files[0]) refuse(flags, 'usage', 'candidate: missing <file.json>');
   const dir = promotionDirectory(flags);
   try {
     const store = openPromotion(dir);
@@ -680,13 +826,13 @@ async function candidateCmd(args) {
     const result = { status: 'recorded', candidate: record.id, path: store.candidatePath(record.id) };
     if (record.payload) result.realizationPath = store.realizationPath(record.id);
     printPromotionResult(result, flags);
-  } catch (e) { promotionFailure(e); }
+  } catch (e) { promotionFailure(e, flags); }
 }
 
 async function promoteCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('promote: missing <file.json>'); process.exit(1); }
+  if (!files[0]) refuse(flags, 'usage', 'promote: missing <file.json>');
   const dir = promotionDirectory(flags);
   try {
     const candidate = readCandidateJson(files[0]);
@@ -700,17 +846,17 @@ async function promoteCmd(args) {
     let verifyWitness;
     if (flags.witnessVerifier !== undefined) {
       try { verifyWitness = witnessVerifierByName(flags.witnessVerifier); }
-      catch (e) { console.error(`promote: ${e.message}`); process.exit(1); }
+      catch (e) { refuse(flags, 'usage', `promote: ${e.message}`); }
     }
     const result = await store.promote({ ...candidate, admission }, verifyWitness ? { verifyWitness } : {});
     printPromotionResult(result, flags);
-  } catch (e) { promotionFailure(e); }
+  } catch (e) { promotionFailure(e, flags); }
 }
 
 async function rollbackCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('rollback: missing <candidate-id>'); process.exit(1); }
+  if (!files[0]) refuse(flags, 'usage', 'rollback: missing <candidate-id>');
   const dir = promotionDirectory(flags);
   try {
     let id = files[0];
@@ -722,14 +868,14 @@ async function rollbackCmd(args) {
       admission: { decision: 'rollback', by: flags.by, reason: flags.reason },
     });
     printPromotionResult(result, flags);
-  } catch (e) { promotionFailure(e); }
+  } catch (e) { promotionFailure(e, flags); }
 }
 
 async function verifyCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
   const dir = flags.promotion || files[0] || flags.store;
-  if (!dir) { console.error('verify: missing <promotion-dir>'); process.exit(1); }
+  if (!dir) refuse(flags, 'usage', 'verify: missing <promotion-dir>');
   try {
     const store = openPromotion(dir);
     const state = store.replay();
@@ -763,14 +909,14 @@ async function verifyCmd(args) {
       console.log(`     ${entry.admission.by}: ${entry.admission.reason}`);
     }
     if (result.behavior) console.log(`  behavior: pass (${result.behavior.backend}, resolution ${result.behavior.resolution})`);
-  } catch (e) { promotionFailure(e); }
+  } catch (e) { promotionFailure(e, flags); }
 }
 
 async function solveCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('solve: missing <file.es>'); process.exit(1); }
-  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  if (!files[0]) refuse(flags, 'usage', 'solve: missing <file.es>');
+  const ast = enforceCheck(loadProgram(files[0], flags), files[0], flags);
   let report;
   try {
     report = await evaluateProgram(ast, {
@@ -782,7 +928,7 @@ async function solveCmd(args) {
       nodeMemo: flags.nodeMemo,
     });
   } catch (e) {
-    if (e && e.name === 'CacheError') { console.error(e.message); process.exit(1); }
+    if (e && e.name === 'CacheError') refuse(flags, 'cache', e.message);
     throw e;
   }
   if (flags.json) {
@@ -861,17 +1007,17 @@ async function solveCmd(args) {
 async function measureCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('measure: missing <file.es>'); process.exit(1); }
+  if (!files[0]) refuse(flags, 'usage', 'measure: missing <file.es>');
   let descriptor;
   try { descriptor = backendByName(flags.backend); }
-  catch (e) { console.error(`measure: ${e.message}`); process.exit(1); }
+  catch (e) { refuse(flags, 'usage', `measure: ${e.message}`); }
   const backend = descriptor.name;
   const profile = flags.profile || 'default';
   const runs = flags.runs ?? 5;
   const resolution = flags.resolution ?? 16;
   const workDir = flags.out || mkdtempSync(join(tmpdir(), 'es-measure-'));
   mkdirSync(workDir, { recursive: true });
-  const ast = enforceCheck(loadProgram(files[0]), files[0]);
+  const ast = enforceCheck(loadProgram(files[0], flags), files[0], flags);
   try {
     const emitted = descriptor.emit(ast, {
       resolution, source: files[0], constraintReuse: flags.constraintReuse,
@@ -904,12 +1050,15 @@ async function measureCmd(args) {
         },
       });
       if (!result.energy.available) {
-        if (flags.json) console.log(JSON.stringify(result, null, 2));
         const reasons = probe.probed.map((entry) => `${entry.path}: ${entry.status}${entry.reason ? ` (${entry.reason})` : ''}`);
-        console.error('ENERGY UNMEASURABLE: no readable energy counter on this host, so no joules are reported. '
+        // One document under `--json`: the probe travels inside the refusal
+        // record. Printing the measurement document and then the refusal gave a
+        // caller two JSON documents back to back, and only the second one was
+        // the verdict.
+        refuse(flags, 'energy', 'ENERGY UNMEASURABLE: no readable energy counter on this host, so no joules are reported. '
           + 'Probed: ' + reasons.join('; ')
-          + `. Point ${ENERGY_ROOT_ENV} at a counter tree to read a different root (the record then says provenance "injected-root").`);
-        process.exit(1);
+          + `. Point ${ENERGY_ROOT_ENV} at a counter tree to read a different root (the record then says provenance "injected-root").`,
+        1, { probed: probe.probed });
       }
     }
     if (flags.json) {
@@ -931,33 +1080,31 @@ async function measureCmd(args) {
       console.log(`  workspace: ${workDir}`);
     }
   } catch (e) {
-    console.error(`MEASURE FAILED: ${e.message}`);
-    process.exit(1);
+    refuse(flags, 'measure', `MEASURE FAILED: ${e.message}`);
   }
 }
 
 async function compileCmd(args) {
   const { flags, files } = parseFlags(args);
   if (refuseUnknownFlags(flags)) process.exit(2);
-  if (!files[0]) { console.error('compile: missing <file.es>'); process.exit(1); }
+  if (!files[0]) refuse(flags, 'usage', 'compile: missing <file.es>');
   // The node-level memo (src/node-memo.mjs) is an interpreter mechanism: a
   // compiled search evaluates each expression node once because the code is
   // straight-line. Accepting the flag here would imply native parity that does
   // not exist, so it is refused rather than ignored.
   if (flags.nodeMemo === false) {
-    console.error('compile: --no-node-memo applies to the interpreter; the compiled backends evaluate each node once by construction');
-    process.exit(1);
+    refuse(flags, 'usage', 'compile: --no-node-memo applies to the interpreter; the compiled backends evaluate each node once by construction');
   }
   let descriptor;
   try { descriptor = backendByName(flags.backend); }
-  catch (e) { console.error(`compile: ${e.message}`); process.exit(1); }
+  catch (e) { refuse(flags, 'usage', `compile: ${e.message}`); }
   const backend = descriptor.name;
-  const ast = loadProgram(files[0]);
+  const ast = loadProgram(files[0], flags);
   if (flags.support) {
     // ESIR v0.2: a backend's supported subset is data, printed by
     // `eigenstate compile`, not a prose promise. This prints exactly the
     // decision the compiler will act on.
-    const checked = enforceCheck(ast, files[0]);
+    const checked = enforceCheck(ast, files[0], flags);
     const ir = buildEsir(checked, { source: files[0], checked: true });
     // The subset is per backend, and so is the answer: asking about C must not
     // print the Rust table (nor the other way round).
@@ -985,8 +1132,7 @@ async function compileCmd(args) {
   const resolution = flags.resolution ?? 16;
   if (backend === 'c') {
     if (flags.emitRust) {
-      console.error('compile: --emit-rust writes Rust; use --emit-c with --backend c');
-      process.exit(1);
+      refuse(flags, 'usage', 'compile: --emit-rust writes Rust; use --emit-c with --backend c');
     }
     let cSrc;
     try {
@@ -997,8 +1143,7 @@ async function compileCmd(args) {
         storeDir: flags.store || null,
       });
     } catch (e) {
-      console.error(`COMPILE FAILED: ${e.message}`);
-      process.exit(1);
+      refuse(flags, 'compile', `COMPILE FAILED: ${e.message}`);
     }
     if (flags.emitC) {
       writeFileSync(flags.emitC, cSrc);
@@ -1011,8 +1156,7 @@ async function compileCmd(args) {
       console.log(`  cc: ${result.ccVersion}`);
       console.log(`  generated source: ${result.source}`);
     } catch (e) {
-      console.error(`COMPILE FAILED: ${e.message}`);
-      process.exit(1);
+      refuse(flags, 'compile', `COMPILE FAILED: ${e.message}`);
     }
     return;
   }
@@ -1020,8 +1164,7 @@ async function compileCmd(args) {
   try {
     rustSrc = descriptor.emit(ast, { resolution, source: files[0], storeDir: flags.store || null, constraintReuse: flags.constraintReuse, evidence: flags.evidence });
   } catch (e) {
-    console.error(`COMPILE FAILED: ${e.message}`);
-    process.exit(1);
+    refuse(flags, 'compile', `COMPILE FAILED: ${e.message}`);
   }
   if (flags.emitRust) {
     writeFileSync(flags.emitRust, rustSrc);
@@ -1034,8 +1177,7 @@ async function compileCmd(args) {
     console.log(`  rustc: ${result.rustcVersion} (via ${result.toolchainVia})`);
     console.log(`  generated source: ${result.source}`);
   } catch (e) {
-    console.error(`COMPILE FAILED: ${e.message}`);
-    process.exit(1);
+    refuse(flags, 'compile', `COMPILE FAILED: ${e.message}`);
   }
 }
 
@@ -1076,8 +1218,7 @@ function ontologyCmd(args) {
   try {
     document = JSON.parse(readFileSync(file, 'utf8'));
   } catch (e) {
-    console.error(`ONTOLOGY REFUSED: ${file}: ${e.message}`);
-    process.exit(1);
+    refuse(flags, 'ontology', `ONTOLOGY REFUSED: ${file}: ${e.message}`);
   }
   try {
     const loaded = loadOntology(document);
@@ -1102,8 +1243,7 @@ function ontologyCmd(args) {
     console.log('  capabilities: none (no reasoning, no inference, no effect on any search)');
   } catch (e) {
     if (!(e instanceof OntologyError)) throw e;
-    console.error(`ONTOLOGY REFUSED: ${e.code}: ${e.message}`);
-    process.exit(1);
+    refuse(flags, 'ontology', `ONTOLOGY REFUSED: ${e.code}: ${e.message}`);
   }
 }
 
@@ -1210,7 +1350,7 @@ function guideCmd(args) {
   }
   const topic = guide(name);
   if (!topic) {
-    console.error(`guide: unknown topic '${name}'; available: ${guideIndex().map((t) => t.name).join(', ')}`);
+    refuse(flags, 'usage', `guide: unknown topic '${name}'; available: ${guideIndex().map((t) => t.name).join(', ')}`);
     process.exit(1);
   }
   if (flags.json) {

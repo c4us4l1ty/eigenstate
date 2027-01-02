@@ -402,7 +402,16 @@ test('promotion CLI: representation promotion refuses without an executable veri
   writeFileSync(file, JSON.stringify(representation()));
   const result = runCli(['promote', file, '--promotion', dir, '--json']);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /executable witness verifier/);
+  // `--json` means the refusal is a record, not prose on stderr
+  // (docs/ESIR-v0.2.md §1.69): the reason travels in `error.message`, and the
+  // human sentence is still what a run without the flag prints.
+  const record = JSON.parse(result.stdout);
+  assert.equal(record.ok, false);
+  assert.equal(record.error.category, 'promotion');
+  assert.match(record.error.message, /executable witness verifier/);
+  const plain = runCli(['promote', file, '--promotion', join(work, 'cli-representation-plain')]);
+  assert.equal(plain.status, 1);
+  assert.match(plain.stderr, /executable witness verifier/);
   assert.equal(openPromotion(dir).replay().records, 0);
 });
 
