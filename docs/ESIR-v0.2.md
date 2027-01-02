@@ -163,10 +163,10 @@ against energy.
 
 Layout dimensions use the same checked enum value representation at the
 language boundary, but ESIR retains `kind: "layout"`, `layout: true`, and the
-closed variants. The native backend consumes that marker to emit independent
-AoS/SoA paths and a runtime differential witness. The C backend records a
-layout refusal; a certified search refuses layout as a representation-only
-coordinate. `examples/layout_grid.es` pins the IR and both execution paths.
+closed variants. Both compiled backends consume that marker to emit independent
+AoS/SoA paths and a runtime differential witness (§1.41); a certified search
+refuses layout as a representation-only coordinate. `examples/layout_grid.es`
+pins the IR and all three execution paths.
 
 ### 1.6 Differential testing in the repository
 
@@ -2929,6 +2929,135 @@ no). That a scope can contain declarations: the checker refuses them
 (`declaration 'service' cannot be used as a statement here`), so a scope body is
 statements and nothing else. And that a scope can appear inside a function body:
 the parser refuses it there.
+
+### 1.41 `layout`: the C backend decodes both representations
+
+`layout: layout { aos, soa }` is the one dimension whose value is a *storage
+choice* rather than a coordinate. The interpreter enumerates the tag, so
+`cfg.layout` is observable and part of the configuration; the native backend
+turned the tag into two representations in §1.24's slice. The C backend refused
+the dimension by name, with a sentence that said why: it had no AoS/SoA grid
+lowering, and lowering the tag as a plain enum would have produced a record that
+*looked* right while nothing about the storage differed — a refusal that was
+honest, and the last construct refusal in that backend which was not an intent
+statement.
+
+**What is emitted.** Three static functions per space with a layout dimension,
+in `src/codegen/c.mjs`:
+
+- `eig_grid_soa_<space>(size_t i)` decodes the position from the last dimension
+  backwards, dividing by each sample-list length in turn — the order the
+  interpreter and the Rust grid enumerate in.
+- `eig_grid_aos_<space>(size_t i)` decodes the same position *forwards*, from
+  strides computed when the emitter runs, so the two decoders share neither a
+  division nor a remainder. It reads the same sample lists and computes a
+  different expression.
+- `eig_grid_at_<space>(size_t i)` decodes SoA, then replaces the row with the
+  AoS one when the selected configuration's tag is `aos`. This is where "the
+  representation the search selected is the representation it used" is made
+  true rather than recorded.
+
+**The witness runs before anything is evaluated.** `eig_layout_witness_<space>`
+compares the two decoders on every position the strategy evaluates — real fields
+by `memcmp` of the bits, enum fields by `strcmp`, everything else by `==` — and
+a mismatch prints `layout witness mismatch at configuration N` and exits 1
+rather than being reported as a successful representation change. It is handed
+the draw a `subsample` made and `NULL` for a grid, so the proof obligation is
+always O(considered): a subsample builds no more AoS rows than the k it drew, the
+same property §1.24's Rust lowering was written for. `layoutGrid` became `true`
+in the C support record, and the four matrix rows that mentioned the refusal are
+gone.
+
+**One trap, and it is the same one as §1.33.** The transcendental enclosures of
+§1.42 call the scalar fdlibm functions of §1.29, and the certified prelude is
+emitted before the code that needs it — so `FDLIBM_C` now comes *first*. With
+the order reversed, a certified program using `exp` fails to compile with an
+implicit declaration, which is exactly the ordering class §1.33 found for the
+aggregate renderers.
+
+**Evidence.** `tests/layout.test.mjs`, now six claims about both backends: the
+recording claim (no refusal from either backend, no matrix row, both decoders and
+the witness present in the emitted C), a three-engine grid comparison on
+`examples/layout_grid.es` (six configurations, alternating tags, compared as
+records), a `subsample 3` comparison with the witness statically shown to be
+handed the draw, a first-position comparison (where a decoder that assumes the
+last stride is the only stride gets it wrong), and the witness itself: the test
+mutates the *forward* decoder in the emitted source, compiles it, and requires
+exit 1 with the mismatch sentence and no stdout — a witness that is decoration
+would still print a record. `tests/backend_conformance.test.mjs` gained the same
+program as an obligation every backend owes, and `tests/differential.test.mjs`
+gained a `layout` shape which decides the dimension's *position* from the seed,
+because position is what a decoder gets wrong.
+
+**Falsifier, measured.** (1) Restoring `layoutGrid: false` fails 5 of the file's
+13 claims — the recording claim and all four C claims, the native ones
+unaffected. (2) Renaming the emitted AoS decoder (so nothing calls it) fails 4 of
+13, with C's `implicit declaration` at the compile step. (3) Changing the
+*backward* decoder's modulus — one character of emitted text — fails exactly the
+three parity claims and leaves the witness claim **passing**, because a run whose
+AoS row is mutated is still caught: that is the separation the two kinds of claim
+exist for, and it is why (3) breaks the other decoder rather than the one the
+witness claim mutates.
+
+### 1.42 The certified fragment in C reaches the transcendentals
+
+§1.13 lowered `certify` in the native backend; §1.29 made C's scalar
+`exp`/`log`/`sin`/`cos` the *same function* as the interpreter's by emitting
+V8's fdlibm; the C certificate then still refused those four builtins inside a
+certified objective, and the sentence said why: scalar agreement is not an
+interval. An enclosure built on glibc's `exp` differs by an ulp from one built on
+fdlibm's on some arguments, and an ulp of enclosure is the whole difference
+between proving a bound and reporting one — so a C search using the host `libm`
+would have proved a different gap under the same name.
+
+**What is emitted.** The four enclosure rules of `src/interval.mjs`, in C, over
+the fdlibm endpoints this backend already carries: `eig_iv_exp` and
+`eig_iv_log` widen each end by one float because the functions are monotone
+(`log` returns `[-inf, log(hi)]` when the box's lower end is not positive);
+`eig_iv_sin` and `eig_iv_cos` take the endpoints' images and then retain ±1 when
+the box contains a critical point, decided by `eig_phase_contains`, which
+encloses `phase + k·period` outward instead of testing it in floating point and
+gives up to `[-1, 1]` when the coordinates are too large for the question to be
+answerable. `eig_down_to`/`eig_up_to` leave an exactly-representable end alone,
+so the enclosure does not grow for nothing. `certifyPrelude` gained the flag that
+emits them, `ivExpr` maps the four builtins to them, and `certifyCBlockers` lost
+that refusal. The support record's column value changed from `'algebraic'` to
+`'unconstrained'`, because that is now what it is.
+
+**What is still refused, and why that is not a gap.** Constraints and profile
+reads inside a certified search: the reference narrows each box with bisection
+and HC4 inverse propagation before sampling it, and neither pass is emitted in C.
+A C search that skipped them would split a different box order and report a
+different certificate under the same name. `examples/certified_beam.es` carries a
+constraint and is therefore still a two-engine certificate — which is the honest
+state, stated in the same matrix that now lists the transcendentals as lowered.
+
+**Evidence.** `tests/certify_c.test.mjs` grew three things. (1) A direct
+enclosure-parity claim: the test assembles a probe out of the same two preludes
+the emitter uses, compiles it, and compares `exp`/`log`/`sin`/`cos` *bit for bit*
+against `src/interval.mjs` on seventeen intervals and four rules (sixty-eight
+comparisons) — including a box wider than a period, boxes straddling ±π/2, 0 and
+π, a non-positive log end, coordinates at 1e16 and 1e300, and signed zero; the
+probe prints bits, not text, so the comparison is not a question about `printf`.
+(2) Three programs added to the field-for-field table (`exp(-x) + sin(x)`;
+`cos` over a box wider than a period; `sin` beside `cos` on two dimensions), each
+comparing the whole `certified` block — gap, boxes, splits, evaluated, remaining,
+status and the claim sentence — against the interpreter. (3) The refusal test
+became a lowering test that asserts the refusal is gone *and* that the emitted
+call is the enclosure, not the scalar. `tests/backend_conformance.test.mjs` added
+a certified transcendental row, so a third backend owes it.
+
+**Falsifier, measured.** (1) Building `eig_iv_exp` on the host `exp` instead of
+the fdlibm endpoint fails the enclosure claim — 1 of the file's 17 — and leaves
+the three certificate comparisons **passing**, which is exactly the point: a
+certificate can agree on the configurations a run happens to visit and still rest
+on a different function. (2) Deleting the outward rounding (`eig_down_to`/
+`eig_up_to` reduced to the identity) fails 3 of 17: the enclosure claim and two of
+the three certificate rows, because an enclosure that does not widen stops being
+an enclosure and the gap moves. (3) Restoring the refusal sentence fails 4 of 17 —
+the lowering claim and the three transcendental table rows — and leaves the
+enclosure claim passing, because that one is about the emitted code, not about
+the record.
 
 ## 2. A divergence this gate found and fixed
 

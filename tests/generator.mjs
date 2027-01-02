@@ -66,6 +66,12 @@ export const SHAPES = [
   // after both — source order, the grant, the journal and the loop counter are
   // the four things a printer can get wrong.
   'scope',
+  // A layout dimension, lowered in both backends (docs/ESIR-v0.2.md §1.41). The
+  // seed decides the layout dimension's position — first, last, or between two
+  // counters — because that is what a decoder gets wrong: the position fixes the
+  // stride the forward decoder must use, and the backward decoder has to agree
+  // with it configuration for configuration, not just on the first one.
+  'layout',
   // Services, lowered (docs/ESIR-v0.2.md §1.39). The generated program uses the
   // two calls a printer can get wrong: a method of one service calling a method
   // of another, and a method calling a *sibling* by bare name (which the
@@ -108,6 +114,7 @@ export function generate(seed) {
     case 'concurrency': return generateConcurrency(rnd, pick, int, seed);
     case 'service': return generateService(rnd, pick, int, seed);
     case 'scope': return generateScope(rnd, pick, int, seed);
+    case 'layout': return generateLayout(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
 }
@@ -770,6 +777,38 @@ function generateEffects(rnd, pick, int, seed) {
  * leak a binding — so the seed decides the numbers, not the shape, and any
  * disagreement about *when* a body runs reorders the output.
  */
+/** A space whose storage is searched: `layout: layout { aos, soa }`. */
+function generateLayout(rnd, pick, int, seed) {
+  const lo = int(-4, 2);
+  const hi = lo + int(1, 4);
+  const position = pick(['first', 'last', 'middle']);
+  const dims = ['n: int in [' + lo + ', ' + hi + ']'];
+  if (position === 'middle') dims.push('m: int in [' + lo + ', ' + lo + ' + 1]');
+  const layoutDim = 'layout: layout { aos, soa }';
+  if (position === 'first') dims.unshift(layoutDim);
+  else dims.push(layoutDim);
+  const strategy = pick(['grid', 'subsample ' + int(1, 4)]);
+  const mode = pick(['one', 'all']);
+  const objective = pick(['cfg.n', 'cfg.n * 2', 'cfg.n * cfg.n + 1']);
+  return {
+    shape: 'layout',
+    src: `${header(seed, 'layout')}space grid {
+    ${dims.join('\n    ')}
+}
+
+constraint not_below { cfg.n >= ${lo + 1} }
+
+eigenstate {
+    space grid
+    subject to [not_below]
+    minimize ${objective} as a
+    strategy ${strategy}
+    mode ${mode}
+}
+`,
+  };
+}
+
 function generateScope(rnd, pick, int, seed) {
   const a = int(2, 9);
   const b = int(2, 9);

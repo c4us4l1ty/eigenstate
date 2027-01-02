@@ -470,8 +470,9 @@ von Neumann hardware, and Eigenstate will not claim to. What a language
    incremental reuse (32× fewer evaluated nodes on the derived feasibility
    workload; **1.0× on the canonical orbital workload — the pre-registered
    falsifier fired there and I2’s framing was demoted accordingly**, ARCH §8).
-2. **Less movement** — layout as a searched dimension (AoS/SoA with runtime
-   witness), compute-over-fetch for potato graphics (§6), append-only
+2. **Less movement** — layout as a searched dimension (AoS/SoA with a runtime
+   witness in both compiled backends since `docs/ESIR-v0.2.md` §1.41, not only
+   the native one), compute-over-fetch for potato graphics (§6), append-only
    stores that never rewrite history.
 3. **Less erasure** — logical-erasure accounting where syntactically visible
    (2501’s counter; its dense-beats-sparse result is the standing warning

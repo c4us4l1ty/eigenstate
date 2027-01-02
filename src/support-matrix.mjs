@@ -111,11 +111,12 @@ export function renderSupportMatrix({
       out.push('`certify` searches are enclosed in the emitted binary (interval branch');
       out.push('and bound); whatever the enclosure cannot carry is refused per reason,');
       out.push('by `certifyNativeBlockers`, before any toolchain runs.');
-    } else if (spec.certifyOverIntervals === 'algebraic') {
+    } else if (spec.certifyOverIntervals === 'unconstrained') {
       out.push('`certify` searches are enclosed in the emitted binary (interval branch');
-      out.push('and bound) over the **algebraic, unconstrained fragment**; constraints,');
-      out.push('profile reads and the transcendentals are refused per reason by');
-      out.push('`certifyCBlockers`, before any toolchain runs.');
+      out.push('and bound) over the **unconstrained fragment** — algebraic, and the');
+      out.push('transcendentals through the reference\'s fdlibm-endpoint enclosures since');
+      out.push('§1.42; constraints (bisection narrowing plus HC4) and profile reads are');
+      out.push('refused per reason by `certifyCBlockers`, before any toolchain runs.');
     } else {
       out.push('Certified (`certify`) searches are refused as a strategy: branch and');
       out.push('bound is not implemented in this backend.');
@@ -131,7 +132,7 @@ export function renderSupportMatrix({
     // The fallback names the walker that owns `certify`'s per-reason refusals in
     // this backend: both backends lower the strategy and refuse the constructs
     // their enclosure cannot carry, but they carry different constructs.
-    const certifyWalker = spec.certifyOverIntervals === 'algebraic' ? 'certifyCBlockers'
+    const certifyWalker = spec.certifyOverIntervals === 'unconstrained' ? 'certifyCBlockers'
       : spec.certifyOverIntervals === 'full' ? 'certifyNativeBlockers' : null;
     out.push(...sentenceTable(`${spec.label}: refused search strategies`, spec.refusedStrategies,
       certifyWalker

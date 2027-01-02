@@ -324,11 +324,16 @@ export const GRAMMAR_KINDS = Object.freeze({
 export const BACKEND_SUPPORT = Object.freeze({
   c: Object.freeze({
     label: 'C',
-    // `'algebraic'`: the emitted binary certifies the unconstrained algebraic
-    // fragment (see certifyCBlockers). `'full'` is the native backend's column;
-    // `false` would mean the strategy is refused outright, which it no longer is.
-    certifyOverIntervals: 'algebraic',
-    layoutGrid: false,
+    // `'unconstrained'`: the emitted binary certifies the unconstrained fragment
+    // (see certifyCBlockers) — algebraic *and* transcendental since §1.42.
+    // `'full'` is the native backend's column; `false` would mean the strategy
+    // is refused outright, which it no longer is.
+    certifyOverIntervals: 'unconstrained',
+    // `layout` joined on 2026-12-30 (docs/ESIR-v0.2.md §1.41): this backend
+    // emits both decoders and the runtime witness, so a representation
+    // dimension is now a representation choice in both binaries rather than an
+    // enum only one of them could read.
+    layoutGrid: true,
     lowersKinds: Object.freeze([
       // `Task` joined on 2026-12-30 (docs/ESIR-v0.2.md §1.30): a `task` in this
       // language carries no concurrency semantics — it is a function-shaped
@@ -442,7 +447,8 @@ export const BACKEND_SUPPORT = Object.freeze({
       // O(k) and the space is never materialised (tests/subsample.test.mjs).
       // `certify` left it on 2026-12-30 with `src/codegen/c_certify.mjs`: the
       // emitted C runs the reference's branch and bound — same enclosures, same
-      // samples, same heap, same stopping rule — over the algebraic fragment,
+      // samples, same heap, same stopping rule — over the unconstrained
+      // fragment (algebraic, plus the transcendental enclosures since §1.42),
       // and refuses the rest per reason in `certifyCBlockers`
       // (tests/certify_c.test.mjs compares the records).
     }),
@@ -695,22 +701,10 @@ function certifyCBlockers(ast, node) {
   if (node.profile) {
     push(`profile '${node.profile}' (the C backend's enclosure closes over space dimensions only)`);
   }
-  const transcendentals = new Set(['exp', 'log', 'sin', 'cos']);
-  const seen = new Set();
-  const walk = (e) => {
-    if (!e || typeof e !== 'object' || !e.kind) return;
-    if (e.kind === 'Call') {
-      const callee = e.callee && e.callee.kind === 'Ident' ? e.callee.name : null;
-      if (callee && transcendentals.has(callee) && !seen.has(callee)) {
-        seen.add(callee);
-        push(`builtin '${callee}' in the objective (the C backend certifies algebraic enclosures; the reference's ${[...transcendentals].join(', ')} enclosures are built from fdlibm's endpoints and are not emitted in C, even though the scalar functions are)`);
-      }
-      for (const a of e.args || []) walk(a);
-      return;
-    }
-    for (const key of ['left', 'right', 'operand', 'expr', 'obj']) walk(e[key]);
-  };
-  for (const o of node.objectives || []) walk(o.expr);
+  // The transcendental enclosures are emitted as of docs/ESIR-v0.2.md §1.42, so
+  // `exp`, `log`, `sin` and `cos` in an objective are no longer refused here —
+  // what the emitted code proves is the bound the reference proves, which is the
+  // condition that refusal was waiting on.
   return found;
 }
 
@@ -812,7 +806,7 @@ export function backendRefusalsForSpec(ast, spec, options = {}) {
       if (name === 'certify' && spec.certifyOverIntervals === 'full') {
         found.push(...certifyNativeBlockers(ast, node));
       }
-      if (name === 'certify' && spec.certifyOverIntervals === 'algebraic') {
+      if (name === 'certify' && spec.certifyOverIntervals === 'unconstrained') {
         found.push(...certifyCBlockers(ast, node));
       }
     }

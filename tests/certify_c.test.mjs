@@ -10,17 +10,16 @@
 // them proven. So the comparison here is on the `certified` block, field for
 // field and in order, plus the row that block describes.
 //
-// What the C backend certifies is the **algebraic, unconstrained fragment**:
-// numbers, `+ - * /`, unary minus, `abs/min/max/sqrt`, `pow` with a literal
-// integer exponent, real and int dimensions. Constraints are refused (the
-// reference narrows a box with bisection and HC4 inverse propagation before
-// sampling, and neither pass is emitted in C yet), and so are the
-// transcendentals (the reference's `exp/log/sin/cos` enclosures end at fdlibm
-// endpoints; C's libm is a different implementation, so the same expression
-// would enclose a different interval). Refusing those is the point: a C search
-// that skipped narrowing would report a *different* certificate under the same
-// name, which is worse than reporting none. `certifyCBlockers` (src/esir.mjs)
-// owns those sentences; the refusal tests below pin them.
+// What the C backend certifies is the **unconstrained fragment**: numbers,
+// `+ - * /`, unary minus, `abs/min/max/sqrt`, `pow` with a literal integer
+// exponent, real and int dimensions, and — since docs/ESIR-v0.2.md §1.42 —
+// `exp`, `log`, `sin` and `cos` through the reference's own enclosure rules,
+// wrapping the fdlibm endpoints this backend has emitted since §1.29.
+// Constraints are still refused: the reference narrows a box with bisection and
+// HC4 inverse propagation before sampling, and neither pass is emitted in C, so
+// a C search that skipped them would report a *different* certificate under the
+// same name — worse than reporting none. `certifyCBlockers` (src/esir.mjs) owns
+// the remaining sentences; the refusal tests below pin them.
 //
 // Nothing here claims new search power. The claim is that the strongest sentence
 // this language can say is no longer a property of two engines.
@@ -37,6 +36,9 @@ import { checkProgram } from '../src/check.mjs'; // registers the checker with E
 import { compileC } from '../src/codegen/c.mjs';
 import { compileC as buildC, detectCc } from '../src/codegen/native.mjs';
 import { backendRefusals, BACKEND_SUPPORT } from '../src/esir.mjs';
+import { FDLIBM_C } from '../src/codegen/fdlibm.mjs';
+import { certifyPrelude } from '../src/codegen/c_certify.mjs';
+import { expI, logI, sinI, cosI } from '../src/interval.mjs';
 
 const RESOLUTION = 16;
 const work = mkdtempSync(join(tmpdir(), 'es-c-certify-'));
@@ -166,6 +168,44 @@ const PROGRAMS = {
       }`,
     pinned: { status: 'certified_optimal', boxes: 1, splits: 0 },
   },
+  // §1.42: the transcendental enclosures. A sin/cos box straddling a critical
+  // point is the case the phase rule exists for, and `exp` of a negative
+  // coordinate is the case where a libm endpoint one ulp away would move the
+  // proven gap — so both records are compared field for field, not just for the
+  // returned row.
+  'an exponential and a sine in one objective': {
+    src: `
+      space s { x: real in [0.5, 2.5] }
+      eigenstate {
+        space s
+        minimize exp(-cfg.x) + sin(cfg.x) as f
+        strategy certify 0.001
+        mode one
+      }`,
+    pinned: { status: 'certified_optimal', boxes: 3, splits: 2, evaluated: 11, gap: 2.220446049250313e-16 },
+  },
+  'a cosine over a box wider than a period': {
+    src: `
+      space s { x: real in [-4.0, 4.0] }
+      eigenstate {
+        space s
+        minimize cos(cfg.x) as f
+        strategy certify 0.05
+        mode one
+      }`,
+    pinned: { status: 'certified_optimal', boxes: 5, splits: 4, evaluated: 17, gap: 0.010007503399554807 },
+  },
+  'a logarithm beside a sine': {
+    src: `
+      space s { x: real in [1.0, 2.2]  y: real in [0.0, 0.6] }
+      eigenstate {
+        space s
+        minimize sin(cfg.x) + cos(cfg.y) as f
+        strategy certify 0.02
+        mode one
+      }`,
+    pinned: { status: 'certified_optimal', boxes: 1, splits: 0, gap: 2.220446049250313e-16 },
+  },
   'a declared box budget of six': {
     src: `
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
@@ -250,16 +290,86 @@ test('certify in C: constraints are refused by name, not silently skipped', () =
   assert.deepEqual(backendRefusals(parse(src), 'native'), []);
 });
 
-test('certify in C: the transcendentals are refused, naming the one that was used', () => {
+test('certify in C: the transcendentals are lowered, in all four names', () => {
+  // §1.42: the enclosure is emitted, so the refusal is gone — and the reason it
+  // existed is answered rather than waived: the emitted rule is the reference's
+  // rule over the same fdlibm endpoints (proved interval by interval below).
   for (const [call, inner] of [['exp', 'cfg.x'], ['log', 'cfg.x + 1.0'], ['sin', 'cfg.x'], ['cos', 'cfg.x']]) {
     const src = `
       space s { x: real in [0.0, 1.0] }
       eigenstate { space s minimize ${call}(${inner}) as err strategy certify 0.0001 mode one }`;
-    const refusals = backendRefusals(parse(src), 'c');
-    assert.equal(refusals.length, 1, `${call}: ${JSON.stringify(refusals)}`);
-    assert.match(refusals[0], new RegExp(`builtin '${call}' in the objective`));
-    assert.match(refusals[0], /fdlibm/);
+    assert.deepEqual(backendRefusals(parse(src), 'c'), [], `${call}: still refused`);
+    const emitted = compileC(parse(src), { resolution: RESOLUTION });
+    assert.match(emitted, new RegExp(`eig_iv_${call}\\(`), `${call}: no enclosure call emitted`);
   }
+});
+
+test('certify in C: the emitted enclosure equals the reference enclosure, interval by interval', { skip: SKIP }, () => {
+  // The claim §1.42 has to make is not "C has an exp" — it is that the interval
+  // C computes is the interval `src/interval.mjs` computes, or the two engines
+  // would prove different bounds under the same name. So this builds a probe out
+  // of the *same* preludes the emitter uses (fdlibm scalars, then the certified
+  // prelude) and compares every endpoint bit for bit, including the cases that
+  // the rules exist for: a box wider than a period, a box straddling a critical
+  // point, a log whose lower end is not positive, and coordinates so large the
+  // phase question cannot be answered.
+  const cases = [
+    [0.5, 2.5], [0.0, 0.0], [-1.0, 1.0], [-4.0, 4.0], [-10.0, 10.0],
+    [1.5707963267948966, 1.5707963267948966], [1.5, 1.6], [-1.6, -1.5],
+    [3.141592653589793, 3.141592653589793], [0.0, 7.0], [-0.1, 0.1],
+    [0.1, 4.0], [-2.0, 0.5], [700.0, 710.0], [-710.0, -700.0],
+    [1e16, 1e16], [0.0, 1e300],
+  ];
+  const probe = [
+    '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>',
+    '#include <math.h>', '#include <stdint.h>', '#include <stdbool.h>',
+    '#define EIG_PI 3.14159265358979323846',
+    FDLIBM_C,
+    ...certifyPrelude(true),
+    // Bits, not text: `%a` is a hex float the test's own parser cannot read, and
+    // `%.17g` would make the comparison a question about printf. Two ints are
+    // exact, and `-0.0` keeps its sign.
+    'static void emit(const char *name, EigIv r) {',
+    '    uint64_t lo, hi; double a = r.lo, b = r.hi;',
+    '    memcpy(&lo, &a, sizeof(double)); memcpy(&hi, &b, sizeof(double));',
+    '    printf("%s %llu %llu\\n", name, (unsigned long long)lo, (unsigned long long)hi);',
+    '}',
+    'int main(void) {',
+    ...cases.flatMap(([lo, hi], i) => [
+      `    { EigIv a = eig_iv(${lo}, ${hi}); emit("exp${i}", eig_iv_exp(a)); }`,
+      `    { EigIv a = eig_iv(${lo}, ${hi}); emit("log${i}", eig_iv_log(a)); }`,
+      `    { EigIv a = eig_iv(${lo}, ${hi}); emit("sin${i}", eig_iv_sin(a)); }`,
+      `    { EigIv a = eig_iv(${lo}, ${hi}); emit("cos${i}", eig_iv_cos(a)); }`,
+    ]),
+    '    return 0;',
+    '}',
+  ].join('\n');
+  const path = join(work, 'probe');
+  writeFileSync(`${path}.c`, probe);
+  const binary = buildC(probe, { out: path }).binary;
+  const fromBits = (bits) => {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setBigUint64(0, BigInt(bits));
+    return view.getFloat64(0);
+  };
+  const got = new Map(execFileSync(binary, { encoding: 'utf8' }).trim().split('\n').map((line) => {
+    const [name, lo, hi] = line.split(' ');
+    return [name, [fromBits(lo), fromBits(hi)]];
+  }));
+  const refs = { exp: expI, log: logI, sin: sinI, cos: cosI };
+  let checked = 0;
+  for (const [fn, ref] of Object.entries(refs)) {
+    for (let i = 0; i < cases.length; i++) {
+      const [lo, hi] = cases[i];
+      const want = ref({ lo, hi });
+      const have = got.get(`${fn}${i}`);
+      assert.equal(have[0], want.lo, `${fn}(${lo}, ${hi}): low end`);
+      assert.equal(have[1], want.hi, `${fn}(${lo}, ${hi}): high end`);
+      if (have[0] === have[1]) assert.ok(Object.is(have[0], want.lo), `${fn}(${lo},${hi}) signed zero`);
+      checked += 1;
+    }
+  }
+  assert.equal(checked, cases.length * 4, 'every interval and every rule was compared');
 });
 
 test('certify in C: a profile read is refused', () => {
@@ -273,7 +383,7 @@ test('certify in C: a profile read is refused', () => {
 
 test('certify: no dead keys — the strategy is not in C’s refused table', () => {
   assert.equal(Object.hasOwn(BACKEND_SUPPORT.c.refusedStrategies, 'certify'), false);
-  assert.equal(BACKEND_SUPPORT.c.certifyOverIntervals, 'algebraic');
+  assert.equal(BACKEND_SUPPORT.c.certifyOverIntervals, 'unconstrained');
   assert.equal(BACKEND_SUPPORT.native.certifyOverIntervals, 'full');
   // Whatever is emitted is refused per reason first: a construct with no
   // enclosure cannot become legal by changing backend.

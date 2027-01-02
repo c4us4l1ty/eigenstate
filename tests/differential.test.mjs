@@ -95,8 +95,10 @@ test('differential: generated programs behave as the shape declares', () => {
     }
     assert.deepEqual(errors, [], `seed ${seed} (${shape}): generated program did not check\n${src}\n${errors.join('\n')}`);
     const ir = buildEsir(ast, { checked: true, source: `seed:${seed}` });
-    assert.equal(ir.module.searches.length,
-      (shape === 'search' || shape === 'strategy' || shape === 'enum_search') ? 1 : 0);
+    // Every shape that generates a search owes exactly one, and a space with a
+    // `layout` dimension is one of them (§1.41).
+    const searchShapes = ['search', 'strategy', 'enum_search', 'layout'];
+    assert.equal(ir.module.searches.length, searchShapes.includes(shape) ? 1 : 0);
   }
 });
 
@@ -138,7 +140,10 @@ test('differential: interpreter and native agree, or the native gap is stated', 
       const compiled = spawnSync(process.execPath, [CLI, 'compile', file, '--out', bin], { encoding: 'utf8' });
       assert.equal(compiled.status, 0, `seed ${seed} (${shape}): compile failed\n${compiled.stderr}\n${src}`);
 
-      if (shape === 'search' || shape === 'strategy' || shape === 'enum_search') {
+      // A layout space is a search like any other, compared through the record:
+      // the configurations it returns are the proof that both decoders — and
+      // both backends — agree about which position is which.
+      if (shape === 'search' || shape === 'strategy' || shape === 'enum_search' || shape === 'layout') {
         await compareSearch(seed, src, file, bin);
       } else if (shape === 'memo') {
         await compareMemo(seed, src, file, bin);

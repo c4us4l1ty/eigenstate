@@ -1146,13 +1146,16 @@ export function compileC(ast, options = {}) {
   // ---- certified search prelude (src/certify.mjs, src/interval.mjs) ----
   // Emitted once, before any search, exactly as the Rust backend emits it once:
   // interval arithmetic, box coordinates, splitting and the proof queue.
-  if (searches.some((d) => d.strategy === 'certify')) {
-    for (const line of certifyPrelude()) lines.push(line);
+  // The scalar fdlibm functions come first: the certified prelude's
+  // transcendental enclosures call them, and C reads definitions top-down
+  // (docs/ESIR-v0.2.md §1.42).
+  if (needsFdlibm) {
+    lines.push(FDLIBM_C);
     lines.push('');
   }
 
-  if (needsFdlibm) {
-    lines.push(FDLIBM_C);
+  if (searches.some((d) => d.strategy === 'certify')) {
+    for (const line of certifyPrelude(needsFdlibm)) lines.push(line);
     lines.push('');
   }
 
@@ -1589,9 +1592,88 @@ export function compileC(ast, options = {}) {
       }).join(', ');
       lines.push(`static const ${ctype} ${arr}[${Math.max(1, samples.values.length)}] = { ${lit} };`);
       lines.push(`static const size_t ${arr}_len = ${samples.values.length};`);
-      dims.push({ name: dim.name, ident: escIdent(dim.name), arr, len: samples.values.length });
+      dims.push({
+        name: dim.name,
+        ident: escIdent(dim.name),
+        arr,
+        len: samples.values.length,
+        type: dim.type,
+        layout: Boolean(dim.type && dim.type.layout),
+      });
     }
     dimLists.set(space.name, dims);
+
+    // ---- the AoS/SoA grid (docs/ESIR-v0.2.md §1.41) ----
+    //
+    // A `layout: layout { aos, soa }` dimension is a storage choice, so a
+    // backend that lowered it as a plain enum would change nothing but the
+    // record. This backend builds both representations from the same sample
+    // lists over *independent* decoders: `eig_grid_soa_*` walks the position
+    // from the last dimension backwards (the enumeration order), and
+    // `eig_grid_aos_*` walks it forwards from compile-time strides. The
+    // evaluated configuration is decoded through the branch the search selected,
+    // and `eig_layout_witness_*` compares the two decoders on every position the
+    // strategy actually evaluates — a mismatch is fatal, not a successful
+    // representation change. The Rust backend's §1.33 predicate is the same one,
+    // so a disagreement here is a bug in this emitter, not a program's answer.
+    const layoutDim = dims.find((d) => d.layout);
+    if (layoutDim) {
+      const lit = (name) => `\"${cString(name)}\"`;
+      const cmp = (dim, a, b) => {
+        const base = dim.type.base;
+        if (base === 'real') return `memcmp(&${a}.${dim.ident}, &${b}.${dim.ident}, sizeof(double)) != 0`;
+        if (base === 'enum') return `strcmp(${a}.${dim.ident}, ${b}.${dim.ident}) != 0`;
+        return `${a}.${dim.ident} != ${b}.${dim.ident}`;
+      };
+      // Forward decode: dimension k's position is (i / stride_k) % len_k, with
+      // the strides known when this backend runs, so the AoS row does not share
+      // a single division or remainder with the SoA path.
+      const strides = dims.map((_, k) => dims.slice(k + 1).reduce((acc, o) => acc * o.len, 1));
+      lines.push(`static ${tname} eig_grid_aos_${sname}(size_t i) {`);
+      lines.push(`    ${tname} out;`);
+      dims.forEach((dim, k) => {
+        const stride = strides[k];
+        const index = stride === 1 ? `i % ${dim.len}` : `(i / ${stride}) % ${dim.len}`;
+        lines.push(`    out.${dim.ident} = ${dim.arr}[${index}];`);
+      });
+      lines.push('    return out;');
+      lines.push('}');
+      // Backward decode: the last dimension varies fastest, so it is read first
+      // and divided out. This is the order the interpreter and the Rust grid
+      // enumerate in; the two decoders are written separately on purpose.
+      lines.push(`static ${tname} eig_grid_soa_${sname}(size_t i) {`);
+      lines.push(`    ${tname} out;`);
+      for (let k = dims.length - 1; k >= 0; k--) {
+        const dim = dims[k];
+        lines.push(`    out.${dim.ident} = ${dim.arr}[i % ${dim.arr}_len];`);
+        if (k > 0) lines.push(`    i /= ${dim.arr}_len;`);
+      }
+      lines.push('    return out;');
+      lines.push('}');
+      // The configuration the search evaluates: decoded SoA, then replaced by
+      // the AoS row when the selected configuration asked for AoS storage.
+      lines.push(`static ${tname} eig_grid_at_${sname}(size_t i) {`);
+      lines.push(`    ${tname} soa = eig_grid_soa_${sname}(i);`);
+      lines.push(`    if (strcmp(soa.${layoutDim.ident}, ${lit('aos')}) == 0) { return eig_grid_aos_${sname}(i); }`);
+      lines.push('    return soa;');
+      lines.push('}');
+      // The witness: both decoders, every evaluated position. `draw` is the
+      // strategy's position list for a subsample and NULL for a grid, whose
+      // positions are 0..considered-1 by construction.
+      lines.push(`static void eig_layout_witness_${sname}(size_t considered, const size_t *draw) {`);
+      lines.push('    for (size_t p = 0; p < considered; p++) {');
+      lines.push('        size_t i = draw ? draw[p] : p;');
+      lines.push(`        ${tname} a = eig_grid_soa_${sname}(i);`);
+      lines.push(`        ${tname} b = eig_grid_aos_${sname}(i);`);
+      const mismatches = dims.map((dim) => cmp(dim, 'a', 'b'));
+      lines.push(`        if (${mismatches.join(' || ')}) {`);
+      lines.push(`            fprintf(stderr, \"layout witness mismatch at configuration %zu\\n\", i);`);
+      lines.push('            exit(1);');
+      lines.push('        }');
+      lines.push('    }');
+      lines.push('}');
+      lines.push('');
+    }
     lines.push('');
   }
 
@@ -1658,6 +1740,10 @@ export function compileC(ast, options = {}) {
     const sname = escIdent(space.name);
     const structName = `EigSpace_${sname}`;
     const dims = dimLists.get(decl.space);
+    // A space with a `layout` dimension is decoded through the AoS/SoA branch
+    // the configuration selected, and its two decoders are compared before any
+    // configuration is evaluated (docs/ESIR-v0.2.md §1.41).
+    const hasLayout = dims.some((d) => d.layout);
     const objectives = decl.objectives;
     const N = objectives.length;
     const profArg = decl.profile ? `, EigProfile_${escIdent(decl.profile)} profile` : '';
@@ -1806,6 +1892,13 @@ export function compileC(ast, options = {}) {
     } else {
       lines.push('    size_t considered = total;');
     }
+    if (hasLayout) {
+      // Before evaluation, over exactly the positions this strategy evaluates:
+      // the proof obligation of a representation change, discharged rather than
+      // asserted. For a grid those positions are 0..considered-1; a subsample
+      // passes the draw it made.
+      lines.push(`    eig_layout_witness_${sname}(considered, ${sub !== null ? 'draw' : 'NULL'});`);
+    }
     // Rows and evidence are per *evaluated* configuration, not per space
     // position: a subsample of k points allocates k, which is what makes the
     // strategy O(k) rather than O(total).
@@ -1939,11 +2032,15 @@ export function compileC(ast, options = {}) {
       lines.push('    for (size_t __es_p = 0; __es_p < considered; __es_p++) {');
       configBlock('        ', (pad) => {
         lines.push(`${pad}size_t cfgi = draw[__es_p];`);
-        const fields = dims.map((dim, k) => {
-          const following = dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1';
-          return `.${dim.ident} = ${dim.arr}[(cfgi / (${following})) % ${dim.arr}_len]`;
-        });
-        lines.push(`${pad}${structName} cfg = { ${fields.join(', ')} };`);
+        if (hasLayout) {
+          lines.push(`${pad}${structName} cfg = eig_grid_at_${sname}(cfgi);`);
+        } else {
+          const fields = dims.map((dim, k) => {
+            const following = dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1';
+            return `.${dim.ident} = ${dim.arr}[(cfgi / (${following})) % ${dim.arr}_len]`;
+          });
+          lines.push(`${pad}${structName} cfg = { ${fields.join(', ')} };`);
+        }
       });
       lines.push('    }');
       lines.push('    free(draw);');
@@ -1956,7 +2053,11 @@ export function compileC(ast, options = {}) {
           configBlock(indent, (pad) => {
             const idxExpr = dims.map((dim, k) => `i_${dim.ident} * ${dims.slice(k + 1).map((o) => `${o.arr}_len`).join(' * ') || '1'}`).join(' + ');
             lines.push(`${pad}size_t cfgi = ${idxExpr};`);
-            lines.push(`${pad}${structName} cfg = { ${dims.map((dim) => `.${dim.ident} = ${dim.arr}[i_${dim.ident}]`).join(', ')} };`);
+            if (hasLayout) {
+              lines.push(`${pad}${structName} cfg = eig_grid_at_${sname}(cfgi);`);
+            } else {
+              lines.push(`${pad}${structName} cfg = { ${dims.map((dim) => `.${dim.ident} = ${dim.arr}[i_${dim.ident}]`).join(', ')} };`);
+            }
           });
           return;
         }

@@ -56,8 +56,9 @@ const EXPECTED = {
   // output, and tests/backend_conformance.test.mjs runs both backends against
   // the interpreter).
   'portable_search.es': { ok: true, lowers: true },
-  // M1 realization core: AoS/SoA is a searched grid representation with a
-  // native differential witness; the interpreter is the reference semantics.
+  // M1 realization core: AoS/SoA is a searched grid representation, with both
+  // decoders and the witness emitted by both compiled backends since §1.41; the
+  // interpreter is the reference semantics.
   'layout_grid.es': { ok: true, lowers: true },
   // Crucible corpus (ROADMAP F1): integer matmul over fixed arrays searched
   // over blocking tile sizes; exact integer arithmetic makes every blocking
@@ -86,12 +87,16 @@ const EXPECTED = {
   'cognition.es': { ok: true, lowers: true },
   'concurrency.es': { ok: true, lowers: true },
   // A scope: the body runs with the authority its grant names, and the checker
-  // type-checks it with that narrowed grant. Both native backends refuse a
-  // `scope` by name, so the interpreter is the engine that runs it.
+  // type-checks it with that narrowed grant.
   // A scope body and its grant. It refused natively (`/scope/`) until
   // docs/ESIR-v0.2.md §1.40; both backends now emit the body as a function and
   // call it before `main`, and the run is `4 scope done` in all three engines.
   'capability_scope.es': { ok: true, lowers: true },
+  // A certified search over a transcendental objective (docs/ESIR-v0.2.md
+  // §1.42): the enclosure wraps fdlibm endpoints in all three engines, so the
+  // certificate — gap, boxes, evaluated, claim sentence — is the same record
+  // three times.
+  'certified_transcendental.es': { ok: true, lowers: true },
   // Representation evolution (Appendix B pair): the same orbit as Cartesian
   // RK4 state and as Kepler elements, printing the same observable. The
   // executable witness verifier (src/representation.mjs) ties them over a

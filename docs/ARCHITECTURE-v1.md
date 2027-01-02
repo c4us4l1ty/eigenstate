@@ -1011,12 +1011,13 @@ C `small` within the evidence budget on **13 of 13** cases at
 14,536–26,960 B — `orbital-design` 26,960 B at a 4.19 ms median vs Rust
 `small` 398,072 B at 4.01 ms (nominally above within spawn noise, as
 before); Rust `small` over budget on all 13 at 336,544–398,072 B. No C
-refusal remains on the corpus; the C subset's open items are now
-`observe`/`fit`/`provide` — services left the C refusal list on 2026-12-30
-(`docs/ESIR-v0.2.md` §1.39) and `scope` on the same day (§1.40), budgets and
-contracts on 2026-12-30 (ARCH §12, M4 row), `subsample` the same day, and
-`certify` on 2026-12-31, for the algebraic unconstrained fragment only (its own
-entry below).
+refusal remains on the corpus; the C subset's open items are now exactly the
+three intent statements `observe`/`fit`/`provide` — services left the C refusal
+list on 2026-12-30 (`docs/ESIR-v0.2.md` §1.39), `scope` the same day (§1.40),
+and `layout` on 2026-12-30 as well (§1.41, the last construct refusal that was
+not an intent statement); budgets and contracts left on 2026-12-30 (ARCH §12, M4
+row), `subsample` the same day, and `certify` on 2026-12-31 for the unconstrained
+fragment (its own entry below, widened on 2026-12-30 by §1.42).
 
 **C backend `certify` lowering measured 2026-12-31**: `certify` searches are
 enclosed in the emitted C. `src/codegen/c_certify.mjs` emits the reference's
@@ -1032,24 +1033,26 @@ same incumbent rule (`-upper <= sign*inc + tol`), the same stopping rule
 `objective`, `direction` and the claim sentence, digits printed by the
 shortest-round-trip `eig_num_text` both backends carry rather than by `%f`.
 
-What it certifies is the **algebraic, unconstrained fragment**: numbers, `+ - *
-/`, unary minus, `abs`/`min`/`max`/`sqrt`, `pow` with a literal integer exponent,
-real and int dimensions. Two things are refused by name instead of approximated
-(`certifyCBlockers`, `src/esir.mjs`): constraints, because the reference narrows
-each box with bisection and HC4 inverse propagation before sampling and neither
-pass is emitted in C yet — a C search that skipped them would report a different
-certificate under the same name; and `exp`/`log`/`sin`/`cos`, because the
-reference's transcendental *enclosures* are derived from fdlibm's endpoint
-behaviour and are not emitted in C, so the same expression would enclose a
-different interval. (The scalar functions themselves are emitted in C since
-docs/ESIR-v0.2.md §1.29: `print exp(x)` is the same number in all three
-engines. An enclosure is not a scalar.) `examples/certified_beam.es` is therefore still a
+What it certifies is the **unconstrained fragment**: numbers, `+ - * /`, unary
+minus, `abs`/`min`/`max`/`sqrt`, `pow` with a literal integer exponent, real and
+int dimensions, and — since docs/ESIR-v0.2.md §1.42 — `exp`/`log`/`sin`/`cos`
+through the reference's own enclosure rules, which wrap the fdlibm endpoints this
+backend has emitted since §1.29. (The distinction §1.29 drew still stands and is
+now discharged rather than cited: an enclosure is not a scalar, so the rules
+were ported, not borrowed from the host.) Two things are still refused by name
+instead of approximated (`certifyCBlockers`, `src/esir.mjs`): constraints,
+because the reference narrows each box with bisection and HC4 inverse propagation
+before sampling and neither pass is emitted in C yet — a C search that skipped
+them would report a different certificate under the same name — and profile
+reads, because the emitted enclosure closes over space coordinates only. `examples/certified_beam.es` is therefore still a
 two-engine certificate (it carries a constraint); `tests/certify_c.test.mjs`
 pins the C certificate field for field, in order, against the interpreter across
-seven unconstrained programs covering all the statuses that fragment can reach
+ten unconstrained programs covering all the statuses that fragment can reach
 (`certified_optimal`, `certified_gap` — by default budget exhaustion at 20001
 boxes and by a declared budget of 6), both directions, one to three dimensions,
-an integer dimension beside a real one, and `abs`/`sqrt`/`pow`/division. This is
+an integer dimension beside a real one, `abs`/`sqrt`/`pow`/division, and (since
+§1.42) `exp`/`log`/`sin`/`cos`, whose enclosures are additionally compared
+bit for bit against `src/interval.mjs` on a probe built from the same preludes. This is
 parity, not new search power: the boxes, the gap and the evaluation count are the
 interpreter's, and the honest caveats are the interpreter's too (a run-dependent
 certificate over the stated fragment; no wall-time claim here).
@@ -1102,8 +1105,9 @@ Pre-registered expectations (falsifiable):
 
 Current state maps to: M0 done (semantics, checker, IR skeleton, refusal
 matrix, and one canonical `.es` grammar),
-M1 layout core is implemented (fixed arrays and indexing parity plus native
-AoS/SoA layout with a runtime witness), M2's exit is met (the measurement driver; Rust/C footprint profiles with
+M1 layout core is implemented (fixed arrays and indexing parity; AoS/SoA layout
+with a runtime witness in **both** compiled backends since docs/ESIR-v0.2.md
+§1.41), M2's exit is met (the measurement driver; Rust/C footprint profiles with
 all three §12 class budgets measured; the canonical orbital `work_model`
 calibrated with provenance from the benchmark-local affine fit with
 disjoint candidate/round holdout, held-out ranking matching measurement;
