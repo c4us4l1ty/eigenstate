@@ -204,6 +204,41 @@ test('lineage: the CLI prints the graph and the search key', () => {
   assert.match(out, /Constraint:long_enough/);
 });
 
+test('§1.73 lineage --json carries the key and the per-declaration digests', () => {
+  // The text report printed `search cruise#0: key a579671fa0e1…`, and the JSON
+  // record — the one a caller automates against — printed neither the key nor
+  // the digests: `digests` was a Map, which JSON.stringify writes as `{}`, and
+  // `key` was never added. `npm run hunt` (hunt/surface_parity_hunt.mjs) caught
+  // it by comparing the key `lineage` prints with the key the cache stores under.
+  const file = new URL('../examples/units_and_conversion.es', import.meta.url);
+  const json = JSON.parse(execFileSync(process.execPath,
+    [new URL('../bin/eigenstate.mjs', import.meta.url).pathname, 'lineage', file.pathname,
+      '--json', '--resolution', '16'],
+    { encoding: 'utf8' }));
+  const search = json.searches[0];
+  assert.match(search.key, /^[0-9a-f]{64}$/);
+  // Node ids are positional, so the eigenstate's own id is whatever position it
+  // sits at; the closure is those four declarations and nothing else.
+  assert.deepEqual(Object.keys(search.digests).sort(),
+    ['Constraint:fast_enough', 'Constraint:long_enough', 'Eigenstate:#5', 'Space:cruise']);
+
+  // The same key the cache stores the result under, and the one the text report
+  // prints: three surfaces, one number.
+  const text = execFileSync(process.execPath,
+    [new URL('../bin/eigenstate.mjs', import.meta.url).pathname, 'lineage', file.pathname,
+      '--resolution', '16'],
+    { encoding: 'utf8' });
+  assert.match(text, new RegExp(`search cruise#0: key ${search.key.slice(0, 12)}`));
+
+  const dir = join(workDir, 'key-parity');
+  const cached = execFileSync(process.execPath,
+    [new URL('../bin/eigenstate.mjs', import.meta.url).pathname, 'run', file.pathname,
+      '--json', '--resolution', '16', '--cache', dir],
+    { encoding: 'utf8' });
+  const run = JSON.parse(cached.slice(cached.indexOf('{')));
+  assert.equal(run.eigenstates[0].cache.key, search.key);
+});
+
 // ---------------------------------------------------------------------------
 // 3. The cache: exact reuse, explained misses
 // ---------------------------------------------------------------------------
