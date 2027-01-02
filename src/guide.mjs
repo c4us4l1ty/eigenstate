@@ -264,7 +264,9 @@ compiled search evaluates each node once by construction.`,
 
   certify <tol> [budget] interval branch and bound over the whole space
                         guarantee: certified_optimal_within_tolerance, or an
-                        honest certified_gap when the budget runs out
+                        honest certified_gap when the budget runs out.
+                        The gap bounds every point in the space, not only the
+                        boxes the search kept (docs/ESIR-v0.2.md \u00a71.55)
 
 Total, considered and admissible are reported separately, so "how big is the
 space" and "how much did we look at" are never the same number.
@@ -287,7 +289,9 @@ definitely false (up to six halvings per dimension). The report counts bisection
 halvings as \`narrowed\` and inverse coordinate tightenings as \`revised\`,
 separately from \`pruned_infeasible\`. Both passes run in the interpreter and the
 emitted Rust backend with the same round order, and the record's \`narrowing\` list
-names the pass each constraint gets (\`inverse_rules\` or \`bisection_only\`).
+names the pass each constraint gets (\`inverse_rules\` or \`bisection_only\`). The
+human report prints that list too, so a constraint that narrows only by bisection
+is visible without reading JSON.
 
 The C backend certifies the same fragment: the same enclosures, the same fdlibm
 endpoints, the same \`exp\`/\`log\`/\`sin\`/\`cos\` rules (docs/ESIR-v0.2.md

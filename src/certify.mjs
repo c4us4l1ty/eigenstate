@@ -596,23 +596,37 @@ export async function branchAndBound(dims, opts) {
     if (!incumbent || sign * v < sign * incumbent.value) incumbent = { cfg, value: v };
   };
 
-  // Both bounds come from one enclosure:
-  //   upper — the best score anything in the box could have. A box whose upper
-  //           bound cannot beat the incumbent is discarded.
-  //   floor — the worst score anything in the box could have. The smallest
-  //           floor among the surviving boxes is a *proven* lower bound on the
-  //           optimum, hence on how much the search is still missing.
+  // Both bounds come from one enclosure, in *score* space (`score = sign · f`,
+  // so smaller is always better — docs/ESIR-v0.2.md §1.55):
+  //   best  — the smallest score anything in the box could have. A box whose
+  //           best score cannot beat the incumbent is discarded, and the smallest
+  //           best score among the surviving boxes is the proven bound on how
+  //           much is still missing.
+  //   worst — the largest score anything in the box could have.
+  //
+  // Until §1.55 this function named the two the other way round and the pruning
+  // rule read `worst <= incumbent`, which discards exactly the boxes that are
+  // *entirely better* than the incumbent: for a monotone objective it deletes the
+  // region containing the optimum and then reports a gap computed from the boxes
+  // that survived. `tests/known_optima.test.mjs` pins the result against closed
+  // forms, which is what a three-engine parity test could never catch.
   const bounds = (box) => {
     const enc = enclose(boxEnv(dims, box));
-    if (!enc) return { upper: Infinity, floor: -Infinity };
-    return sign === 1
-      ? { upper: enc.hi, floor: enc.lo }
-      : { upper: -enc.lo, floor: -enc.hi };
+    if (!enc) return { best: -Infinity, worst: Infinity };
+    const a = sign * enc.lo;
+    const b = sign * enc.hi;
+    return { best: Math.min(a, b), worst: Math.max(a, b) };
   };
 
-  const cannotBeat = (upper) =>
-    incumbent !== null && Number.isFinite(upper) &&
-    upper <= sign * incumbent.value + tolerance;
+  // Pruning is exact: a box is dropped only when *nothing* in it can beat the
+  // incumbent. The tolerance is the *stopping* rule below, never a pruning rule —
+  // folding it in here drops boxes that hold a point better than the incumbent by
+  // up to `tolerance` and then reports a `gap` computed from the boxes that
+  // survived, which is how §1.55's cross-check caught a certificate claiming a
+  // zero gap over a space whose optimum was `0.0016` away.
+  const cannotBeat = (best) =>
+    incumbent !== null && Number.isFinite(best) &&
+    best >= sign * incumbent.value;
 
   const provenGap = (heap) => {
     if (heap.size === 0) return 0;
@@ -633,7 +647,7 @@ export async function branchAndBound(dims, opts) {
     for (const cfg of sampleConfigs(dims, root)) await consider(cfg);
     if (!root.every(isSettled)) {
       const b = bounds(root);
-      heap.push(b.floor, { box: root, upper: b.upper });
+      heap.push(b.best, { box: root, best: b.best, worst: b.worst });
     }
   }
 
@@ -644,13 +658,13 @@ export async function branchAndBound(dims, opts) {
     if (incumbent && provenGap(heap) <= tolerance) break;
 
     const { value: node } = heap.pop();
-    if (cannotBeat(node.upper)) { prunedByBound++; continue; }
+    if (cannotBeat(node.best)) { prunedByBound++; continue; }
     if (refutable(node.box)) { prunedInfeasible++; continue; }
 
     if (boxes >= budget) {
       exhausted = true;
       // Put it back: it is part of the proof of how much can still be hiding.
-      heap.push(bounds(node.box).floor, node);
+      heap.push(bounds(node.box).best, node);
       break;
     }
 
@@ -664,9 +678,9 @@ export async function branchAndBound(dims, opts) {
       const widened = n.box;
       for (const cfg of sampleConfigs(dims, widened, 3)) await consider(cfg);
       const b = bounds(widened);
-      if (cannotBeat(b.upper)) { prunedByBound++; continue; }
+      if (cannotBeat(b.best)) { prunedByBound++; continue; }
       if (refutable(widened)) { prunedInfeasible++; continue; }
-      heap.push(b.floor, { box: widened, upper: b.upper });
+      heap.push(b.best, { box: widened, best: b.best, worst: b.worst });
     }
   }
 

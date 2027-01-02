@@ -98,7 +98,7 @@ test('differential: generated programs behave as the shape declares', () => {
     // Every shape that generates a search owes exactly one, and a space with a
     // `layout` dimension is one of them (§1.41), as is a constrained certified
     // search (§1.43).
-    const searchShapes = ['search', 'strategy', 'enum_search', 'layout', 'certify_constrained'];
+    const searchShapes = ['search', 'strategy', 'enum_search', 'layout', 'certify_constrained', 'certify_profile_constraint'];
     assert.equal(ir.module.searches.length, searchShapes.includes(shape) ? 1 : 0);
   }
 });
@@ -145,7 +145,8 @@ test('differential: interpreter and native agree, or the native gap is stated', 
       // the configurations it returns are the proof that both decoders — and
       // both backends — agree about which position is which.
       if (shape === 'search' || shape === 'strategy' || shape === 'enum_search'
-        || shape === 'layout' || shape === 'certify_constrained') {
+        || shape === 'layout' || shape === 'certify_constrained'
+        || shape === 'certify_profile_constraint') {
         await compareSearch(seed, src, file, bin);
       } else if (shape === 'memo') {
         await compareMemo(seed, src, file, bin);

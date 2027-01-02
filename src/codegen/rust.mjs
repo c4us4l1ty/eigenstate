@@ -1576,7 +1576,10 @@ export function compileRust(ast, options = {}) {
       // place of the sampler path rather than bolted onto it.
       const certDims = space.dimensions.map((d) => d.name);
       const certDimIndex = new Map(certDims.map((n, i) => [n, i]));
-      const certHc4 = collectHc4IrPredicates(decl, constraints, certDimIndex);
+      const certProfiles = decl.profile
+        ? new Map((module.profiles.find((p) => p.name === decl.profile)?.fields ?? []).map((f) => [f.name, f.value]))
+        : null;
+      const certHc4 = collectHc4IrPredicates(decl, constraints, certDimIndex, certProfiles);
       // The record says which pass each constraint gets (docs/ESIR-v0.2.md
       // §1.48), from the same call that decides which rules are emitted.
       const certNarrowing = JSON.stringify((decl.constraints || []).map((cname, ci) => ({
@@ -1594,6 +1597,7 @@ export function compileRust(ast, options = {}) {
         profileDeclared: Boolean(decl.profile),
         objectives,
         constraints,
+        profileValues: certProfiles,
       });
       return;
     }
@@ -2743,7 +2747,7 @@ function emitCertifySearch(ctx) {
   const where = { space: space.name, dimIndex, profile: profileDeclared, label: `certify search ${idx}` };
   const iv = ivExprGen(where);
   const tri = triExprGen(where);
-  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints, dimIndex);
+  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints, dimIndex, ctx.profileValues ?? null);
 
   // Enclosures: the objective, and each constraint check (three-valued).
   L.push(`fn eig_iv_obj_${idx}(b: &Vec<EigCoord>${profParam}) -> EigIv { ${iv(objectives[0].expr)} }`);
@@ -2822,9 +2826,16 @@ function emitCertifySearch(ctx) {
     return `EigCoord::Real { lo: ${f64lit(lo)}, hi: ${f64lit(hi)} }`;
   };
   L.push(`fn eig_initial_box_${idx}() -> Vec<EigCoord> { vec![${dims.map(coord).join(', ')}] }`);
+  // `(best, worst)`, in score space (`score = sign · f`, smaller is better) —
+  // docs/ESIR-v0.2.md §1.55. `best` is what the heap is keyed by and what the
+  // pruning rule compares: a box whose *best* score cannot beat the incumbent is
+  // the only kind that may be discarded. Before §1.55 this returned
+  // `(enc.hi, enc.lo)` for a minimization and the pruning rule read
+  // `worst <= inc + tol`, which discards exactly the boxes that are entirely
+  // better than the incumbent.
   L.push(`fn eig_bounds_${idx}(b: &Vec<EigCoord>${profParam}, sign: f64) -> (f64, f64) {`);
   L.push(`    let enc = eig_iv_obj_${idx}(b${profArg});`);
-  L.push('    if sign == 1.0 { (enc.hi, enc.lo) } else { (-enc.lo, -enc.hi) }');
+  L.push('    if sign == 1.0 { (enc.lo, enc.hi) } else { (-enc.hi, -enc.lo) }');
   L.push('}');
 
   // Constraint propagation (src/certify.mjs narrowBox): bisect a dimension,
@@ -2896,9 +2907,9 @@ function emitCertifySearch(ctx) {
   L.push('            }');
   L.push('        }');
   L.push('        if !root.iter().all(|c| eig_settled(*c)) {');
-  L.push(`            let (upper, floor) = eig_bounds_${idx}(&root${profArg}, sign);`);
-  L.push('            arena.push((root.clone(), upper));');
-  L.push('            heap.push(floor, 0);');
+  L.push(`            let (best, _) = eig_bounds_${idx}(&root${profArg}, sign);`);
+  L.push('            arena.push((root.clone(), best));');
+  L.push('            heap.push(best, 0);');
   L.push('        }');
   L.push('    }');
   L.push('    while heap.size() > 0 {');
@@ -2906,13 +2917,13 @@ function emitCertifySearch(ctx) {
   L.push('        if inc_value.is_some() && eig_proven_gap(&heap, inc_value, sign) <= ' + f64lit(tolerance) + ' { break; }');
   L.push('        let node = match heap.pop() { Some(n) => n, None => break };');
   L.push('        let node_idx = node.1;');
-  L.push('        let upper = arena[node_idx].1;');
-  L.push('        if eig_cannot_beat(upper, inc_value, sign, ' + f64lit(tolerance) + ') { pruned_by_bound += 1; continue; }');
+  L.push('        let best = arena[node_idx].1;');
+  L.push('        if eig_cannot_beat(best, inc_value, sign) { pruned_by_bound += 1; continue; }');
   L.push(`        if eig_refutable_${idx}(&arena[node_idx].0${profArg}) { pruned_infeasible += 1; continue; }`);
   L.push(`        if boxes >= ${budget}usize {`);
   L.push('            exhausted = true;');
-  L.push(`            let (_, floor) = eig_bounds_${idx}(&arena[node_idx].0${profArg}, sign);`);
-  L.push('            heap.push(floor, node_idx);');
+  L.push(`            let (best, _) = eig_bounds_${idx}(&arena[node_idx].0${profArg}, sign);`);
+  L.push('            heap.push(best, node_idx);');
   L.push('            break;');
   L.push('        }');
   L.push('        let children = match eig_split_box(&arena[node_idx].0) { Some(c) => c, None => continue };');
@@ -2929,11 +2940,11 @@ function emitCertifySearch(ctx) {
   L.push('                    return (None, evaluated, 0, Vec::new(), Some(e), None);');
   L.push('                }');
   L.push('            }');
-  L.push(`            let (upper_c, floor_c) = eig_bounds_${idx}(&child${profArg}, sign);`);
-  L.push('            if eig_cannot_beat(upper_c, incumbent.as_ref().map(|(_, v)| *v), sign, ' + f64lit(tolerance) + ') { pruned_by_bound += 1; continue; }');
+  L.push(`            let (best_c, _) = eig_bounds_${idx}(&child${profArg}, sign);`);
+  L.push('            if eig_cannot_beat(best_c, incumbent.as_ref().map(|(_, v)| *v), sign) { pruned_by_bound += 1; continue; }');
   L.push(`            if eig_refutable_${idx}(&child${profArg}) { pruned_infeasible += 1; continue; }`);
-  L.push('            arena.push((child.clone(), upper_c));');
-  L.push('            heap.push(floor_c, arena.len() - 1);');
+  L.push('            arena.push((child.clone(), best_c));');
+  L.push('            heap.push(best_c, arena.len() - 1);');
   L.push('        }');
   L.push('    }');
   L.push('    let gap = eig_proven_gap(&heap, incumbent.as_ref().map(|(_, v)| *v), sign);');
@@ -2967,8 +2978,10 @@ function certifyHelpers() {
     '    let g = sign * inc - best;',
     '    if g > 0.0 { g } else { 0.0 }',
     '}',
-    'fn eig_cannot_beat(upper: f64, inc: Option<f64>, sign: f64, tol: f64) -> bool {',
-    '    match inc { None => false, Some(v) => upper.is_finite() && upper <= sign * v + tol }',
+    // Exact pruning, tolerance-free: the tolerance is the stopping rule in the
+    // main loop, never a reason to discard a box (docs/ESIR-v0.2.md §1.55).
+    'fn eig_cannot_beat(best: f64, inc: Option<f64>, sign: f64) -> bool {',
+    '    match inc { None => false, Some(v) => best.is_finite() && best >= sign * v }',
     '}',
   ];
 }

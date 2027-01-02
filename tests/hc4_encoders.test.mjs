@@ -33,16 +33,23 @@ const SPACE = 'space probe { x: real in [0.0, 1.0]  y: real in [0.0, 2.0]  n: in
 const DIMS = [{ name: 'x' }, { name: 'y' }, { name: 'n' }];
 const DIM_INDEX = new Map(DIMS.map((d, i) => [d.name, i]));
 
-/** Both encodings of one predicate body, from one parsed+checked program. */
-function encodeBoth(body) {
-  const src = `${SPACE}\nconstraint probe { ${body} }\neigenstate { space probe minimize cfg.x as err strategy grid mode one }`;
+/**
+ * Both encodings of one predicate body, from one parsed+checked program.
+ *
+ * `profileValues` is the fold §1.50 added: a profile field is a compile-time
+ * constant, so both encoders are handed its value and both must see a number.
+ */
+function encodeBoth(body, profileValues = null) {
+  const prelude = profileValues ? 'profile p { alpha: real = 0.5  k: int = 3 }\n' : '';
+  const clause = profileValues ? ' profile p' : '';
+  const src = `${prelude}${SPACE}\nconstraint probe { ${body} }\neigenstate { space probe${clause} minimize cfg.x as err strategy grid mode one }`;
   const ast = parse(src);
   checkProgram(ast);
   const constraint = ast.decls.find((d) => d.kind === 'Constraint');
-  const fromAst = encodeAstPredicate(constraint.body[0], DIMS);
+  const fromAst = encodeAstPredicate(constraint.body[0], DIMS, profileValues);
   const ir = buildEsir(ast);
   const irPred = ir.module.constraints.find((c) => c.name === 'probe')?.predicates?.[0] ?? null;
-  const fromIr = irPred ? encodeHc4IrPredicate(irPred, DIM_INDEX) : null;
+  const fromIr = irPred ? encodeHc4IrPredicate(irPred, DIM_INDEX, profileValues) : null;
   return { fromAst, fromIr, body };
 }
 
@@ -81,6 +88,36 @@ test('hc4 encoders: the interpreter and the compiled backends accept the same pr
   }
   t.diagnostic(`predicate family: ${accepted} accepted by both encoders, ${rejected} rejected by both`);
   assert.ok(accepted >= 16 && rejected >= 8, 'the family must exercise both answers');
+});
+
+test('hc4 encoders: a profile read is the constant it holds, in both encoders', async (t) => {
+  const values = new Map([['alpha', 0.5], ['k', 3]]);
+  // Each pair is the same predicate twice: through the profile, and with the
+  // literal a reader would have written (docs/ESIR-v0.2.md §1.50). Both
+  // encoders must accept both spellings and produce the *same* node table —
+  // otherwise the record's method list would depend on how the constant was
+  // spelled, which is exactly the divergence the field is meant to expose.
+  const PAIRS = [
+    ['profile.alpha * (cfg.x + cfg.y) >= 0.6', '0.5 * (cfg.x + cfg.y) >= 0.6'],
+    ['cfg.x / profile.alpha <= 1.0', 'cfg.x / 0.5 <= 1.0'],
+    ['cfg.n == profile.k', 'cfg.n == 3'],
+    ['-(profile.alpha - cfg.x) <= 0.25', '-(0.5 - cfg.x) <= 0.25'],
+  ];
+  for (const [viaProfile, viaLiteral] of PAIRS) {
+    const a = encodeBoth(viaProfile, values);
+    const b = encodeBoth(viaLiteral);
+    assert.equal(a.fromAst === null, a.fromIr === null, `the encoders disagree about '${viaProfile}'`);
+    assert.ok(a.fromAst, `the encoder rejected '${viaProfile}'`);
+    assert.deepEqual(a.fromIr.nodes, a.fromAst.nodes, `the node tables differ for '${viaProfile}'`);
+    assert.deepEqual(a.fromAst.nodes, b.fromAst.nodes,
+      `'${viaProfile}' and '${viaLiteral}' encode to different trees`);
+  }
+  // And a profile field with no value in hand is still rejected by both, so a
+  // caller that forgets the fold gets a refusal rather than a wrong number.
+  const unbound = encodeBoth('profile.alpha * cfg.x >= 0.6');
+  assert.equal(unbound.fromAst, null);
+  assert.equal(unbound.fromIr, null);
+  t.diagnostic(`profile fold: ${PAIRS.length} pairs identical, unbound profile refused by both`);
 });
 
 test('hc4 encoders: a generated sweep over the arithmetic subset and its edges', async (t) => {

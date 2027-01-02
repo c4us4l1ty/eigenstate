@@ -37,6 +37,9 @@ export const EFFECT_VARIANTS = ['observe', 'fit', 'all'];
 export const SHAPES = [
   'arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo',
   'search', 'strategy', 'enum_search', 'effects', 'refused', 'arrays', 'store',
+  // Certified searches whose constraint reads a profile, divides, or runs out of
+  // budget before finding a point (docs/ESIR-v0.2.md §1.46–§1.50).
+  'certify_profile_constraint',
   // Array slice 2 (aggregate element types and value semantics). The seed->shape
   // mapping is `seed % SHAPES.length`, so appending shapes re-maps seeds; each
   // generated program names the shape it actually produced, and `--fuzz` moves
@@ -108,6 +111,7 @@ export function generate(seed) {
     case 'memo': return generateMemo(rnd, pick, int, seed);
     case 'strategy': return generateStrategy(rnd, pick, int, seed);
     case 'certify_constrained': return generateCertifyConstrained(rnd, pick, int, seed);
+    case 'certify_profile_constraint': return generateCertifyProfileConstraint(rnd, pick, int, seed);
     case 'enum_search': return generateEnumSearch(rnd, pick, int, seed);
     case 'effects': return generateEffects(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
@@ -721,6 +725,32 @@ fn main {
     print "c"
 }
 `,
+  };
+}
+
+/**
+ * A certified search whose constraint is written in terms of a profile, or as a
+ * quotient, or under a budget too small to close — the three shapes §1.46–§1.50
+ * added (docs/ESIR-v0.2.md). The record carries a `narrowing` list, so a backend
+ * that folded the profile differently, or enumerated the wrong constraint as
+ * invertible, differs here before any number is compared.
+ */
+function generateCertifyProfileConstraint(rnd, pick, int, seed) {
+  const variant = pick(['profile', 'quotient', 'squeezed', 'foldable_and_not']);
+  const alpha = pick(['0.5', '0.25', '0.75']);
+  const space = 'space s {\n  x: real in [0.0, 1.0]\n  y: real in [0.0, 1.0]\n}';
+  const body = {
+    profile: `profile p {\n  alpha: real = ${alpha}\n}\n${space}\nconstraint c {\n  profile.alpha * (cfg.x + cfg.y) >= 0.6\n}`,
+    quotient: `${space}\nconstraint c {\n  cfg.x / (cfg.y + 1.0) <= 0.5\n}`,
+    squeezed: `${space}\nconstraint c {\n  cfg.x + cfg.y >= 0.6 && cfg.x + cfg.y <= 0.65\n}`,
+    foldable_and_not: `profile p {\n  alpha: real = ${alpha}\n}\n${space}\nconstraint c {\n  profile.alpha * cfg.x >= 0.3\n}\nconstraint d {\n  sin(cfg.y) >= 0.0\n}`,
+  }[variant];
+  const profileClause = variant === 'profile' || variant === 'foldable_and_not' ? ' profile p' : '';
+  const subject = variant === 'foldable_and_not' ? '[c, d]' : '[c]';
+  const budget = variant === 'squeezed' ? ' 1' : ' 400';
+  return {
+    shape: 'certify_profile_constraint',
+    src: `${header(seed, `certify_profile_constraint: ${variant}`)}${body}\neigenstate {\n    space s${profileClause}\n    subject to ${subject}\n    minimize (cfg.x - 0.7) * (cfg.x - 0.7) + (cfg.y - 0.4) * (cfg.y - 0.4) as err\n    strategy certify 0.01${budget}\n    mode one\n}\nfn main {\n    print "c"\n}\n`,
   };
 }
 
