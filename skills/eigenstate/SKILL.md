@@ -246,6 +246,9 @@ Offset units (`degC`) do not exist; there is no conversion function to call.
 | `subsample k` | `best_of_k_sampled_points`, without materialising the space |
 | `certify <tol> [budget]` | `certified_optimal_within_tolerance`, or an honest `certified_gap` |
 
+An unknown `--flag` is refused by name with the available list (and a suggestion
+within two edits), exit status 2 — never ignored (`docs/ESIR-v0.2.md` §1.67).
+
 `certify` is interval branch and bound over the whole space, and **all three
 engines run it**: the generated Rust and C carry their own outward-rounded
 intervals, box splitting, heap and stopping rule, and

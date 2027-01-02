@@ -395,3 +395,102 @@ test('known optima: a disjunctive space is certified against a dense grid (§1.6
   assert.ok(value - best <= c.gap + 1e-12,
     `the gap ${c.gap} does not cover the ${value - best} the grid found`);
 });
+
+// ---- §1.68: three dimensions, where the vertex is a plane intersection -------
+//
+// Every closed form above lives in two dimensions. A third dimension changes the
+// arithmetic the search does per box (three enclosure axes instead of two, three
+// candidate halves), and it is where an index- or order-dependent bug hides: the
+// split loop, the sample pattern and the narrowing pass all iterate dimensions.
+// The oracle is the same idea, one order up — a linear objective over a polytope
+// attains its optimum at a vertex, and a vertex in three dimensions is the
+// intersection of three boundary planes.
+
+function solve3(rows) {
+  // Gaussian elimination on a 3×4 augmented matrix; `null` when singular.
+  const a = rows.map((r) => r.slice());
+  for (let i = 0; i < 3; i += 1) {
+    let pivot = i;
+    for (let j = i + 1; j < 3; j += 1) if (Math.abs(a[j][i]) > Math.abs(a[pivot][i])) pivot = j;
+    if (Math.abs(a[pivot][i]) < 1e-12) return null;
+    [a[i], a[pivot]] = [a[pivot], a[i]];
+    for (let j = 0; j < 3; j += 1) {
+      if (j === i) continue;
+      const f = a[j][i] / a[i][i];
+      for (let k = i; k < 4; k += 1) a[j][k] -= f * a[i][k];
+    }
+  }
+  return [a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]];
+}
+
+function polyhedronVertices(lo, hi, halfPlanes) {
+  const planes = [];
+  for (let d = 0; d < 3; d += 1) {
+    for (const v of [lo[d], hi[d]]) {
+      const a = [0, 0, 0];
+      a[d] = 1;
+      planes.push({ a, b: v });
+    }
+  }
+  for (const hp of halfPlanes) planes.push({ a: hp.a, b: hp.b });
+  const inside = (x) => {
+    for (let d = 0; d < 3; d += 1) if (x[d] < lo[d] - 1e-9 || x[d] > hi[d] + 1e-9) return false;
+    for (const hp of halfPlanes) {
+      const v = hp.a[0] * x[0] + hp.a[1] * x[1] + hp.a[2] * x[2];
+      if (hp.le ? v > hp.b + 1e-9 : v < hp.b - 1e-9) return false;
+    }
+    return true;
+  };
+  const out = [];
+  for (let i = 0; i < planes.length; i += 1) {
+    for (let j = i + 1; j < planes.length; j += 1) {
+      for (let k = j + 1; k < planes.length; k += 1) {
+        const x = solve3([
+          [...planes[i].a, planes[i].b],
+          [...planes[j].a, planes[j].b],
+          [...planes[k].a, planes[k].b],
+        ]);
+        if (x && inside(x)) out.push(x);
+      }
+    }
+  }
+  return out;
+}
+
+const THREE_D = {
+  'a linear cost over a wedge': {
+    src: `
+      space s { a: real in [0.0, 1.0]  b: real in [0.0, 1.0]  c: real in [0.0, 1.0] }
+      constraint wedge { cfg.a + cfg.b + cfg.c >= 1.0 }
+      eigenstate { space s subject to [wedge] minimize 1.0 * cfg.a + 2.0 * cfg.b + 5.0 * cfg.c as score strategy certify 0.0001 mode one }`,
+    lo: [0, 0, 0], hi: [1, 1, 1], halfPlanes: [{ a: [1, 1, 1], b: 1, le: false }], cost: [1, 2, 5], maximize: false,
+  },
+  'a maximum on a simplex face': {
+    src: `
+      space s { a: real in [0.0, 1.0]  b: real in [0.0, 1.0]  c: real in [0.0, 1.0] }
+      constraint cap { cfg.a + cfg.b + cfg.c <= 1.0 }
+      eigenstate { space s subject to [cap] maximize cfg.c as score strategy certify 0.0001 mode one }`,
+    lo: [0, 0, 0], hi: [1, 1, 1], halfPlanes: [{ a: [1, 1, 1], b: 1, le: true }], cost: [0, 0, 1], maximize: true,
+  },
+};
+
+test('known optima: three dimensions agree with a plane-intersection oracle (§1.68)', async () => {
+  for (const [name, c] of Object.entries(THREE_D)) {
+    const sign = c.maximize ? -1 : 1;
+    const vertices = polyhedronVertices(c.lo, c.hi, c.halfPlanes);
+    assert.ok(vertices.length > 0, `${name}: the oracle found no vertex`);
+    const oracle = sign * Math.min(...vertices.map((x) => sign * (c.cost[0] * x[0] + c.cost[1] * x[1] + c.cost[2] * x[2])));
+    const ast = parse(c.src);
+    assert.deepEqual(checkProgram(ast).errors, [], name);
+    const report = await evaluateProgram(ast, { resolution: 16 });
+    assert.deepEqual(report.errors, [], name);
+    const es = report.eigenstates[0];
+    assert.equal(es.certified.status, 'certified_optimal', name);
+    assert.equal(es.certified.direction, c.maximize ? 'maximize' : 'minimize', name);
+    const value = es.eigenstates[0].objective;
+    assert.ok(Math.abs(value - oracle) <= 0.0001,
+      `${name}: returned ${value}, the planes say ${oracle}`);
+    assert.ok(Math.abs(value - oracle) <= es.certified.gap + 1e-12,
+      `${name}: gap ${es.certified.gap} does not cover the ${Math.abs(value - oracle)} error`);
+  }
+});

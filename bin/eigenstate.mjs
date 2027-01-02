@@ -168,9 +168,62 @@ cleanup (preserved in git history). This CLI speaks only the general v0.2
 grammar and refuses v0.1 files by name, pointing at docs/SYNTAX-v0.2.md.`);
 }
 
+// Every flag the CLI knows. An argument that starts with `--` and is not in this
+// list is **refused by name** (docs/ESIR-v0.2.md §1.67): it used to fall through
+// to the file list, so `run f.es --certify-split bound` ran the program and
+// silently ignored the option a user believed they had set. Silently ignoring an
+// option is the same failure as silently guessing one.
+const KNOWN_FLAGS = Object.freeze([
+  '--resolution', '--runs', '--energy', '--idle-ms', '--profile', '--json', '--quiet',
+  '--support', '--effects', '--execute', '--backend', '--evidence', '--emit-c', '--out',
+  '--emit-rust', '--cache', '--store', '--promotion', '--witness-verifier', '--by',
+  '--reason', '--no-constraint-reuse', '--constraint-reuse', '--no-node-memo', '--node-memo',
+]);
+
+/** The known flag closest to `flag`, when one is close enough to be a typo. */
+function nearestFlag(flag) {
+  const distance = (a, b) => {
+    const rows = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 0; j <= b.length; j += 1) rows[0][j] = j;
+    for (let i = 1; i <= a.length; i += 1) {
+      for (let j = 1; j <= b.length; j += 1) {
+        rows[i][j] = Math.min(
+          rows[i - 1][j] + 1,
+          rows[i][j - 1] + 1,
+          rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        );
+      }
+    }
+    return rows[a.length][b.length];
+  };
+  let best = null;
+  let bestDistance = Infinity;
+  for (const known of KNOWN_FLAGS) {
+    const d = distance(flag, known);
+    if (d < bestDistance) { bestDistance = d; best = known; }
+  }
+  // Two edits on a flag name is a typo; further away is a different word.
+  return bestDistance <= 2 ? best : null;
+}
+
+/**
+ * Refuse every unknown `--flag` before the command does anything (ESIR §1.67).
+ * Returns true when it wrote a refusal, so callers exit without side effects.
+ */
+function refuseUnknownFlags(flags) {
+  if (!flags.unknown || flags.unknown.length === 0) return false;
+  for (const flag of flags.unknown) {
+    const guess = nearestFlag(flag);
+    console.error(`unknown option '${flag}'${guess ? ` — did you mean '${guess}'?` : ''}`);
+  }
+  console.error(`available: ${KNOWN_FLAGS.join(', ')}`);
+  return true;
+}
+
 function parseFlags(args) {
   const flags = {};
   const files = [];
+  const unknownFlags = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--resolution') { flags.resolution = Number(args[++i]); }
@@ -198,6 +251,7 @@ function parseFlags(args) {
     else if (a === '--constraint-reuse') { flags.constraintReuse = true; }
     else if (a === '--no-node-memo') { flags.nodeMemo = false; }
     else if (a === '--node-memo') { flags.nodeMemo = true; }
+    else if (a.startsWith('--')) unknownFlags.push(a);
     else files.push(a);
   }
   if (flags.resolution !== undefined && (!Number.isFinite(flags.resolution) || flags.resolution < 1)) {
@@ -208,6 +262,7 @@ function parseFlags(args) {
     console.error(`Invalid --runs value: ${flags.runs}`);
     process.exit(1);
   }
+  flags.unknown = unknownFlags;
   return { flags, files };
 }
 
@@ -290,6 +345,7 @@ function enforceCheck(ast, file) {
 
 async function runCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('run: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
   let report;
@@ -325,6 +381,7 @@ async function runCmd(args) {
 
 async function checkCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('check: missing <file.es>'); process.exit(1); }
   const file = files[0];
   const read = readProgram(file);
@@ -491,6 +548,7 @@ function statusForDecl(ir, d) {
 
 async function esirCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   // F6: the classification is data (src/effects.mjs), so the table is a thing
   // you can read without a program — which is what makes "every construct has a
   // disposition" inspectable rather than a claim in a comment.
@@ -542,6 +600,7 @@ function supportMatrixCmd() {
 
 async function lineageCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('lineage: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
   const lineage = buildLineage(ast);
@@ -612,6 +671,7 @@ function printPromotionResult(result, flags) {
 
 async function candidateCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('candidate: missing <file.json>'); process.exit(1); }
   const dir = promotionDirectory(flags);
   try {
@@ -625,6 +685,7 @@ async function candidateCmd(args) {
 
 async function promoteCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('promote: missing <file.json>'); process.exit(1); }
   const dir = promotionDirectory(flags);
   try {
@@ -648,6 +709,7 @@ async function promoteCmd(args) {
 
 async function rollbackCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('rollback: missing <candidate-id>'); process.exit(1); }
   const dir = promotionDirectory(flags);
   try {
@@ -665,6 +727,7 @@ async function rollbackCmd(args) {
 
 async function verifyCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   const dir = flags.promotion || files[0] || flags.store;
   if (!dir) { console.error('verify: missing <promotion-dir>'); process.exit(1); }
   try {
@@ -705,6 +768,7 @@ async function verifyCmd(args) {
 
 async function solveCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('solve: missing <file.es>'); process.exit(1); }
   const ast = enforceCheck(loadProgram(files[0]), files[0]);
   let report;
@@ -796,6 +860,7 @@ async function solveCmd(args) {
 
 async function measureCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('measure: missing <file.es>'); process.exit(1); }
   let descriptor;
   try { descriptor = backendByName(flags.backend); }
@@ -873,6 +938,7 @@ async function measureCmd(args) {
 
 async function compileCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) { console.error('compile: missing <file.es>'); process.exit(1); }
   // The node-level memo (src/node-memo.mjs) is an interpreter mechanism: a
   // compiled search evaluates each expression node once because the code is
@@ -984,6 +1050,7 @@ async function compileCmd(args) {
  */
 function ontologyCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   if (!files[0]) {
     const described = describeOntology();
     if (flags.json) {
@@ -1129,6 +1196,7 @@ async function doctorCmd(args) {
 
 function guideCmd(args) {
   const { flags, files } = parseFlags(args);
+  if (refuseUnknownFlags(flags)) process.exit(2);
   const name = files[0];
   if (!name) {
     if (flags.json) {

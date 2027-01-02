@@ -425,6 +425,10 @@ export async function evaluateProgram(ast, options = {}) {
           constraintReuse: options.constraintReuse,
           nodeMemo: options.nodeMemo,
           excludeBoxes: narrowed ? options.excludeBoxes : undefined,
+          // §1.66: the axis rule is the search's, and the alternative is a
+          // measured negative result rather than a feature — forwarded so a
+          // benchmark can measure it, never chosen by the CLI or a backend.
+          certifySplit: options.certifySplit,
         });
         cache.store({ key: cacheKey, search: search.id, parts, result: res });
         const reported = { ...res, cache: { status: 'computed', key: cacheKey, reason: found.reason } };
@@ -438,6 +442,7 @@ export async function evaluateProgram(ast, options = {}) {
         resolution,
         source: options.source ?? null,
         lineage: evidence,
+        certifySplit: options.certifySplit,
         constraintReuse: options.constraintReuse,
         nodeMemo: options.nodeMemo,
         excludeBoxes: narrowed ? options.excludeBoxes : undefined,
