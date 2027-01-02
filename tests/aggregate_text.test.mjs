@@ -25,8 +25,8 @@
 //      refused, is not.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -244,5 +244,40 @@ test('aggregate text: what print still refuses is a call with no value', () => {
   ]) {
     const report = checkProgram(parse(src));
     assert.deepEqual(report.errors, [], `${src}\n${JSON.stringify(report.diagnostics)}`);
+  }
+});
+
+test('§1.80 a string literal is the bytes it names, and an unknown escape is refused', () => {
+  // Before this, an escape the lexer did not implement lost its backslash in
+  // silence: a Windows path printed without its separator, `\u00e9` printed as
+  // `u00e9` — while docs/ESIR-v0.2.md advertised `\u{…}`. A string literal is the
+  // one place a compiler can rewrite the user's bytes without any number moving.
+  const B = String.fromCharCode(92);
+  const cp = (n) => `${B}u{${n.toString(16).toUpperCase()}}`;
+  const dir = mkdtempSync(join(tmpdir(), 'es-text-'));
+  const file = join(dir, 'text.es');
+  const cli = join(import.meta.dirname, '..', 'bin', 'eigenstate.mjs');
+  const runQuiet = (src) => {
+    writeFileSync(file, src);
+    return spawnSync(process.execPath, [cli, 'run', file, '--quiet'], { encoding: 'utf8' });
+  };
+  try {
+    const ok = runQuiet(`fn main {
+  print "tab:[${B}t] cr:[${B}r] quote:[${B}"] slash:[${B}${B}]"
+  print "${cp(0xe9)} ${cp(0x1f600)} ${B}u0048"
+}
+`);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, `tab:[\t] cr:[\r] quote:["] slash:[${B}]\n\u00e9 \u{1F600} H\n`);
+
+    // Unknown escapes are refused, by name, at the escape — not eaten.
+    for (const bad of [`"C:${B}path"`, `"${B}q"`, `"${B}x41"`, `"${B}u12"`, `"${B}u{110000}"`, `"${B}u{}"`, `"${B}u{12"`, `"${B}u{zz}"`]) {
+      const refused = runQuiet(`fn main {\n  print ${bad}\n}\n`);
+      assert.equal(refused.status, 1, `${bad} must be refused: ${refused.stdout}`);
+      assert.match(refused.stderr, /ES0100/);
+      assert.match(refused.stderr, /escape|hex digits|code point/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

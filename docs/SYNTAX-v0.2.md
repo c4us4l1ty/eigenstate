@@ -56,6 +56,8 @@ expression statements, plus `admit`/`refuse` (lowered in every engine, §4.11),
 `observe`/`fit`/`provide` (record-only: the interpreter executes and
 records them, both compiled backends refuse them by name, §4.13).
 
+String literals: double-quoted, with exactly these escapes: `\n` (newline), `\t` (tab), `\r` (carriage return), `\"` (a double quote), `\\` (a backslash), `\uXXXX` (a code point in four hex digits) and `\u{…}` (one to six hex digits, up to `U+10FFFF`). Any other escape is refused by name — writing a Windows path with `\p` is `ES0100` naming the escape, not the string with the backslash quietly missing — because a literal that is silently rewritten is the hardest kind of change to notice (docs/ESIR-v0.2.md §1.80). A literal may hold any character that is not a quote or a backslash, including non-ASCII text.
+
 Expressions: numeric/string/bool literals, identifiers, field access,
 record literals (§2), calls, unary `-`/`!`, and binary
 `|| && == != < > <= >= + - * / %` with conventional precedence. `PI` is a

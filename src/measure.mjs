@@ -6,7 +6,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  existsSync, mkdtempSync, readFileSync, rmSync, statSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -210,7 +210,13 @@ export function runMeasured(binary, options = {}) {
 function strippedCopy(binary, options = {}) {
   if (process.platform !== 'linux') return { path: null, method: 'strip is only attempted on Linux' };
   const parent = options.directory ? resolve(options.directory) : tmpdir();
-  const dir = mkdtempSync(join(parent, 'es-strip-'));
+  // A fresh `es-strip-XXXXXX` per run inside the workspace was two bugs at once:
+  // every measurement of the same program left another directory behind, and the
+  // footprint record pointed at a path that changed between runs, so two records
+  // of the same program could not be compared (§1.81). The stripped copy is a
+  // measurement artifact, not evidence: one stable path, overwritten.
+  const dir = options.directory ? join(parent, 'stripped') : mkdtempSync(join(parent, 'es-strip-'));
+  mkdirSync(dir, { recursive: true });
   const path = join(dir, 'executable.stripped');
   const result = spawnSync('strip', ['--strip-all', '-o', path, binary], { encoding: 'utf8' });
   if (result.status !== 0 || !existsSync(path)) {

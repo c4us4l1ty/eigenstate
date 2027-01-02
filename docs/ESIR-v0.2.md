@@ -4134,6 +4134,64 @@ hunt exists because a reader's input is hostile by default, and a scale hunt
 because a compiler that answers a hard program with a traceback has failed in the
 way that costs the caller the most time.
 
+### 1.80 A string literal is the bytes it names
+
+The lexer implemented five escapes (`n`, `t`, `r`, `"`, `\\`) and, for anything
+else, appended the character and dropped the backslash. So a Windows path lost its
+separators — writing `"C:\path"` printed `C:path` — and `"\u00e9"` printed
+`u00e9`, while the surface table in this document advertised `\u{…}`. A string
+literal is the one place a compiler can rewrite the user's bytes without any
+number moving, so the failure is invisible in every test that compares results.
+
+| literal | before | now |
+| --- | --- | --- |
+| `"C:\path"` | `C:path` (backslash eaten) | `ES0100`: unknown escape, naming it |
+| `"\u00e9"` | `u00e9` | `é` |
+| `"\u{1F600}"` | `u{1F600}` | 😀 |
+| `"\u0048"` | `u0048` | `H` |
+| `"\u12"`, `"\u{}"`, `"\u{110000}"`, `"\u{zz}"`, unterminated `"\u{12"` | `u12`, `u{}`, `u{110000}`, `u{zz}`, `u{12` | refused by name: four hex digits, 1–6 hex digits, `U+10FFFF`, not hex, unterminated |
+| `"\t"`, `"\r"`, `"\\""` | tab, CR, quote (already correct) | unchanged |
+
+`\uXXXX` and `\u{…}` are implemented rather than removed from the table because
+the table is the promise and printing text is not an optimisation: the escapes are
+the only way to put a code point in a literal that the source file cannot hold
+directly. The refusal is the other half — an escape the language does not define
+is `ES0100` at its position, with the supported set in the message, so a caller
+gets a byte it did not intend only by asking for it.
+
+`tests/aggregate_text.test.mjs` pins fourteen well-formed literals (through
+`run --quiet`, comparing bytes) and eight refusals — including an unterminated
+`\u{12`, which an earlier draft of the fix reported by scanning to the next `}` in
+the file and naming the swallowed source as the code point, and `hunt/text_hunt.mjs`
+compares the interpreter's bytes with the compiled binary's for the same literal:
+a text bug in an emitter would otherwise be a bug only half the engines have.
+
+### 1.81 One measurement, one workspace
+
+`measure --out <dir>` was honoured for the binary and not for the stripped copy
+the footprint is measured on: `strippedCopy` made a fresh `es-strip-XXXXXX`
+directory inside the workspace on every run and never removed it.
+
+| `measure … --out /tmp/same` twice | before | now |
+| --- | --- | --- |
+| workspace contents | `eigenstate-rust-default`, `es-strip-dyc72j`, `es-strip-qPYpUL` | `eigenstate-rust-default`, `stripped` |
+| `footprint.executable` | a different path each run | `/tmp/same/stripped/executable.stripped` |
+| `footprint` (two runs, same workspace) | unequal — the record named a path that moved | equal |
+
+Timings are noisy by nature and the footprint is not: the same program built the
+same way occupies the same bytes. A record whose artifact paths change between
+runs cannot be compared with itself, and a workspace that grows a directory per
+measurement is a leak with a schema. `hunt/measure_hunt.mjs` now holds all three
+claims: two runs into one workspace produce an identical footprint with no growth,
+`--runs N` changes only the sample count, and every path the record names exists.
+
+### 1.82 Two more hunts: text and measurement
+
+| hunt | what it holds to what | coverage | problems |
+| --- | --- | --- | --- |
+| `text_hunt.mjs` | fourteen well-formed literals against the text they name, eight escapes that must be refused, and the interpreter's bytes against the compiled binary's | 22 cases + 1 engine comparison | 1 (§1.80) |
+| `measure_hunt.mjs` | footprint reproducibility across two runs in one workspace, workspace growth, `--runs N`, the median against its own samples, and that a record without `--energy` carries no joules | 3 groups, 6 programs measured | 1 (§1.81) |
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -4194,14 +4252,14 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 952 tests, native parity included
+npm test                                  # 953 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run measure:certify-cost                                        # what a tolerance buys, and what it costs (§1.62)
 npm run measure:split-rule                                          # the axis rule, measured (§1.66)
-npm run hunt                                                        # the seventeen bug hunts, with their seed counts (§1.72, §1.75, §1.79)
+npm run hunt                                                        # the nineteen bug hunts, with their seed counts (§1.72, §1.75, §1.79, §1.82)
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -4217,7 +4275,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **952/952 tests**, 200 fuzz
+Measured on this machine at the time of writing: **953/953 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

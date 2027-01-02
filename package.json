@@ -35,7 +35,7 @@
     "evolution:structural": "node bench/evolution_structural.mjs",
     "evolution:l3": "node bench/evolution_l3.mjs",
     "evolution:l3-exit": "node bench/evolution_l3_exit.mjs",
-    "hunt": "node hunt/certify_hunt.mjs && node hunt/nonlinear_hunt.mjs && node hunt/compiled_hunt.mjs && node hunt/cli_hunt.mjs && node hunt/cache_hunt.mjs && node hunt/reuse_hunt.mjs && node hunt/fuzz_hunt.mjs && node hunt/docs_hunt.mjs && node hunt/int_hunt.mjs && node hunt/units_hunt.mjs && node hunt/compiled_units_hunt.mjs && node hunt/digest_hunt.mjs && node hunt/overflow_hunt.mjs && node hunt/surface_parity_hunt.mjs && node hunt/support_hunt.mjs && node hunt/artifact_hunt.mjs && node hunt/scale_hunt.mjs"
+    "hunt": "node hunt/certify_hunt.mjs && node hunt/nonlinear_hunt.mjs && node hunt/compiled_hunt.mjs && node hunt/cli_hunt.mjs && node hunt/cache_hunt.mjs && node hunt/reuse_hunt.mjs && node hunt/fuzz_hunt.mjs && node hunt/docs_hunt.mjs && node hunt/int_hunt.mjs && node hunt/units_hunt.mjs && node hunt/compiled_units_hunt.mjs && node hunt/digest_hunt.mjs && node hunt/overflow_hunt.mjs && node hunt/surface_parity_hunt.mjs && node hunt/support_hunt.mjs && node hunt/artifact_hunt.mjs && node hunt/scale_hunt.mjs && node hunt/text_hunt.mjs && node hunt/measure_hunt.mjs"
   },
   "engines": {
     "node": ">=18"

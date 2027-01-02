@@ -117,12 +117,59 @@ export function tokenize(src) {
     if (c === '"') {
       let j = i + 1;
       let out = '';
+      const failString = (why) => {
+        throw new Error(`Lexer: ${why} at line ${lineAt(j)} (position ${j})`);
+      };
       while (j < n && src[j] !== '"') {
         if (src[j] === '\\') {
           const nx = src[j + 1];
           const map = { n: '\n', t: '\t', r: '\r', '"': '"', '\\': '\\' };
-          out += map[nx] ?? nx;
-          j += 2;
+          // An escape the language does not define used to lose its backslash
+          // silently: `"C:\path"` became `"C:path"` and `"\u00e9"` became
+          // `"u00e9"`, while docs/ESIR-v0.2.md advertised `\u{…}` (§1.80). A
+          // string literal is the one place where a quiet rewrite is hardest to
+          // notice, so an unknown escape is refused and the two unicode forms the
+          // documentation advertises are implemented.
+          if (nx === 'u') {
+            if (src[j + 2] === '{') {
+              const BS = String.fromCharCode(92);
+              // Read only the digits that are there: scanning to the next `}` in
+              // the file would swallow the closing quote of the literal and report
+              // the swallowed source as if it were the code point.
+              let k = j + 3;
+              while (k < n && k < j + 9 && /[0-9a-fA-F]/.test(src[k])) k += 1;
+              const hex = src.slice(j + 3, k);
+              if (src[k] !== '}') {
+                if (hex === '') failString(`${BS}u{…} needs 1 to 6 hex digits (got '${src[k] ?? ''}')`);
+                failString(`unterminated ${BS}u{…} escape: expected '}' after '${hex}'`);
+              }
+              if (hex === '') failString(`empty ${BS}u{…} escape: write 1 to 6 hex digits`);
+              const code = parseInt(hex, 16);
+              if (code > 0x10ffff) failString(`code point U+${hex.toUpperCase()} is beyond U+10FFFF`);
+              out += String.fromCodePoint(code);
+              j = k + 1;
+            } else {
+              const raw = src.slice(j + 2, j + 6);
+              const hex = raw.split('"')[0]; // do not read past the closing quote
+              if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+                const BS = String.fromCharCode(92);
+                failString(`${BS}u needs four hex digits` + (hex === '' ? '' : ` (got '${hex}')`)
+                  + `; write ${BS}u{…} for a longer code point`);
+              }
+              out += String.fromCodePoint(parseInt(hex, 16));
+              j += 6;
+            }
+          } else if (Object.prototype.hasOwnProperty.call(map, nx)) {
+            out += map[nx];
+            j += 2;
+          } else {
+            // Spelled with String.fromCharCode(92) so this message cannot be
+            // mangled by the escaping it is describing.
+            const BACKSLASH = String.fromCharCode(92);
+            const supported = ['n', 't', 'r', '"', BACKSLASH, 'uXXXX', 'u{…}']
+              .map((e) => BACKSLASH + e).join(' ');
+            failString(`unknown escape '${BACKSLASH}${nx ?? ''}' in a string literal (supported: ${supported})`);
+          }
         } else {
           out += src[j];
           j++;
