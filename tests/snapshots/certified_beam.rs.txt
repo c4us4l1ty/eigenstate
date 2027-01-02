@@ -577,19 +577,23 @@ fn eig_bounds_0(b: &Vec<EigCoord>, sign: f64) -> (f64, f64) {
 }
 fn eig_narrow_0(b: &Vec<EigCoord>, narrowed: &mut usize, revised: &mut usize) -> Option<Vec<EigCoord>> {
     let mut cur = b.clone();
-    if !eig_hc4_0(&mut cur, revised) { return None; }
+    let mut rev_local: usize = 0;
+    let mut narrow_local: usize = 0;
+    if !eig_hc4_0(&mut cur, &mut rev_local) { return None; }
     for i in 0..cur.len() {
         for _ in 0..6usize {
             let parts = match eig_split_at(&cur, i) { Some(p) => p, None => break };
             let (left, right) = parts;
             if eig_refutable_0(&left) {
                 if eig_refutable_0(&right) { return None; }
-                cur = right; *narrowed += 1; continue;
+                cur = right; narrow_local += 1; continue;
             }
-            if eig_refutable_0(&right) { cur = left; *narrowed += 1; continue; }
+            if eig_refutable_0(&right) { cur = left; narrow_local += 1; continue; }
             break;
         }
     }
+    *narrowed += narrow_local;
+    *revised += rev_local;
     Some(cur)
 }
 fn eig_search_0() -> (Option<usize>, usize, usize, Vec<(EigSpace_beam, [f64; 1])>, Option<String>, Option<EigCert>) {

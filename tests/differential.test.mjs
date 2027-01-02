@@ -96,8 +96,9 @@ test('differential: generated programs behave as the shape declares', () => {
     assert.deepEqual(errors, [], `seed ${seed} (${shape}): generated program did not check\n${src}\n${errors.join('\n')}`);
     const ir = buildEsir(ast, { checked: true, source: `seed:${seed}` });
     // Every shape that generates a search owes exactly one, and a space with a
-    // `layout` dimension is one of them (§1.41).
-    const searchShapes = ['search', 'strategy', 'enum_search', 'layout'];
+    // `layout` dimension is one of them (§1.41), as is a constrained certified
+    // search (§1.43).
+    const searchShapes = ['search', 'strategy', 'enum_search', 'layout', 'certify_constrained'];
     assert.equal(ir.module.searches.length, searchShapes.includes(shape) ? 1 : 0);
   }
 });
@@ -143,7 +144,8 @@ test('differential: interpreter and native agree, or the native gap is stated', 
       // A layout space is a search like any other, compared through the record:
       // the configurations it returns are the proof that both decoders — and
       // both backends — agree about which position is which.
-      if (shape === 'search' || shape === 'strategy' || shape === 'enum_search' || shape === 'layout') {
+      if (shape === 'search' || shape === 'strategy' || shape === 'enum_search'
+        || shape === 'layout' || shape === 'certify_constrained') {
         await compareSearch(seed, src, file, bin);
       } else if (shape === 'memo') {
         await compareMemo(seed, src, file, bin);
@@ -187,6 +189,11 @@ async function compareSearch(seed, src, file, bin) {
   assert.equal(nat.considered, es.considered, `seed ${seed}: considered`);
   assert.deepEqual(nat.sample, es.sample, `seed ${seed}: sample budget`);
   assert.equal(nat.guarantee, es.guarantee, `seed ${seed}: guarantee`);
+  // A certified search's deliverable is the certificate, not the row: same
+  // counts, same proven gap, same status (docs/ESIR-v0.2.md §1.43).
+  if (es.strategy === 'certify') {
+    assert.deepEqual(nat.certified, es.certified, `seed ${seed}: certified block`);
+  }
   assert.deepEqual(nat.cost_model, es.cost_model, `seed ${seed}: cost model`);
   assert.equal(nat.provenance.esir, es.provenance.esir, `seed ${seed}: esir version`);
   assert.equal(nat.provenance.resolution, es.provenance.resolution, `seed ${seed}: resolution`);

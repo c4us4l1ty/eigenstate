@@ -30,18 +30,17 @@
 // certificate, down to the last digit of the gap (55 boxes, 173 evaluations,
 // gap 9.114583333334064e-6 — the numbers moved when constraint narrowing
 // landed: 13 boxes are revised by the HC4 inverse pass before they are
-// sampled). `tests/certified_parity.test.mjs` compares the two field by field,
-// because two engines that prove different bounds and both call them proven
-// would be worse than one engine that proves anything.
+// sampled). `tests/certified_parity.test.mjs` compares interpreter and native
+// field by field, because two engines that prove different bounds and both call
+// them proven would be worse than one engine that proves anything.
 //
-// The C backend certifies the algebraic, unconstrained fragment, so it refuses
-// *this* program by name — because of `subject to [stiff_enough]`: the reference
-// narrows boxes with bisection and HC4 inverse propagation before sampling, and
-// those passes are not emitted in C yet, so a C search would walk a different box
-// order and report a different certificate under the same name. Drop the
-// constraint and C proves the same bound the other two do;
-// `tests/certify_c.test.mjs` pins that parity field for field, boxes and gap
-// included.
+// The C backend certifies this program too, constraints included: it emits the
+// same two narrowing passes (HC4 inverse propagation over a node table both
+// compiled backends share, then the bisection), so it walks the same boxes in the
+// same order and reports the same certificate — including the 13 boxes the
+// inverse pass tightens before they are sampled. This is a three-engine
+// certificate, and `tests/certify_c.test.mjs` compares all three records field
+// for field, pinning the numbers this header quotes so the prose cannot drift.
 
 space beam {
     // Section dimensions, in metres.

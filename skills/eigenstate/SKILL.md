@@ -254,10 +254,11 @@ certificates field by field. Enclosures cover `+ - * / sqrt pow exp log sin cos`
 `floor ceil` are not enclosable (a step function's interval image is the whole
 line). The emitted backend refuses a certified search over a discrete dimension,
 with a second objective, or over a builtin outside that set, naming the reason —
-`compile --support` answers before a toolchain is involved. In C, a certified
-search additionally refuses constraints and profile reads (the narrowing passes
-are not emitted there); the transcendental enclosures are emitted, from the same
-fdlibm endpoints the scalar functions use.
+`compile --support` answers before a toolchain is involved. `subject to`
+constraints are carried by C too (docs/ESIR-v0.2.md §1.43): the same HC4 inverse
+propagation over a node table both compiled backends share, then the same
+six-round bisection, so a constrained search walks the same boxes — which makes
+`examples/certified_beam.es` a three-engine certificate.
 
 ## What a compiled backend refuses (by name, never silently)
 
@@ -279,10 +280,10 @@ quantity is `statically_checked`). A `scope` is `statically_checked`: its grant
 narrows what its body may call (`ES0502`, naming the scope), and a scope with no
 `capability` clause holds nothing.
 
-Inside a `certify` search the C backend refuses two things by name: constraints
-(its narrowing passes are not emitted there) and profile reads. The
-transcendentals are *not* on that list — the enclosure rules are emitted
-(`docs/ESIR-v0.2.md` §1.42).
+Inside a `certify` search the C backend refuses one thing by name: a profile
+read, because the emitted enclosure closes over space dimensions only. It refuses
+neither the transcendentals (their enclosure rules are emitted, `docs/ESIR-v0.2.md`
+§1.42) nor `subject to` (§1.43).
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

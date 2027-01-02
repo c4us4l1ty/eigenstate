@@ -39,10 +39,13 @@ grammar gains cannot reach generated code unclassified.
 ## Backend: C (`c`)
 
 `certify` searches are enclosed in the emitted binary (interval branch
-and bound) over the **unconstrained fragment** — algebraic, and the
-transcendentals through the reference's fdlibm-endpoint enclosures since
-§1.42; constraints (bisection narrowing plus HC4) and profile reads are
-refused per reason by `certifyCBlockers`, before any toolchain runs.
+and bound) over the native fragment: the same algebraic **and**
+transcendental enclosures (fdlibm endpoints, §1.42) and — since
+§1.43 — the same `subject to` narrowing (HC4 inverse propagation over a
+shared neutral node table, then box-consistency bisection), so a
+constrained search visits the same boxes in the same order and reports
+the same counters. Profile reads are the one thing refused per reason,
+by `certifyCBlockers`, before any toolchain runs.
 
 ### C: dimension types
 

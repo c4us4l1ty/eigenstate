@@ -1016,8 +1016,9 @@ three intent statements `observe`/`fit`/`provide` — services left the C refusa
 list on 2026-12-30 (`docs/ESIR-v0.2.md` §1.39), `scope` the same day (§1.40),
 and `layout` on 2026-12-30 as well (§1.41, the last construct refusal that was
 not an intent statement); budgets and contracts left on 2026-12-30 (ARCH §12, M4
-row), `subsample` the same day, and `certify` on 2026-12-31 for the unconstrained
-fragment (its own entry below, widened on 2026-12-30 by §1.42).
+row), `subsample` the same day, and `certify` on 2026-12-31 (its own entry below,
+widened by the transcendental enclosures of §1.42 and — the entry that made the
+certificate three-engine — by `subject to` narrowing in §1.43).
 
 **C backend `certify` lowering measured 2026-12-31**: `certify` searches are
 enclosed in the emitted C. `src/codegen/c_certify.mjs` emits the reference's
@@ -1033,29 +1034,34 @@ same incumbent rule (`-upper <= sign*inc + tol`), the same stopping rule
 `objective`, `direction` and the claim sentence, digits printed by the
 shortest-round-trip `eig_num_text` both backends carry rather than by `%f`.
 
-What it certifies is the **unconstrained fragment**: numbers, `+ - * /`, unary
+What it certifies is the reference's own fragment: numbers, `+ - * /`, unary
 minus, `abs`/`min`/`max`/`sqrt`, `pow` with a literal integer exponent, real and
-int dimensions, and — since docs/ESIR-v0.2.md §1.42 — `exp`/`log`/`sin`/`cos`
-through the reference's own enclosure rules, which wrap the fdlibm endpoints this
-backend has emitted since §1.29. (The distinction §1.29 drew still stands and is
-now discharged rather than cited: an enclosure is not a scalar, so the rules
-were ported, not borrowed from the host.) Two things are still refused by name
-instead of approximated (`certifyCBlockers`, `src/esir.mjs`): constraints,
-because the reference narrows each box with bisection and HC4 inverse propagation
-before sampling and neither pass is emitted in C yet — a C search that skipped
-them would report a different certificate under the same name — and profile
-reads, because the emitted enclosure closes over space coordinates only. `examples/certified_beam.es` is therefore still a
-two-engine certificate (it carries a constraint); `tests/certify_c.test.mjs`
+int dimensions, `exp`/`log`/`sin`/`cos` through the reference's enclosure rules
+over the fdlibm endpoints this backend has emitted since §1.29 (docs/ESIR-v0.2.md
+§1.42), and — since §1.43 — `subject to` constraints, narrowed by the same two
+passes the reference runs before sampling a box: HC4 inverse propagation over a
+neutral node table both compiled backends now share (`src/codegen/hc4-ir.mjs`),
+then the six-round box-consistency bisection, with the reference's own commit
+rule for the two counters. (The distinction §1.29 drew still stands and is now
+discharged rather than cited: an enclosure is not a scalar, so the rules were
+ported, not borrowed from the host.) One thing is still refused by name instead
+of approximated (`certifyCBlockers`, `src/esir.mjs`): profile reads, because the
+emitted enclosure closes over space coordinates only. `examples/certified_beam.es`
+— a constrained search whose optimum sits on the constraint boundary — is
+therefore a **three-engine certificate** now, compared across the interpreter,
+the native binary and the C binary on the full record; `tests/certify_c.test.mjs`
 pins the C certificate field for field, in order, against the interpreter across
-ten unconstrained programs covering all the statuses that fragment can reach
+ten programs without constraints covering all the statuses that fragment can reach
 (`certified_optimal`, `certified_gap` — by default budget exhaustion at 20001
 boxes and by a declared budget of 6), both directions, one to three dimensions,
-an integer dimension beside a real one, `abs`/`sqrt`/`pow`/division, and (since
-§1.42) `exp`/`log`/`sin`/`cos`, whose enclosures are additionally compared
-bit for bit against `src/interval.mjs` on a probe built from the same preludes. This is
-parity, not new search power: the boxes, the gap and the evaluation count are the
-interpreter's, and the honest caveats are the interpreter's too (a run-dependent
-certificate over the stated fragment; no wall-time claim here).
+an integer dimension beside a real one, `abs`/`sqrt`/`pow`/division, and `exp`/
+`log`/`sin`/`cos` (whose enclosures are additionally compared bit for bit against
+`src/interval.mjs` on a probe built from the same preludes), plus ten constrained
+ones covering every narrowing rule, the counters they move, a root the constraints
+refute and the beam example itself. This is parity, not new search power: the
+boxes, the gap and the evaluation count are the interpreter's, and the honest
+caveats are the interpreter's too (a run-dependent certificate over the stated
+fragment; no wall-time claim here).
 
 ## 13. Crucible v2
 
@@ -1211,7 +1217,7 @@ claims (§3 separation rule).
 | `src/runtime.mjs`, `src/program.mjs` | retain as the reference interpreter; budget and law enforcement are here (I1), reuse counters and evaluated-node measurement are here (I2 slice 1) |
 | `src/solver.mjs` | retain; split space/bounds/strategy into `space.mjs`; constraint pruning is implemented experimentally (I2 slice 1) and subexpression memoization (I2 slice 2) begins here, witness handling remains I4 |
 | `src/node-memo.mjs` | **new 2026-12-30** (I2 slice 2): per-search cache of pure scalar subexpressions keyed by their configuration read set, with the fail-closed purity plan it shares with `constraint-reuse.mjs`; interpreter-only, and it reports rather than claims (§8) |
-| `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage. A native branch-and-bound backend now exists: `src/codegen/c_certify.mjs` emits it in C for the algebraic unconstrained fragment (2026-12-31, §12) and refuses constraints/transcendentals by name at the interval layer's two open ends |
+| `src/certify.mjs`, `src/interval.mjs` | retain; extend enclosure coverage. A native branch-and-bound backend now exists: `src/codegen/c_certify.mjs` emits it in C over the reference's whole fragment (2026-12-31, §12) — algebraic, transcendental (§1.42) and constrained, through the shared HC4 node table (`src/codegen/hc4-ir.mjs`, §1.43) — and refuses only profile reads by name |
 | `src/lineage.mjs`, `src/cache.mjs` | retain; closure keys become candidate identity (I7); add causal edges (I2) |
 | `src/thermo.mjs` | retain; **is** erasure accounting under a declared-width calibration (2026-12-30): typed widths at every destructive write, per-site breakdown, `unaccounted_erasures` for sites it cannot type; the energy half of I5 stays open (`ES0409`) |
 | `src/codegen/rust.mjs` | retain as reference backend behind the `Backend` interface; remove checker import (§5) |

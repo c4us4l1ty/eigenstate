@@ -255,19 +255,20 @@ space — reporting a **proven** gap ("nothing beats this by more than 1e-5") or
 an honest `certified_gap` when its budget runs out, instead of ranking a sample
 and calling it optimal. Example: `examples/certified_beam.es`.
 
-That certificate is a property of the program, not of one engine: the interpreter
-and the emitted Rust binary report the same boxes, the same evaluation count and
-the same proven gap, and since 2026-12-31 so does the emitted C — for the
-**unconstrained fragment** (numbers, `+ - * /`, `abs`/`min`/`max`/`sqrt`, `pow`
-with an integer exponent, real and int dimensions, and `exp`/`log`/`sin`/`cos`
-through the reference's own enclosure rules, `docs/ESIR-v0.2.md` §1.42).
-Constraints and profile reads are still refused there by name, because the
-reference narrows a box with bisection and HC4 inverse propagation before
-sampling it and those passes are not emitted in C yet — a C search that skipped
-them would prove a *different* bound under the same name, which is worse than
-proving none. The comparison is field for field (`tests/certify_c.test.mjs`), and
-the transcendental enclosures are additionally compared interval by interval
-against `src/interval.mjs`. No new search power is claimed: the boxes, the gap
+That certificate is a property of the program, not of one engine: the interpreter,
+the emitted Rust binary and — since 2026-12-31 — the emitted C all report the same
+boxes, the same evaluation count and the same proven gap. All three certify the
+reference's fragment: numbers, `+ - * /`, `abs`/`min`/`max`/`sqrt`, `pow` with an
+integer exponent, real and int dimensions, `exp`/`log`/`sin`/`cos` through the
+reference's own enclosure rules (`docs/ESIR-v0.2.md` §1.42), and `subject to`
+constraints narrowed by the same two passes the reference runs — HC4 inverse
+propagation over a node table both compiled backends share, then bisection
+(`docs/ESIR-v0.2.md` §1.43). Profile reads are the one thing still refused there
+by name, because the enclosure closes over space coordinates only. The comparison
+is field for field over the whole record, counters included
+(`tests/certify_c.test.mjs`, `tests/certified_parity.test.mjs`), and the
+transcendental enclosures are additionally compared interval by interval against
+`src/interval.mjs`. No new search power is claimed: the boxes, the gap
 and the claim sentence are the interpreter's.
 
 Constraints narrow a box before anything is sampled in it. A forward pass bisects

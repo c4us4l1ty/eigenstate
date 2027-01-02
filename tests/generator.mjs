@@ -72,6 +72,15 @@ export const SHAPES = [
   // stride the forward decoder must use, and the backward decoder has to agree
   // with it configuration for configuration, not just on the first one.
   'layout',
+  // A *constrained* `certify` search (docs/ESIR-v0.2.md §1.43). The seed picks
+  // the space (one or two real dimensions), the constraint form — a half-plane,
+  // a product, a difference, a square — and the tolerance, because each form
+  // exercises a different narrowing rule: the half-plane is bisection, the
+  // product and the square are inverse passes, and the square is the one whose
+  // rule is not its own hull. What the shape compares is the whole record,
+  // counters included, so a narrowed box in one engine and not the other is a
+  // failing seed rather than a plausible-looking certificate.
+  'certify_constrained',
   // Services, lowered (docs/ESIR-v0.2.md §1.39). The generated program uses the
   // two calls a printer can get wrong: a method of one service calling a method
   // of another, and a method calling a *sibling* by bare name (which the
@@ -98,6 +107,7 @@ export function generate(seed) {
     case 'units': return generateUnits(rnd, pick, int, seed);
     case 'memo': return generateMemo(rnd, pick, int, seed);
     case 'strategy': return generateStrategy(rnd, pick, int, seed);
+    case 'certify_constrained': return generateCertifyConstrained(rnd, pick, int, seed);
     case 'enum_search': return generateEnumSearch(rnd, pick, int, seed);
     case 'effects': return generateEffects(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
@@ -661,6 +671,54 @@ eigenstate {
 }
 fn main {
     print "s"
+}
+`,
+  };
+}
+
+/**
+ * A constrained certified search: the shape docs/ESIR-v0.2.md §1.43 is about.
+ *
+ * Kept small on purpose (a loose tolerance and a declared box budget), because
+ * the differential runner builds and runs three engines per seed; what matters
+ * is that the *narrowing* is what the seed varies, not that the search is large.
+ */
+function generateCertifyConstrained(rnd, pick, int, seed) {
+  const two = int(0, 1) === 1;
+  const form = pick(['sum', 'prod', 'diff', 'square']);
+  const tol = pick(['0.001', '0.01']);
+  const space = two
+    ? `space s {\n  x: real in [0.0, 1.0]\n  y: real in [0.0, 1.0]\n}`
+    : `space s {\n  x: real in [0.25, 1.0]\n}`;
+  const constraint = two
+    ? {
+      sum: 'cfg.x + cfg.y >= 1.1',
+      prod: 'cfg.x * cfg.y >= 0.05',
+      diff: 'cfg.x - cfg.y >= 0.3',
+      square: 'cfg.x * cfg.x >= 0.5',
+    }[form]
+    : {
+      sum: 'cfg.x >= 0.5',
+      prod: 'cfg.x * cfg.x >= 0.5',
+      diff: 'cfg.x >= 0.4',
+      square: 'cfg.x * cfg.x >= 0.25',
+    }[form];
+  const objective = two
+    ? '(cfg.x - 0.9) * (cfg.x - 0.9) + (cfg.y - 0.2) * (cfg.y - 0.2)'
+    : 'abs(cfg.x - 0.6)';
+  return {
+    shape: 'certify_constrained',
+    src: `${header(seed, `certify_constrained: ${form}`)}${space}
+constraint c { ${constraint} }
+eigenstate {
+    space s
+    subject to [c]
+    minimize ${objective} as err
+    strategy certify ${tol} 400
+    mode one
+}
+fn main {
+    print "c"
 }
 `,
   };

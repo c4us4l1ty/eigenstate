@@ -288,13 +288,14 @@ halvings as \`narrowed\` and inverse coordinate tightenings as \`revised\`,
 separately from \`pruned_infeasible\`. Both passes run in the interpreter and the
 emitted Rust backend with the same round order.
 
-The C backend certifies too, and its fragment is the unconstrained one: the same
-enclosures, the same fdlibm endpoints, and since docs/ESIR-v0.2.md \§1.42 the
-same \`exp\`/\`log\`/\`sin\`/\`cos\` rules (compared interval by interval against
-\`src/interval.mjs\`). What it still refuses inside a certified search is
-constraints and profile reads, by name and before any toolchain runs: their
-narrowing passes are not emitted in C, and a search that skipped them would prove
-a different bound under the same name.
+The C backend certifies the same fragment: the same enclosures, the same fdlibm
+endpoints, the same \`exp\`/\`log\`/\`sin\`/\`cos\` rules (docs/ESIR-v0.2.md
+\§1.42, compared interval by interval against \`src/interval.mjs\`), and since
+\§1.43 the same constraint narrowing — the HC4 inverse pass over the node table
+both compiled backends share, then the bisection, so a constrained search visits
+the same boxes in the same order. What it still refuses inside a certified search
+is a profile read, by name and before any toolchain runs: the emitted enclosure
+closes over space coordinates only.
 
 The enclosures cover + - * / sqrt pow exp log sin cos; floor and ceil are step
 functions with no interval image that is not the whole line, so a certified
