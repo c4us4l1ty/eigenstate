@@ -246,9 +246,11 @@ for (const [name, { src, pinned }] of Object.entries(PROGRAMS)) {
     // streaming parser sees `method` before `status`, and the reference says so.
     assert.deepEqual(Object.keys(fromC.certified), [
       'method', 'tolerance', 'budget', 'gap', 'boxes', 'splits', 'evaluated', 'remaining',
-      'pruned_by_bound', 'pruned_infeasible', 'narrowed', 'revised', 'status', 'objective',
-      'direction', 'claim',
+      'pruned_by_bound', 'pruned_infeasible', 'narrowed', 'revised', 'narrowing', 'status',
+      'objective', 'direction', 'claim',
     ]);
+    // No constraints, so there is no pass to describe (docs/ESIR-v0.2.md §1.48).
+    assert.deepEqual(fromC.certified.narrowing, []);
     assert.equal(fromC.certified.method, 'branch_and_bound_over_intervals');
     assert.equal(fromC.certified.status, pinned.status);
     if (pinned.boxes !== undefined) assert.equal(fromC.certified.boxes, pinned.boxes);
@@ -311,14 +313,14 @@ const CONSTRAINED = {
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint hp { cfg.x + cfg.y >= 1.2 }
       eigenstate { space s subject to [hp] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 1177, evaluated: 3539, narrowed: 0, revised: 448, pruned_infeasible: 0 },
+    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 1177, evaluated: 3539, narrowed: 0, revised: 448, pruned_infeasible: 0},
   },
   'an equality on an integer dimension': {
     src: `
       space s { n: int in [0, 16]  x: real in [0.0, 1.0] }
       constraint pick { cfg.n == 7 }
       eigenstate { space s subject to [pick] minimize (cfg.x - 0.3) * (cfg.x - 0.3) + (cfg.n - 7.0) * (cfg.n - 7.0) as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 11, evaluated: 35, narrowed: 0, revised: 1 },
+    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 11, evaluated: 35, narrowed: 0, revised: 1},
   },
   'a disjunction': {
     src: `
@@ -328,21 +330,21 @@ const CONSTRAINED = {
     // `narrowed: 224` is bisection narrowing, not HC4: the HC4 subset has no
     // rule for `||`, so this program is the one that proves the box-consistency
     // pass is emitted and not merely the inverse pass.
-    pinned: { status: 'certified_optimal', boxes: 577, evaluated: 1739, narrowed: 224, revised: 0 },
+    pinned: { narrowing: 'bisection_only',  status: 'certified_optimal', boxes: 577, evaluated: 1739, narrowed: 224, revised: 0},
   },
   'a negated conjunction': {
     src: `
       space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
       constraint outside { !(cfg.x <= 0.5 && cfg.y <= 0.5) }
       eigenstate { space s subject to [outside] minimize (cfg.x - 0.25) * (cfg.x - 0.25) + (cfg.y - 0.25) * (cfg.y - 0.25) as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 115, evaluated: 353, narrowed: 1 },
+    pinned: { narrowing: 'bisection_only',  status: 'certified_optimal', boxes: 115, evaluated: 353, narrowed: 1},
   },
   'a product': {
     src: `
       space s { x: real in [0.5, 2.0]  y: real in [0.5, 2.0] }
       constraint hyperbola { cfg.x * cfg.y >= 1.5 }
       eigenstate { space s subject to [hyperbola] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
-    pinned: { status: 'certified_optimal', boxes: 1649, evaluated: 4955, revised: 553 },
+    pinned: { narrowing: 'inverse_rules',  status: 'certified_optimal', boxes: 1649, evaluated: 4955, revised: 553},
   },
   'a quotient': {
     src: `
@@ -353,6 +355,26 @@ const CONSTRAINED = {
     // own kind, and evaluating it as a product (the neighbouring kind) leaves
     // every other claim in this suite green while this one moves.
     pinned: { status: 'certified_optimal', boxes: 45, evaluated: 143, revised: 4 },
+  },
+  // The two programs that distinguish the `Div` node's *enclosure* from an
+  // unbounded one (docs/ESIR-v0.2.md §1.46). §1.43 measured that no program in
+  // the corpus did; these do, because their quotient's upper bound is tighter
+  // than the right-hand side it is compared against, so evaluating the node as
+  // a whole line changes how much the inverse rule can tighten — `revised: 13`
+  // against 10 for the first, 18 against 10 for the second.
+  'a quotient whose enclosure is tighter than its comparison': {
+    src: `
+      space s { x: real in [0.5, 2.0]  y: real in [1.0, 4.0] }
+      constraint half { cfg.x / cfg.y <= 0.5 }
+      eigenstate { space s subject to [half] minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err strategy certify 0.001 2000 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 29, evaluated: 95, revised: 13, narrowed: 0 },
+  },
+  'a quotient that crosses zero': {
+    src: `
+      space s { x: real in [-1.0, 2.0]  y: real in [-2.0, 2.0] }
+      constraint half { cfg.x / cfg.y <= 0.5 }
+      eigenstate { space s subject to [half] minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err strategy certify 0.001 2000 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 43, evaluated: 137, revised: 18, narrowed: 0 },
   },
   'a square root of a square': {
     src: `
@@ -411,16 +433,45 @@ const CONSTRAINED = {
       eigenstate { space s subject to [lower, upper] minimize (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.00001 mode one }`,
     pinned: { status: 'certified_optimal', boxes: 1869, evaluated: 5615, revised: 647 },
   },
+  // The one status neither backend had ever *reached* (docs/ESIR-v0.2.md §1.47):
+  // a budget so small that every shipped sample is inadmissible and infeasibility
+  // is not provable, so the search exhausts with no incumbent. The band
+  // `0.6 <= x + y <= 0.65` is between every pair of sample sums, and one box of
+  // budget runs out before the split finds one.
+  'no feasible point found, the budget runs out': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint band { cfg.x + cfg.y >= 0.6 && cfg.x + cfg.y <= 0.65 }
+      eigenstate { space s subject to [band] minimize (cfg.x - 0.5) * (cfg.x - 0.5) + (cfg.y - 0.5) * (cfg.y - 0.5) as err strategy certify 0.001 1 mode one }`,
+    pinned: { status: 'no_feasible_point_found', boxes: 1, splits: 0, evaluated: 11, remaining: 1, narrowed: 0, revised: 0 },
+  },
 };
 
 for (const [name, { src, pinned }] of Object.entries(CONSTRAINED)) {
   test(`certify in C: a constrained search proves the interpreter's certificate — ${name}`, async () => {
     const { interp, fromC, printed, cText } = await both(src);
     assert.equal(cText, printed, `C record differs from the interpreter for ${name}`);
+    // A certificate record is JSON, and a record that only *looks* like JSON is
+    // how §1.47's `Infinity` gap survived: a gap with no incumbent is `null`.
+    assert.doesNotThrow(() => JSON.parse(cText), `the C record for ${name} is not JSON`);
     for (const [key, value] of Object.entries(pinned)) {
+      if (key === 'narrowing') continue; // a list, checked below
       const seen = key in interp.certified ? interp.certified[key] : interp[key];
       assert.equal(seen, value, `the interpreter's own ${key} moved — the pinned value is stale`);
       assert.equal(key in fromC.certified ? fromC.certified[key] : fromC[key], value, `C disagrees on ${key} for ${name}`);
+    }
+    // Which pass each constraint gets (docs/ESIR-v0.2.md §1.48). A constraint
+    // outside the HC4 subset is listed as bisection-only: its coordinates are
+    // narrowed only by discarding halves, so its contribution shows up in
+    // `narrowed` and never in `revised`.
+    if (pinned.narrowing !== undefined) {
+      assert.deepEqual(interp.certified.narrowing.map((n) => n.method), [pinned.narrowing],
+        `the interpreter's own method list moved for ${name}`);
+      assert.deepEqual(fromC.certified.narrowing, interp.certified.narrowing,
+        `C disagrees on the method list for ${name}`);
+      if (pinned.narrowing === 'bisection_only') {
+        assert.equal(fromC.certified.revised, 0, `a bisection-only constraint revised a coordinate in ${name}`);
+      }
     }
     // The certificate names the checks the returned point passed, in both
     // engines: a row with an empty evidence list is a different record.
@@ -473,6 +524,36 @@ test('certify in C: a certified search over a profile proves the interpreter\'s 
   assert.equal(interp.certified.narrowed, 148);
   assert.equal(interp.certified.boxes, 239);
   assert.equal(interp.certified.evaluated, 725);
+});
+
+// The constraint pass travels with the constraints (docs/ESIR-v0.2.md §1.45).
+// An unconstrained certificate runs no narrowing and has no predicate to refuse,
+// so nothing calls the pass — carrying it would be dead code in the source a
+// reader has to audit (the compilers drop it from the binary either way, which
+// is measured in the docs rather than claimed here).
+test('certify in C: the constraint pass is emitted only when a search has constraints', () => {
+  const unconstrained = `
+    space s { x: real in [0.0, 1.0] }
+    eigenstate { space s minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`;
+  const constrained = `
+    space s { x: real in [0.0, 1.0] }
+    constraint c { cfg.x >= 0.5 }
+    eigenstate { space s subject to [c] minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`;
+  const plain = compileC(parse(unconstrained), { resolution: RESOLUTION });
+  const bound = compileC(parse(constrained), { resolution: RESOLUTION });
+  for (const symbol of ['eig_hc4_eval', 'eig_hc4_revise', 'eig_hc4_narrow_coord', 'eig_iv_cmp', 'eig_tri_and']) {
+    assert.equal(plain.includes(symbol), false, `an unconstrained certificate carries '${symbol}'`);
+    assert.equal(bound.includes(symbol), true, `a constrained certificate is missing '${symbol}'`);
+  }
+  // The interval arithmetic, the heap and the splitting rule are *not* gated:
+  // they are what an unconstrained certificate is made of.
+  for (const symbol of ['eig_iv_add', 'eig_heap_push', 'eig_split_at', 'eig_consider_']) {
+    assert.equal(plain.includes(symbol), true, `an unconstrained certificate lost '${symbol}'`);
+  }
+  // And the gate changes no answer: the two searches still prove what the
+  // interpreter proves (the table above is the general form of this claim).
+  const size = (src) => src.length;
+  assert.ok(size(plain) < size(bound), 'the constraint pass must be the difference between the two sources');
 });
 
 // The example that motivated the slice: `examples/certified_beam.es` is the one

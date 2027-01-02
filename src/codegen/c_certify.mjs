@@ -51,7 +51,7 @@ import { HC4_RELATION_OPCODE, collectHc4IrPredicates } from './hc4-ir.mjs';
  * reporting one. The scalar functions themselves are already emitted (§1.29);
  * this is the arithmetic that wraps them.
  */
-export function certifyPrelude(needsFdlibm = false) {
+export function certifyPrelude(needsFdlibm = false, needsConstraints = false) {
   const out = [
     '/* ---- certified search: interval arithmetic (src/interval.mjs) ---- */',
     'typedef struct { double lo, hi; } EigIv;',
@@ -231,7 +231,13 @@ export function certifyPrelude(needsFdlibm = false) {
   // narrow a box differently split different boxes, so the counters and the gap
   // would differ while both called the result proven: the code below is a
   // statement-for-statement port, not a second design.
-  out.push(
+  //
+  // Emitted only when some certified search in the program declares a constraint
+  // (docs/ESIR-v0.2.md §1.45): an unconstrained search runs no narrowing pass
+  // and has no predicate to refuse, so carrying the pass would be dead code in
+  // the binary and in the source a reader has to audit. The native backend gates
+  // its own copy the same way.
+  if (needsConstraints) out.push(
     '/* ---- three-valued relation images (src/certify.mjs tri) ---- */',
     'static int eig_iv_cmp(EigIv a, EigIv b, int op) {',
     '    int lower_wins = (op == 0 || op == 1);',
@@ -777,6 +783,14 @@ export function emitCertifySearch(ctx) {
 
   // ---- HC4-style inverse propagation (src/hc4.mjs) ----
   const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints || new Map(), dimIndex);
+  // The record says which pass each constraint gets (docs/ESIR-v0.2.md §1.48).
+  // This list is derived from `collectHc4IrPredicates`, the same call that
+  // decides which rules are emitted, so a constraint listed as `inverse_rules`
+  // has an `eig_hc4_ck_*` and one listed as `bisection_only` does not.
+  const narrowingJson = JSON.stringify(constraintNames.map((cname, ci) => ({
+    constraint: cname,
+    method: hc4Predicates.some((p) => p.ci === ci) ? 'inverse_rules' : 'bisection_only',
+  })));
   if (hc4Predicates.length > 0) {
     for (const p of hc4Predicates) {
       L.push(`static const EigHc4Node eig_hc4_nodes_${idx}_${p.ci}_${p.k}[] = { ${p.nodes.map(cHc4Node).join(', ')} };`);
@@ -1072,7 +1086,12 @@ export function emitCertifySearch(ctx) {
   L.push(`        fputs(${cLit(',"budget":')}, stdout);`);
   L.push('        printf("%zu", box_budget);');
   L.push(`        fputs(${cLit(',"gap":')}, stdout);`);
-  L.push('        fputs(gaptext, stdout);');
+  // A certificate with no incumbent has no finite gap, and `JSON.stringify`
+  // writes that as `null` — the reference's own text. Printing `Infinity` here
+  // produced a record no JSON parser could read (docs/ESIR-v0.2.md §1.47); the
+  // native emitter has always gone through `eig_json_f64`, which is where the
+  // rule comes from.
+  L.push('        if (isfinite(gap)) fputs(gaptext, stdout); else fputs("null", stdout);');
   L.push(`        fputs(${cLit(',"boxes":')}, stdout); printf("%zu", boxes);`);
   L.push(`        fputs(${cLit(',"splits":')}, stdout); printf("%zu", splits);`);
   L.push(`        fputs(${cLit(',"evaluated":')}, stdout); printf("%zu", evaluated);`);
@@ -1081,6 +1100,9 @@ export function emitCertifySearch(ctx) {
   L.push(`        fputs(${cLit(',"pruned_infeasible":')}, stdout); printf("%zu", pruned_infeasible);`);
   L.push(`        fputs(${cLit(',"narrowed":')}, stdout); printf("%zu", narrowed);`);
   L.push(`        fputs(${cLit(',"revised":')}, stdout); printf("%zu", revised);`);
+  // Which constraints have an inverse rule and which narrow by bisection only
+  // (docs/ESIR-v0.2.md §1.48): a static list, emitted as data.
+  L.push(`        fputs(${cLit(`${',"narrowing":' + narrowingJson}`)}, stdout);`);
   L.push(`        fputs(${cLit(',"status":"')}, stdout); fputs(status, stdout);`);
   L.push(`        fputs(${cLit(`","objective":${JSON.stringify(objectiveName)},"direction":${JSON.stringify(direction)},"claim":"`)}, stdout);`);
   L.push('        fputs(claim, stdout);');

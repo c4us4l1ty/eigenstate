@@ -150,6 +150,19 @@ const PROGRAMS = {
         strategy certify 0.0001
         mode one
     }`,
+  // A quotient inside a constraint (docs/ESIR-v0.2.md §1.46): the enclosure of
+  // the division node decides how far the inverse rule may narrow, so a backend
+  // that encloses it as a whole line proves the same bound from a different run.
+  'a certified search under a quotient': `
+    space s { x: real in [0.5, 2.0]  y: real in [1.0, 4.0] }
+    constraint half { cfg.x / cfg.y <= 0.5 }
+    eigenstate {
+        space s
+        subject to [half]
+        minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err
+        strategy certify 0.001 2000
+        mode one
+    }`,
   // A certified search that *reads a profile* (docs/ESIR-v0.2.md §1.44). The
   // record is a compile-time constant, so its enclosure is a point — a backend
   // that enclosed it as an interval, or refused it, would disagree here.

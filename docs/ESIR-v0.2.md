@@ -1075,7 +1075,9 @@ shortcut would have made it false:
    refutation test above, and the inverse pass is covered by sampled
    feasible-point preservation tests plus exact interpreter/native certificate
    parity. `narrowed` counts bisection halvings; `revised` counts inverse
-   coordinate tightenings; `pruned_infeasible` counts boxes killed outright.
+   coordinate tightenings; `pruned_infeasible` counts boxes killed outright, and
+   since §1.48 the record also says which pass each constraint is eligible for
+   (`narrowing`).
 6. **Transcendental enclosures use the same rules in both engines.** `exp` and
    `log` are monotone, so the image of a box is the image of its ends;
    `sin`/`cos` additionally check whether the box straddles a critical point and
@@ -3119,8 +3121,9 @@ because no program in either corpus reached a narrowing that fails partway; the
 new program is in both tables now, `tests/certified_parity.test.mjs` and
 `tests/certify_c.test.mjs`.
 
-**Evidence.** `tests/certify_c.test.mjs` grew from 17 claims to 29. Ten programs
-are compared field for field against the interpreter — the half-plane, an `==` on
+**Evidence.** `tests/certify_c.test.mjs` grew from 17 claims to 29 (32 after
+§1.45–§1.46 added rows). Ten programs are compared field for field against the
+interpreter — the half-plane, an `==` on
 an integer dimension, a disjunction (which is the one that proves *bisection* is
 emitted: `narrowed: 224`, HC4 has no rule for `||`), a negated conjunction, a
 product, a quotient, a square, a three-constraint chain (the only one in the
@@ -3157,15 +3160,15 @@ the tree restored:
 | a root the constraints refuted sampled anyway | 1 (a root the constraints refute: `proven_infeasible`, 0 evaluations) |
 | the HC4 count committed before the box is proven non-empty | 1 (a chain that gives out partway) — and the same defect in the native emitter fails 2 in `tests/certified_parity.test.mjs` |
 | the two `pruned_infeasible` sites dropped | 1 (the chain, which is the only program that reaches them) |
-| `eig_hc4_eval`'s `Div` case replaced by a whole line | **none** — see below |
+| `eig_hc4_eval`'s `Div` case replaced by a whole line | **none at the time** — §1.46 closed this |
 
-The last row is stated rather than hidden: no program in the corpus distinguishes
-the `Div` node's *enclosure* from an unbounded one, because in every predicate we
-have, the allowed interval computed from it dominates. The `Div` *inverse* rule is
-pinned (row three), and the `div` enclosure itself is pinned elsewhere (§1.42's
-bit-exact probe), but the HC4 evaluation of a division node is covered only by
-construction. A future program with a division whose upper bound is tighter than
-its sibling's would close it.
+The last row was stated rather than hidden: at the end of this slice no program in
+the corpus distinguished the `Div` node's *enclosure* from an unbounded one,
+because in every predicate we had, the allowed interval computed from it
+dominated. The `Div` *inverse* rule is pinned (row three), and the `div` enclosure
+itself is pinned elsewhere (§1.42's bit-exact probe), but the HC4 evaluation of a
+division node was covered only by construction. §1.46 is the program that
+division needed, and it closes this row.
 
 ### 1.44 The C certificate reads profiles, and that is the last `certify` refusal
 
@@ -3217,6 +3220,194 @@ expect the record does not merely fail a claim: it fails the **build**, with
 twelve `cc` errors naming each site — the exact failure this threading had to be
 written against, and the reason the three spellings are separate constants rather
 than one.
+
+### 1.45 The constraint pass travels with the constraints
+
+Both compiled backends emitted their constraint machinery — the neutral-node
+evaluation, the four inverse rules, the three-valued relation images — once per
+program that certified at all, whether or not any search had a `subject to`
+clause. Nothing called it in the unconstrained case (`eig_narrow` guards its HC4
+call, and a search without predicates emits no `eig_hc4_ck_*`), so it was dead
+code: harmless to the answer, expensive to the reader, and exactly the kind of
+"it works because nothing uses it" that this repository keeps finding behind a
+divergence.
+
+**What changed.** `certifyPrelude(needsFdlibm, needsConstraints)` and the native
+emitter's `certifyHc4Prelude()` call are both gated on
+`some(certify search has constraints)`, computed per program. The interval
+arithmetic, the heap, the splitting rule and the sampling stay unconditional:
+they are what an unconstrained certificate is made of.
+
+**Measured.** The same two programs, emitted before and after, in both backends —
+an unconstrained two-dimensional certified search (`minimize (x-0.3)² + (y-0.7)²`,
+tolerance 1e-4) and the same search with one `subject to` clause:
+
+| | C source | C binary | Rust source | Rust binary |
+| --- | --- | --- | --- | --- |
+| unconstrained, before | 38,073 B | 25,320 B | 32,980 B | 3,749,232 B |
+| unconstrained, after | **29,178 B** | 25,320 B | **24,381 B** | 3,749,240 B |
+| constrained, before = after | 40,417 B | 34,032 B | 34,554 B | 3,764,920 B |
+
+The source shrinks 23.4% (C) and 26.1% (Rust) and the constrained program is
+byte-identical. The **binary does not shrink** — both compilers drop the unused
+statics, so this is an audit-surface and compile-input claim, not a footprint
+claim, and the row says so rather than rounding it into one. The committed Rust
+golden for `examples/certified_transcendental.es` (an unconstrained certified
+search) lost exactly the 167 lines of the pass; the constrained
+`examples/certified_beam.es` golden did not move.
+
+**Evidence.** `tests/certify_c.test.mjs` gained one claim: for an unconstrained
+certificate the emitted C contains none of `eig_hc4_eval`, `eig_hc4_revise`,
+`eig_hc4_narrow_coord`, `eig_iv_cmp`, `eig_tri_and` and still contains
+`eig_iv_add`, `eig_heap_push`, `eig_split_at` and `eig_consider_`, while a
+constrained one contains all of them; `tests/certified_parity.test.mjs` gained the
+native half plus a re-statement that the gate changes no certificate (both
+programs still prove the interpreter's bound field for field).
+
+**Falsifier, measured.** (1) Removing the C gate fails that claim (1 of 30). (2)
+Closing the gate — never emitting the pass — fails 14 of 30: every constrained
+certificate no longer builds, which is the boundary the gate has to stay inside.
+(3) Removing the native gate fails the native claim (1 of 23).
+
+### 1.46 A quotient whose enclosure is narrower than what it is compared to
+
+§1.43 ended with one measured honesty note: replacing `eig_hc4_eval`'s `Div` case
+with a whole line failed **no** claim, because every predicate in the corpus had a
+division whose enclosure was wide enough that the allowed interval computed from
+it dominated. That is a coverage hole, not a defect — the code was right and
+nothing proved it — and a hole stated in a document is a hole to close.
+
+**What closes it.** A quotient whose *upper* bound is tighter than the value it is
+compared against, and which is therefore the side that decides the allowed
+interval. Two programs, both `cfg.x / cfg.y <= 0.5` with an absolute-value
+objective so the enclosure does the work rather than the incumbent:
+
+- `x ∈ [0.5, 2]`, `y ∈ [1, 4]`: the node encloses `[0.125, 2]`, the comparison is
+  against `0.5`, so the allowed interval is `[0.125, 0.5]` and not `[0.125, ∞)`.
+  29 boxes, 95 evaluations, **13** revisions — against **10** when the node is
+  enclosed as a whole line.
+- the same predicate over `x ∈ [-1, 2]`, `y ∈ [-2, 2]`, where the quotient
+  crosses zero and the inverse rule declines to divide: 43 boxes, 137
+  evaluations, **18** revisions against **10**.
+
+**Evidence.** Both are rows of `tests/certify_c.test.mjs`'s constrained table now
+(32 claims in the file), compared field for field against the interpreter with the
+counters pinned.
+
+**Falsifier, measured.** Replacing the `Div` enclosure with `eig_whole()` — the
+same defect that failed nothing in §1.43 — now fails **2 of 32**: both new rows,
+and nothing else, which is what a targeted corpus addition should look like.
+
+### 1.47 A status nothing had ever reached, and the record it printed
+
+`certify` has four statuses when there is no incumbent to certify: `proven_infeasible`
+(the constraints refute the whole space, zero evaluations) and
+`no_feasible_point_found` (the budget ran out first). The first was covered in
+§1.43 by folding a constraint that is false everywhere. The second had never been
+reached by any test, in any engine — nothing in the corpus exhausted a budget
+before finding an admissible point.
+
+**Reaching it.** A band `0.6 <= x + y <= 0.65` over `[0, 1]²`: the sample grid's
+sums are `0, 0.25, 0.5, 0.75, 1, …`, and no pair lands inside the band, so all
+eleven shipped samples are inadmissible. HC4 narrows nothing (`x + y >= 0.6`
+allows the whole box on each axis), and one box of budget expires before the split
+finds a feasible pair. `boxes 1, splits 0, evaluated 11, remaining 1, narrowed 0,
+revised 0, status no_feasible_point_found`.
+
+**The defect it found.** C printed the record as
+`"gap":Infinity` — `eig_num_text` writes `Infinity` for a non-finite double, and
+the gap *is* infinite when there is no incumbent. That is not JSON; `JSON.parse`
+refuses it, and the reference prints `null`, because that is what
+`JSON.stringify` does with a non-finite number. The native emitter has gone through
+`eig_json_f64` (finite → text, else `null`) since it was written; the C path
+printed the claim text field and the record field with the same helper and only
+the claim wants `Infinity`'s spelling. **Fixed:** the gap field now writes `null`
+when it is not finite, and every row of the constrained table asserts that the
+record it printed parses as JSON.
+
+A record that only *looks* like JSON is the failure mode this repository keeps
+treating as a class rather than an incident: a consumer downstream of the C
+binary would take the whole record as garbage, not just one field.
+
+The class has one other member, and it is closed by a refusal rather than by
+formatting: an objective that evaluates to a non-finite number never reaches a
+record, because the evaluation layer refuses it by name — `grid` and `subsample`
+say *non-finite objective value for objective 'err' at configuration index 8*,
+`certify` says *non-finite objective value at configuration {"x":0}; search
+refused*. So the only non-finite number a record can carry is a gap with no
+incumbent behind it, which is exactly the one just fixed.
+
+**Evidence.** One new row in `tests/certify_c.test.mjs` (33 claims), compared
+field for field and text for text with the interpreter, plus the parse assertion
+applied to all twelve constrained rows.
+
+**Falsifier, measured.** Restoring `fputs(gaptext, …)` fails that row (1 of 33),
+and only that row — the other eleven certificates have finite gaps, which is
+exactly why the hole lasted this long.
+
+### 1.48 Which pass each constraint gets, and the two encoders that decide it
+
+The record counts two passes — `narrowed` (bisection halves discarded) and
+`revised` (inverse coordinate tightenings) — but it never said *which* pass a
+given constraint was eligible for. A reader could see `revised: 448` and not know
+whether every constraint contributed. The predicate subset that has inverse rules
+is small (numbers, `+ - * /`, unary minus, `cfg` fields, `PI`, relation
+operators), and a constraint outside it narrows only by bisection.
+
+**The field.** `certified.narrowing` is a list in declaration order, one entry per
+`subject to` constraint:
+
+```
+"narrowing":[{"constraint":"hp","method":"inverse_rules"}]
+"narrowing":[{"constraint":"either","method":"bisection_only"}]
+"narrowing":[]
+```
+
+It sits directly after `revised` in the record, so the two counters and the
+statement of which pass produced them are adjacent. All three engines emit it —
+the list is a static property of the predicate, so each emitter derives it from
+its own encoder and the field is a *cross-check* of the encoders rather than a
+constant: an engine that disagreed about the subset would print a different list
+under the same name, and `tests/certify_c.test.mjs` compares the record text.
+
+**What the field is worth, measured.** The half-plane program of §1.43, run with
+the inverse rules and with the interpreter's encoder switched off (so the record
+says `bisection_only`, exactly as a backend without the subset would):
+
+| program | method | boxes | evaluated | narrowed | revised | gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| half-plane `x + y >= 1` | inverse_rules | 1,721 | 5,171 | 0 | 575 | 9.823404252651269e-9 |
+| the same | bisection_only | 2,801 | 8,399 | 6,432 | 0 | 9.823404252651269e-9 |
+| product `x*y >= 1` | inverse_rules | 15 | 53 | 0 | 7 | 4.441473476047003e-6 |
+| the same | bisection_only | 33 | 107 | 22 | 0 | 1.9073486328125e-6 |
+| `1 <= x + y <= 1.6` | inverse_rules | 1,869 | 5,615 | 0 | 647 | 9.962241165478725e-9 |
+| the same | bisection_only | 2,801 | 8,399 | 6,433 | 0 | 9.823404252651269e-9 |
+
+Two things to read there. The inverse rules buy 1.6× fewer boxes and 1.6× fewer
+evaluations on the half-plane, and 2.2× on the product — but they change the
+*proven gap* too (4.44e-6 against 1.91e-6 on the product, 9.96e-9 against
+9.82e-9 on the two-constraint program), which is the §1.43 point restated: two
+engines that disagree about this subset do not disagree about an internal
+counter, they certify different numbers under the same status.
+
+**The audit the field demanded.** The subset is decided twice — `src/hc4.mjs`
+`encodeAstPredicate` over the parser AST for the interpreter, and
+`src/codegen/hc4-ir.mjs` `encodeHc4IrPredicate` over the checked IR for both
+compiled backends. Two implementations of "which predicates have an inverse rule"
+is two answers to a question that decides certificates. `tests/hc4_encoders.test.mjs`
+now checks them *against each other*: same null-ness, and the same node table
+node for node when both accept, over a 27-predicate family (17 accepted, 10
+rejected), a seeded 60-predicate generated sweep (22 accepted, 38 rejected) and
+every constraint in `examples/` (37 constraints, 37 predicates). **Result: zero
+disagreements** — the audit found nothing, which is stated rather than implied,
+because an audit that reports only when it finds something is not an audit.
+
+**Falsifiers, measured.** (1) The compiled encoder accepts nothing: 11 of 33
+certify claims fail, because the C text no longer matches the interpreter's.
+(2) The interpreter's encoder accepts nothing: 3 of 3 encoder-audit claims fail.
+(3) The C record's method list inverted (`inverse_rules` ↔ `bisection_only`): 16
+of 33 fail. Falsifier (3) is the one worth keeping: the list is compared as text,
+so a *plausible* list that names the wrong pass is caught, not just a missing one.
 
 ## 2. A divergence this gate found and fixed
 

@@ -1518,7 +1518,12 @@ export function compileRust(ast, options = {}) {
   // programs that certify (docs/ESIR-v0.2.md §1.13).
   if (searches.some((d) => d.strategy === 'certify')) {
     for (const line of certifyPrelude(needsFdlibm)) lines.push(line);
-    for (const line of certifyHc4Prelude()) lines.push(line);
+    // The inverse-propagation pass travels only with a search that has
+    // constraints (docs/ESIR-v0.2.md §1.45); an unconstrained certificate runs
+    // no narrowing and calls none of it.
+    if (searches.some((d) => d.strategy === 'certify' && d.constraints.length > 0)) {
+      for (const line of certifyHc4Prelude()) lines.push(line);
+    }
     for (const line of certifyHelpers()) lines.push(line);
     lines.push('');
   }
@@ -1569,7 +1574,16 @@ export function compileRust(ast, options = {}) {
     if (decl.strategy === 'certify') {
       // Branch and bound over enclosures: a whole search algorithm, emitted in
       // place of the sampler path rather than bolted onto it.
-      for (const line of certifyRecordJson(idx, objName(objectives[0], 0), objectives[0].direction)) lines.push(line);
+      const certDims = space.dimensions.map((d) => d.name);
+      const certDimIndex = new Map(certDims.map((n, i) => [n, i]));
+      const certHc4 = collectHc4IrPredicates(decl, constraints, certDimIndex);
+      // The record says which pass each constraint gets (docs/ESIR-v0.2.md
+      // §1.48), from the same call that decides which rules are emitted.
+      const certNarrowing = JSON.stringify((decl.constraints || []).map((cname, ci) => ({
+        constraint: cname,
+        method: certHc4.some((p) => p.ci === ci) ? 'inverse_rules' : 'bisection_only',
+      })));
+      for (const line of certifyRecordJson(idx, objName(objectives[0], 0), objectives[0].direction, certNarrowing)) lines.push(line);
       emitCertifySearch({
         lines,
         idx,
@@ -2960,7 +2974,7 @@ function certifyHelpers() {
 }
 
 /** The `certified` block of the record, plus the claim sentence (src/solver.mjs). */
-function certifyRecordJson(idx, objectiveName, direction) {
+function certifyRecordJson(idx, objectiveName, direction, narrowingJson) {
   const L = [];
   L.push(`fn eig_cert_json_${idx}(c: &EigCert) -> String {`);
   L.push('    let guarantee = match c.status {');
@@ -2985,6 +2999,9 @@ function certifyRecordJson(idx, objectiveName, direction) {
   L.push('    s.push_str(&format!("\\"pruned_infeasible\\":{},", c.pruned_infeasible));');
   L.push('    s.push_str(&format!("\\"narrowed\\":{},", c.narrowed));');
   L.push('    s.push_str(&format!("\\"revised\\":{},", c.revised));');
+  // Which constraints carry an inverse rule and which narrow by bisection only
+  // (docs/ESIR-v0.2.md §1.48): a static list, emitted as data.
+  L.push(`    s.push_str("${('"narrowing":' + narrowingJson + ',').replace(/"/g, '\\"')}");`);
   L.push('    s.push_str(&format!("\\"status\\":\\"{}\\",", c.status));');
   L.push(`    s.push_str("\\"objective\\":\\"${escString(objectiveName)}\\",");`);
   L.push(`    s.push_str("\\"direction\\":\\"${direction}\\",");`);

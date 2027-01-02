@@ -225,6 +225,27 @@ for (const [name, src] of Object.entries(PROGRAMS)) {
   });
 }
 
+test('certify parity: the native inverse pass is emitted only when a search has constraints', async () => {
+  assert.ok(toolchain, 'no rustc found');
+  const unconstrained = `
+    space s { x: real in [0.0, 1.0] }
+    eigenstate { space s minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`;
+  const constrained = `
+    space s { x: real in [0.0, 1.0] }
+    constraint c { cfg.x >= 0.5 }
+    eigenstate { space s subject to [c] minimize (cfg.x - 0.3) * (cfg.x - 0.3) as err strategy certify 0.0001 mode one }`;
+  const plain = compileRust(parse(unconstrained), { source: 'u.es', resolution: 16 });
+  const bound = compileRust(parse(constrained), { source: 'c.es', resolution: 16 });
+  assert.equal(plain.includes('enum EigHc4Node'), false);
+  assert.equal(bound.includes('enum EigHc4Node'), true);
+  // The gate is about emitted text, never about the certificate: both programs
+  // still prove the interpreter's bound.
+  for (const src of [unconstrained, constrained]) {
+    const { interp, native } = await both(src);
+    assert.deepEqual(shared(native), shared(interp));
+  }
+});
+
 test('certify parity: a partial narrowing contributes nothing to the counters', async () => {
   assert.ok(toolchain, 'no rustc found');
   // The program `a chain of three constraints` above is the one that found this,

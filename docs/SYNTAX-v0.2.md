@@ -853,7 +853,9 @@ eigenstate {
   halvings per dimension). The report counts bisection halvings as `narrowed`
   and inverse coordinate tightenings as `revised`, separately from
   `pruned_infeasible` (boxes killed outright). Both engines run the same passes
-  in the same order.
+  in the same order, and the record's `narrowing` list says which pass each
+  constraint is eligible for (`inverse_rules` or `bisection_only`, docs/ESIR-v0.2.md
+  §1.48).
 - `proven_infeasible` / `no_feasible_point_found` distinguish "the constraints
   admit nothing anywhere" (a proof) from "the budget ran out before finding
   anything" (not a proof). Collapsing those two into one empty result would be

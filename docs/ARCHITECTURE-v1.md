@@ -1030,8 +1030,9 @@ same incumbent rule (`-upper <= sign*inc + tol`), the same stopping rule
 (`provenGap <= tol`, or the box budget popped once more and pushed back so the
 `remaining` count is honest), and the same record: `certified` with `method`,
 `tolerance`, `budget`, `gap`, `boxes`, `splits`, `evaluated`, `remaining`,
-`pruned_by_bound`, `pruned_infeasible`, `narrowed`, `revised`, `status`,
-`objective`, `direction` and the claim sentence, digits printed by the
+`pruned_by_bound`, `pruned_infeasible`, `narrowed`, `revised`, `narrowing`
+(which pass each constraint is eligible for), `status`, `objective`, `direction`
+and the claim sentence, digits printed by the
 shortest-round-trip `eig_num_text` both backends carry rather than by `%f`.
 
 What it certifies is the reference's own fragment: numbers, `+ - * /`, unary
@@ -1049,7 +1050,12 @@ backend to refuse about `certify` that the native backend does not: a profile is
 compile-time constant record, so its enclosure is a point, and the record is
 threaded through the emitted enclosure functions. `certifyCBlockers` and its
 `'constraints'` column value are deleted; both compiled backends refuse the same
-certified searches per reason, with the same sentences. `examples/certified_beam.es`
+certified searches per reason, with the same sentences. The constraint pass itself
+is emitted only for a program whose certified search has constraints
+(docs/ESIR-v0.2.md §1.45): the emitted source drops 23% in C and 26% natively for
+an unconstrained certificate, and the binary is unchanged because both compilers
+already dropped the unused statics — an audit-surface claim, not a footprint one.
+`examples/certified_beam.es`
 — a constrained search whose optimum sits on the constraint boundary — is
 therefore a **three-engine certificate** now, compared across the interpreter,
 the native binary and the C binary on the full record; `tests/certify_c.test.mjs`

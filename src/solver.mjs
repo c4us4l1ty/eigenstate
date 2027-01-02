@@ -539,11 +539,19 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
   // HC4 is an optimization over a deliberately small arithmetic subset.  A
   // predicate outside that subset is omitted here, not approximated: the
   // forward refutation and bisection passes below still cover it.
-  const hc4Predicates = constraintLines > 0
-    ? constraintNames.flatMap((name) => (rt.constraints.get(name)?.body || [])
-      .map((line) => encodeAstPredicate(line, dims))
-      .filter(Boolean))
-    : [];
+  // Which constraints have an *inverse rule* and which narrow by bisection only
+  // (docs/ESIR-v0.2.md §1.48). This is a static property of the predicate, not a
+  // count of how often a rule fired: a constraint whose every line falls outside
+  // the HC4 subset is enumerated here as `bisection_only`, in both compiled
+  // backends, from their own copy of the same encoder.
+  const encodableByConstraint = constraintNames.map((name) => (rt.constraints.get(name)?.body || [])
+    .map((line) => encodeAstPredicate(line, dims))
+    .filter(Boolean));
+  const narrowing = constraintNames.map((name, i) => ({
+    constraint: name,
+    method: encodableByConstraint[i].length > 0 ? 'inverse_rules' : 'bisection_only',
+  }));
+  const hc4Predicates = encodableByConstraint.flat();
   const hc4 = hc4Predicates.length > 0
     ? (box) => hc4Box(box, hc4Predicates, dims, HC4_ROUNDS)
     : null;
@@ -560,12 +568,21 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
     hc4,
   });
 
+  // `narrowing` sits directly after `revised` in the record — the two counters
+  // are the two passes, and the list says which pass each constraint gets. The
+  // three engines agree on key order, so the object is built in order rather
+  // than spread and appended.
+  const certified = {};
+  for (const [key, value] of Object.entries(outcome.certified)) {
+    certified[key] = value;
+    if (key === 'revised') certified.narrowing = narrowing;
+  }
   return {
     incumbent: outcome.incumbent
       ? { cfg: outcome.incumbent.cfg, value: outcome.incumbent.value }
       : null,
     certified: {
-      ...outcome.certified,
+      ...certified,
       objective: objectiveName(objective, 0),
       direction: objective.dir,
       // The claim, in one sentence, so the report cannot be read as stronger

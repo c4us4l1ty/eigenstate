@@ -1157,7 +1157,11 @@ export function compileC(ast, options = {}) {
   }
 
   if (searches.some((d) => d.strategy === 'certify')) {
-    for (const line of certifyPrelude(needsFdlibm)) lines.push(line);
+    // The constraint pass travels only with a search that has constraints
+    // (docs/ESIR-v0.2.md §1.45): nothing else calls it, and an unconstrained
+    // certificate proves the same bound without it.
+    const needsConstraints = searches.some((d) => d.strategy === 'certify' && (d.constraints || []).length > 0);
+    for (const line of certifyPrelude(needsFdlibm, needsConstraints)) lines.push(line);
     lines.push('');
   }
 

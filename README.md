@@ -277,7 +277,10 @@ a dimension and drops a half the constraints have already refuted; a separate
 HC4-style inverse pass revises the supported arithmetic comparison predicates in
 both engines. On the current `examples/certified_beam.es` run, the certificate is
 55 boxes and 173 exact evaluations with 13 inverse revisions (`revised`), while
-`narrowed` continues to count bisection halvings. The reported incumbent and
+`narrowed` continues to count bisection halvings; the record's `narrowing` list
+says which pass each constraint is eligible for (`inverse_rules` or
+`bisection_only`), and a constraint outside the inverse subset never contributes
+to `revised`. The reported incumbent and
 proven gap are observations of this run, not a claim of speedup over hand-written
 Rust.
 
