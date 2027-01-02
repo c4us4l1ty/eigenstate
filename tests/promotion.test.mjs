@@ -503,3 +503,31 @@ test('promotion: a tampered journal is refused rather than silently replayed', a
   assert.equal(existsSync(store.candidatePath(candidateDigest(next))), false,
     'a damaged journal must not gain a candidate artifact');
 });
+
+test('§1.76 a candidate that is not a JSON object is refused, not dereferenced', () => {
+  // `promote` read `candidate.admission` before anything validated the shape, so
+  // a file containing `null` — or a number, or a string — died with
+  // `TypeError: Cannot read properties of null (reading 'admission')` and a Node
+  // traceback: exit 1 with no record, and nothing a caller could act on.
+  const dir = join(work, 'cli-shape');
+  const cases = [['null', 'null'], ['number', '42'], ['string', '"candidate"'], ['array', '[]']];
+  for (const [label, body] of cases) {
+    const file = join(work, `cli-shape-${label}.json`);
+    writeFileSync(file, body);
+
+    const plain = runCli(['promote', file, '--promotion', dir]);
+    assert.equal(plain.status, 1, `${label}: expected exit 1`);
+    assert.doesNotMatch(plain.stderr, /TypeError|at .*\.mjs:\d+/, `${label}: leaked a JS traceback`);
+    assert.match(plain.stderr, /candidate: .*not a JSON object/, `${label}: ${plain.stderr}`);
+
+    const withJson = runCli(['promote', file, '--promotion', dir, '--json']);
+    assert.equal(withJson.status, 1, label);
+    const record = JSON.parse(withJson.stdout.trim());
+    assert.equal(record.ok, false);
+    assert.equal(record.exit, 1);
+    assert.equal(record.error.category, 'promotion');
+    assert.match(record.error.message, /not a JSON object/);
+  }
+  // Nothing was written to the journal by any of those attempts.
+  assert.equal(openPromotion(dir).replay().records, 0);
+});

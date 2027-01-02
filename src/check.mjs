@@ -27,7 +27,7 @@ import { certifyBlocker, DEFAULT_CERTIFY_BUDGET } from './space.mjs';
 import { describeExpr } from './exprtext.mjs';
 import { allSearches } from './search-index.mjs';
 import { provePostcondition, proveInvariant } from './discharge.mjs';
-import { diagnosticFrom } from './diagnostics.mjs';
+import { diagnosticFrom, isStackOverflow, overflowDiagnostic } from './diagnostics.mjs';
 import { registerChecker } from './esir.mjs';
 import { checkEffectDeclarations } from './effectcheck.mjs';
 
@@ -128,6 +128,22 @@ function isLiteralish(node) {
 }
 
 export function checkProgram(ast) {
+  try {
+    return checkProgramBody(ast);
+  } catch (e) {
+    // A long *flat* expression is the case that reaches this: 20 000 summed terms
+    // recurse one `checkExpr` per operator, and the engine's stack ran out inside
+    // the checker, surfacing as an uncaught RangeError with a Node traceback
+    // (§1.77). The depth limit belongs to the engine, so the record says that.
+    if (isStackOverflow(e)) {
+      const diagnostic = overflowDiagnostic('checker');
+      return { errors: [diagnostic.message], warnings: [], diagnostics: [diagnostic] };
+    }
+    throw e;
+  }
+}
+
+function checkProgramBody(ast) {
   const errors = [];
   const warnings = [];
   // Diagnostics carry what an agent needs and a string cannot: a stable code,

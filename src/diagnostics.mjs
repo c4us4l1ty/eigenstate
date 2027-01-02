@@ -59,6 +59,10 @@ export const CODES = Object.freeze({
   // backend and reserved names
   ES0601: { category: 'backend', summary: 'construct has no engine that executes it (refused rather than ignored)' },
   ES0701: { category: 'backend', summary: 'identifier uses the reserved eig_ prefix' },
+  // Resource limits of this engine (not errors in the source): a program that
+  // recurses deeper than the checker can follow gets a diagnostic, not a
+  // JS traceback (§1.77).
+  ES0110: { category: 'resource', summary: 'the source nests deeper than this engine can follow' },
   ES0900: { category: 'other', summary: 'diagnostic with no more specific code' },
 });
 
@@ -170,6 +174,32 @@ export function diagnosticFrom(message, { severity = 'error', line = null, decla
     fix: fixFrom(message),
     line,
     declaration,
+  };
+}
+
+/** True for the engine's own stack limit, which is a resource, not a bug. */
+export function isStackOverflow(error) {
+  return error instanceof RangeError && /Maximum call stack size exceeded/.test(error.message);
+}
+
+/**
+ * The diagnostic for a walk that recursed past this engine's stack.
+ *
+ * `V8`'s limit is a property of the engine, not of the program's meaning: the
+ * same source may check under a larger stack. The record says so, and names the
+ * phase, rather than reporting a syntax error the source does not have.
+ */
+export function overflowDiagnostic(phase, file = null) {
+  const message = `the ${phase} recursed past this engine's stack: the program nests deeper than the engine can follow`
+    + ' (a resource limit, not a syntax error — split the expression into named values)';
+  return {
+    severity: 'error',
+    code: 'ES0110',
+    category: 'resource',
+    message,
+    fix: 'split the expression into named values, or flatten the nesting',
+    line: null,
+    file,
   };
 }
 

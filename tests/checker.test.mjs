@@ -1,9 +1,15 @@
 // Eigenstate checker tests (src/check.mjs): types, dimensions, names.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
+
+const CLI = join(dirname(dirname(fileURLToPath(import.meta.url))), 'bin', 'eigenstate.mjs');
 
 const errorsOf = (src) => checkProgram(parse(src)).errors;
 const ok = (src) => assert.deepEqual(errorsOf(src), [], `expected clean check for: ${src}`);
@@ -539,4 +545,53 @@ test('scope: the interpreter runs the body with narrowed authority', async () =>
   const partialRun = await evaluateProgram(partial, { resolution: 8 });
   assert.ok(partialRun.errors.some((e) => /Unbound identifier 'vault'/.test(e)), partialRun.errors.join(' | '));
   assert.ok(!partialRun.errors.some((e) => /Unbound identifier 'util'/.test(e)), partialRun.errors.join(' | '));
+});
+
+test('§1.77 a program too deep for the checker is a diagnostic, not a traceback', () => {
+  // A flat sum of 20 000 terms recursed one `checkExpr` per operator and the
+  // engine's stack ran out inside the checker: the process died with
+  // `RangeError: Maximum call stack size exceeded` and a Node traceback, exit 1,
+  // no diagnostic. `check`/`run`/`esir`/`compile` now answer with ES0110, which
+  // says what happened (a limit of the engine) and what to do about it.
+  const dir = mkdtempSync(join(tmpdir(), 'es-depth-'));
+  const write = (name, terms) => {
+    const sum = `cfg.x${' + cfg.x'.repeat(terms - 1)}`;
+    const file = join(dir, name);
+    writeFileSync(file, `space s { x: real in [0.0, 1.0] }\n`
+      + `eigenstate { space s minimize ${sum} as e strategy grid mode one }\n`);
+    return file;
+  };
+  try {
+    // The measured boundary on this engine: 975 terms check, 1000 do not.
+    const shallow = write('shallow.es', 975);
+    const shallowRun = spawnSync(process.execPath, [CLI, 'check', shallow], { encoding: 'utf8' });
+    assert.equal(shallowRun.status, 0, shallowRun.stderr);
+
+    const deep = write('deep.es', 2000);
+    for (const cmd of ['check', 'esir', 'run', 'compile']) {
+      const args = [CLI, cmd, deep, ...(cmd === 'compile' ? ['--support'] : []), '--json'];
+      const r = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 1 << 28 });
+      assert.equal(r.status, 1, `${cmd}: expected a refusal`);
+      assert.doesNotMatch(r.stderr, /RangeError|at .*\.mjs:\d+/, `${cmd}: leaked a JS traceback`);
+      const doc = JSON.parse(r.stdout.trim());
+      assert.equal(doc.ok, false, cmd);
+      assert.equal(doc.exit, 1, cmd);
+      assert.equal(doc.diagnostics[0].code, 'ES0110', cmd);
+      assert.equal(doc.diagnostics[0].category, 'resource', cmd);
+      assert.match(doc.diagnostics[0].fix, /split the expression/);
+    }
+
+    // The parser's own limit still reports where it always did: ES0100, because
+    // that limit is reached while parsing and the source really is beyond the
+    // grammar reader's depth.
+    const parens = join(dir, 'parens.es');
+    writeFileSync(parens, `space s { x: real in [0.0, 1.0] }\n`
+      + `eigenstate { space s minimize ${'('.repeat(5000)}cfg.x${')'.repeat(5000)} as e strategy grid mode one }\n`);
+    const parsed = spawnSync(process.execPath, [CLI, 'check', parens], { encoding: 'utf8' });
+    assert.equal(parsed.status, 1);
+    assert.match(parsed.stderr, /ES0100/);
+    assert.match(parsed.stderr, /Maximum call stack size exceeded/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
