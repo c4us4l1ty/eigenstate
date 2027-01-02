@@ -649,8 +649,12 @@ fn main { print db.get(3) }     // 6
 - A method whose name shadows a top-level function or a builtin is refused:
   inside the body a bare `get(...)` would otherwise mean something different
   from `get(...)` elsewhere in the program.
-- Services are **interpreter-only**. The Rust backend refuses `service` by
-  name, so a program that calls one must be run with `eigenstate run`.
+- Both compiled backends lower services (docs/ESIR-v0.2.md §1.39): each method
+  is emitted once, under a mangled name, and a call to it is a direct call — no
+  dispatch and nothing replaceable. The gate is the checker's (§4.6b), so a
+  compiled program only contains calls the checker already allowed, and a
+  sibling call by bare name resolves to the sibling exactly as it does in the
+  interpreter.
 
 ### 4.6b Capabilities: gating that is checked, not annotated
 
@@ -693,12 +697,13 @@ The rules, in full:
 - **The interpreter repeats the refusal at runtime.** `eigenstate run` checks
   first, but `evaluateProgram` is a public entry point: a caller that skips the
   checker gets the same error instead of authority the program never declared.
-- **`requires` is a check-time property and lowers to nothing.** The Rust backend
-  accepts the clause and emits byte-identical code with or without it
-  (`tests/fixtures/capability_gate.es` is snapshotted to prove it). Since the
-  backend refuses `service`, a compiled program cannot reach a gated service at
-  all; and every call the checker allowed was allowed by a static rule, so there
-  is nothing left to enforce at runtime in the native program.
+- **`requires` is a check-time property and lowers to nothing.** Both backends
+  accept the clause and emit byte-identical code with or without it
+  (`tests/fixtures/capability_gate.es` is snapshotted to prove it). A compiled
+  program *can* reach a gated service — services lower since
+  docs/ESIR-v0.2.md §1.39 — and it carries no runtime gate, which is sound for
+  exactly one reason: every call it contains was allowed by a static rule, and a
+  program the checker refuses never reaches emission.
 
 ESIR records the outcome honestly per service: a gated service carries a
 `capability_gating` obligation with status `statically_checked` and
@@ -1441,10 +1446,10 @@ change to the engines, never by a better description.
   the other (ESIR-v0.2 §1.33).
 
 What this does **not** mean: that every construct runs. `observe`, `fit`,
-`provide`, `service` and `scope` are still refused by name in both compiled
-backends, and §6 lists them — a *refusal* is a backend saying "not yet", with
-the same sentence everywhere; a *divergence* was two engines disagreeing about a
-program they both accept. The differential suite is what holds the line, and the
+`provide` and `scope` are still refused by name in both compiled backends, and §6
+lists them — a *refusal* is a backend saying "not yet", with the same sentence
+everywhere; a *divergence* was two engines disagreeing about a program they both
+accept. The differential suite is what holds the line, and the
 distinction is the reason it exists.
 
 ## 7. Native binary output contract

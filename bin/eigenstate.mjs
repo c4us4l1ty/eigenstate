@@ -1033,7 +1033,11 @@ async function doctorCmd(args) {
     native: {
       available: Boolean(toolchain),
       backend: 'rust',
-      lowers: native.lowered || ['space', 'constraint', 'eigenstate', 'fn', 'task', 'record', 'profile'],
+      // The record's field is `loweredSummary`; reading `lowered` (which never
+      // existed) meant this answer silently fell back to a hardcoded list and
+      // reported seven kinds however many the backend had gained — `service`
+      // was the one that made the staleness visible (docs/ESIR-v0.2.md §1.39).
+      lowers: native.loweredSummary,
       inert: native.inert,
       refuses: [...Object.values(native.refusedKinds), ...Object.values(native.refusedBuiltins),
         ...Object.values(native.refusedStrategies)].sort(),
@@ -1043,7 +1047,7 @@ async function doctorCmd(args) {
       backend: 'c',
       cc: cc ? cc.cc : null,
       version: cc ? cc.version : null,
-      lowers: cBackend.lowered || ['space', 'constraint', 'law', 'eigenstate', 'profile'],
+      lowers: cBackend.loweredSummary,
       refuses: [...Object.values(cBackend.refusedKinds), ...Object.values(cBackend.refusedBuiltins),
         ...Object.values(cBackend.refusedStrategies)].sort(),
     },

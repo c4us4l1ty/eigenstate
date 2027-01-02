@@ -133,6 +133,11 @@ const EXPECTED = {
   // performs `admit`, `refuse`, `race` and `par`, which the coverage half of the
   // effects sweep gates (§1.37).
   'journal_and_scan.es': { ok: true, lowers: true },
+  // A service and its capability gate (docs/ESIR-v0.2.md §1.39): a plain
+  // service, a gated one called from a `requires [net]` body and from `main`
+  // (which holds the whole authority), and an `admit` inside a method. Prints
+  // `2 8 10` in all three engines and erases the same 2 bits.
+  'service_gate.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

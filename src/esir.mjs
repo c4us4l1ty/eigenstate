@@ -127,7 +127,7 @@ export { typeToEsir };
 // ---------------------------------------------------------------------------
 
 
-export function collectFacts(body, userFns, services = new Set(), mode = 'stmts') {
+export function collectFacts(body, userFns, services = new Set(), mode = 'stmts', self = null) {
   const calls = new Set();
   const effects = new Set();
   const cfgReads = new Set();
@@ -222,7 +222,15 @@ export function collectFacts(body, userFns, services = new Set(), mode = 'stmts'
       case 'Replay': effects.add('replay'); return;
       case 'Call': {
         if (e.callee) {
-          if (e.callee.kind === 'Ident' && userFns.has(e.callee.name)) calls.add(e.callee.name);
+          // A *sibling* method call: inside `db.a`'s body, a bare `b(x)` names
+          // `db.b` when that method exists. `self` is the enclosing service, so
+          // the fact is recorded as a service call and its effects fold — the
+          // interpreter resolves a sibling first, and dropping the edge here is
+          // how a `print` inside a method reached through a sibling would vanish
+          // from the caller's closure (§1.38's rule, one resolution later).
+          const sibling = self && self.methods.has(e.callee.name) ? `${self.service}.${e.callee.name}` : null;
+          if (e.callee.kind === 'Ident' && sibling) serviceCalls.add(sibling);
+          else if (e.callee.kind === 'Ident' && userFns.has(e.callee.name)) calls.add(e.callee.name);
           if (e.callee.kind === 'Field' && e.callee.object && e.callee.object.kind === 'Ident'
               && services.has(e.callee.object.name)) {
             serviceCalls.add(`${e.callee.object.name}.${e.callee.field}`);
@@ -351,6 +359,11 @@ export const BACKEND_SUPPORT = Object.freeze({
       // lowercase statement kinds, and the capitalized spellings the checker
       // tolerates, all reach the emitter as the same two nodes.
       'race', 'par', 'Race', 'Par',
+      // `Service` joined on 2026-12-30 (docs/ESIR-v0.2.md §1.39). A service is
+      // a named group of methods with a checker-enforced capability gate; the
+      // declaration is not a runtime object here, so refusing it was a
+      // divergence from an interpreter that merely ran the method bodies.
+      'Service',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -361,13 +374,17 @@ export const BACKEND_SUPPORT = Object.freeze({
     expressionKinds: Object.freeze([
       'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field',
       'Index', 'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert',
+      // A service method call is an IR-only kind (`svcmethod`, §1.39) — the
+      // grammar has no such node, so it has no row here: the AST the refusal
+      // walk sees is a `Call` on a `Field`, and that call is lowered. Listing an
+      // IR-only kind in this table would be a dead key, which the support-matrix
+      // test refuses.
       // Replay has its own backend disposition below.
     ]),
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
-      Service: 'service',
       // `race`/`par` left this row on 2026-12-31 (docs/ESIR-v0.2.md §1.36):
       // both are statements with no value, so lowering them is exactly the
       // question "which branches ran, and in what order" — and both backends now
@@ -400,7 +417,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse', 'race', 'par']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse', 'race', 'par', 'service']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
@@ -444,6 +461,10 @@ export const BACKEND_SUPPORT = Object.freeze({
       'Admit', 'Refuse',
       // `race`/`par` (§1.36): a scan and a sequence, in every engine.
       'race', 'par', 'Race', 'Par',
+      // `Service` (§1.39): methods are emitted as mangled functions and calls
+      // become direct calls — the capability gate is the checker's, and the
+      // interpreter's registry decides reachability the same way.
+      'Service',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -453,13 +474,15 @@ export const BACKEND_SUPPORT = Object.freeze({
     expressionKinds: Object.freeze([
       'Number', 'Bool', 'String', 'Ident', 'Unary', 'Binary', 'Field',
       'Index', 'ArrayLit', 'RecordLit', 'Range', 'Call', 'Cast', 'Convert',
+      // A service method call is the IR-only kind `svcmethod` (§1.39): the
+      // grammar's node is `Call` on a `Field`, so there is nothing to classify
+      // here (an IR-only key would be a dead key in the matrix).
       // Replay is lowered through lowersKinds above.
     ]),
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Observe: 'observe', Fit: 'fit',
       Provide: 'provide', Scope: 'scope',
-      Service: 'service',
       // `race`/`par` left this row on 2026-12-31 (docs/ESIR-v0.2.md §1.36):
       // both are statements with no value, so lowering them is exactly the
       // question "which branches ran, and in what order" — and both backends now
@@ -479,7 +502,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       // were dead and a race/par program crashed IR construction instead of
       // being refused by name.
     }),
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse', 'race', 'par']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse', 'race', 'par', 'service']),
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({ push: "builtin 'push'" }),
     // Certified search is a whole algorithm (interval branch and bound), not a
@@ -941,7 +964,10 @@ export function buildEsir(ast, options = {}) {
   const serviceMethodFacts = new Map();
   for (const decl of ast.decls.filter((d) => d.kind === 'Service')) {
     for (const method of decl.methods || []) {
-      serviceMethodFacts.set(`${decl.name}.${method.name}`, collectFacts(method.body, userFns, services));
+      serviceMethodFacts.set(`${decl.name}.${method.name}`, collectFacts(method.body, userFns, services, 'stmts', {
+        service: decl.name,
+        methods: new Set((decl.methods || []).map((m) => m.name)),
+      }));
     }
   }
   const nodes = new Map(); // key -> { own, calls, serviceCalls, declared }
@@ -1213,7 +1239,14 @@ export function buildEsir(ast, options = {}) {
         parameters: (sig.params || []).map((p) => ({ name: p.name, type: typeToEsir(p.type) })),
         returns: typeToEsir(sig.ret),
         statements: (m.body || []).length,
-        body: lower.block(m.body),
+        // The method's own service scope: a bare sibling call (`b(x)` inside
+        // `a`'s body) resolves to `svc.b`, which is where the interpreter looks
+        // first. Parameters shadow a method name, so the lowering needs them.
+        body: lower.block(m.body, {
+          service: d.name,
+          methods: (d.methods || []).map((x) => x.name),
+          params: (sig.params || []).map((p) => p.name),
+        }),
         // What the method itself does, and what it reaches through the calls
         // in its body (§1.38). A caller's `effectsClosure` folds these, so a
         // calm-looking `db.get()` cannot hide the `print` inside it.

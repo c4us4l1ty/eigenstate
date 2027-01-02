@@ -18,6 +18,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
+import { BACKEND_SUPPORT } from '../src/esir.mjs';
 import { fileURLToPath } from 'node:url';
 import { CODES, codeFor, fixFrom, diagnosticFrom } from '../src/diagnostics.mjs';
 import { guideIndex, guide } from '../src/guide.mjs';
@@ -123,7 +124,15 @@ test('agent: doctor --json answers the environment question in one shot', () => 
   assert.equal(doc.interpreter, 'ready');
   assert.ok(typeof doc.native.available === 'boolean');
   assert.ok(doc.native.lowers.includes('space'));
-  assert.ok(doc.native.refuses.includes('service'));
+  // `service` lowered in docs/ESIR-v0.2.md §1.39; the declarations the backend
+  // still refuses are named here, one of them, so the claim is not vacuous.
+  assert.ok(doc.native.lowers.includes('service'));
+  assert.ok(doc.native.refuses.includes('scope'));
+  // The list is the backend record itself, not a copy of it: it used to read a
+  // field that does not exist and fall back to a seven-kind hardcoded array, so
+  // `doctor` under-reported every kind the backend had gained since (§1.39).
+  assert.deepEqual(doc.native.lowers, BACKEND_SUPPORT.native.loweredSummary);
+  assert.deepEqual(doc.c.lowers, BACKEND_SUPPORT.c.loweredSummary);
   // `certify` is lowered now; what the backend still refuses is the part of it
   // it cannot enclose, and the doctor output names that part rather than the
   // strategy (docs/ESIR-v0.2.md §1.13).

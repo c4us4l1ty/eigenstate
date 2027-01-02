@@ -76,6 +76,14 @@ export const BUILTIN_NAMES = new Set([
  * exists to remove.
  */
 export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
+  // Which service a body belongs to, when it belongs to one. A method body may
+  // call a sibling by its bare name (`fn twice(k) { return get(k) }`), and the
+  // interpreter resolves that name to the sibling *before* any global function
+  // of the same name (src/runtime.mjs `evalCall`). So the lowering resolves it
+  // the same way, and `block(stmts, { service })` is how a caller says "these
+  // statements are a method body of that service".
+  let serviceScope = null;
+
   function expr(node) {
     if (node === null || node === undefined) return null;
     switch (node.kind) {
@@ -153,6 +161,20 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
         }
         if (!callee || callee.kind !== 'Ident') {
           throw new Error(`IR: cannot lower a call whose target is '${callee && callee.kind}' — only named functions, builtins and service methods are callable`);
+        }
+        // A sibling method call: inside `svc.a`'s body, `b(x)` names
+        // `svc.b` when that method exists and no parameter shadows it. The
+        // interpreter binds siblings into the method's environment and looks
+        // there first, so this is the same resolution, made once, in the IR.
+        if (serviceScope && serviceScope.methods.has(callee.name) && !serviceScope.params.has(callee.name)) {
+          return {
+            k: 'svcmethod',
+            service: serviceScope.service,
+            method: callee.name,
+            args: (node.args || []).map(expr),
+            argTypes: (node.args || []).map((a) => typeToEsir(a._type)),
+            t: typeToEsir(node._type),
+          };
         }
         return {
           k: builtins.has(callee.name) ? 'builtin' : 'call',
@@ -288,8 +310,23 @@ export function makeLowering({ builtins = BUILTIN_NAMES } = {}) {
     }
   }
 
-  function block(stmts) {
-    return (stmts || []).map(stmt);
+  function block(stmts, scope = null) {
+    // Nested blocks (an `if` inside a method) call `block` with no scope and
+    // must keep the enclosing one, so this saves and restores rather than
+    // setting unconditionally.
+    const previous = serviceScope;
+    if (scope) {
+      serviceScope = {
+        service: scope.service,
+        methods: new Set(scope.methods || []),
+        params: new Set(scope.params || []),
+      };
+    }
+    try {
+      return (stmts || []).map(stmt);
+    } finally {
+      serviceScope = previous;
+    }
   }
 
   /** A constraint body is a list of expressions, not a block. */

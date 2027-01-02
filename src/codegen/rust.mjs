@@ -43,6 +43,19 @@ function escIdent(name) {
   return RUST_KEYWORDS.has(name) ? `${name}_es` : name;
 }
 
+/**
+ * The emitted name of a service method (`docs/ESIR-v0.2.md` §1.39).
+ *
+ * A service method is a function that is defined once — the interpreter's
+ * registry decides reachability, and the checker decides that — so both backends
+ * give it an ordinary name and call it directly. The prefix is `eig_`, which the
+ * checker refuses in user identifiers, so a mangled name cannot collide with a
+ * declaration.
+ */
+function serviceFnName(service, method) {
+  return `eig_svc_${escIdent(service)}_${escIdent(method)}`;
+}
+
 function escString(s) {
   let out = '';
   for (const ch of s) {
@@ -508,10 +521,17 @@ export function compileRust(ast, options = {}) {
       case 'index': return place(node);
       // `replay log` as a value: the chain head as an int (docs/ESIR-v0.2.md §1.23).
       case 'replay': return `eig_store_replay("${escString(node.store)}")`;
+      // A service method call (docs/ESIR-v0.2.md §1.39): a plain call to the
+      // mangled function emitted above. The capability gate that decides
+      // whether this call is *allowed* has already run in the checker.
+      case 'svcmethod': {
+        const args = node.args.map(expr).join(', ');
+        return `${serviceFnName(node.service, node.method)}(${args})`;
+      }
       // These lower into the IR (the language has them) but this backend does
       // not emit them; the refusal table stops such a program before it gets
       // here, so reaching this case would be a bug in `support.native`.
-      case 'svcmethod': case 'range':
+      case 'range':
         throw new Error(`codegen: '${node.k}' is in the IR but not lowered by this backend — the refusal table should have caught it`);
       default:
         throw new Error(`codegen: cannot lower expression kind '${node.k}'`);
@@ -1031,6 +1051,43 @@ export function compileRust(ast, options = {}) {
       lines.push(`fn ${rustName}(${params})${retT} {\n${bodyLines}${tail}\n}`);
     }
     lines.push('');
+  }
+
+  // ---- services ----
+  //
+  // A `service` is a named group of methods with a capability gate
+  // (docs/SYNTAX-v0.2.md §4.6). The gate is the *checker's*: a call from a body
+  // whose `requires` list does not cover the service's list is ES0502 at the
+  // call site, before either engine runs. So at run time a method call is a
+  // call to a function that is defined once — there is no dispatch, nothing is
+  // replaceable (`provide` records an intent and returns), and the interpreter's
+  // registry decides only whether the caller may reach the method at all.
+  // Refusing the declaration here, which both backends did until §1.39, was not
+  // a capability boundary: the interpreter ran the same bodies.
+  //
+  // Each method is emitted under a mangled name (`eig_svc_<service>_<method>`,
+  // collision-free because user identifiers may not begin with `eig_`), and an
+  // IR `svcmethod` expression becomes a call to it.
+  for (const svc of module.services || []) {
+    for (const method of svc.methods || []) {
+      const fnName = serviceFnName(svc.name, method.name);
+      // A method body that assigns a parameter gets it as `mut`, exactly as a
+      // transform body does: the IR emits the assignment, and Rust needs the
+      // binding mutable for it (the same `assignedIn` the fn path uses below).
+      const assigned = assignedIn(method.body);
+      const paramsMut = method.parameters
+        .map((p) => `${assigned.has(p.name) ? 'mut ' : ''}${escIdent(p.name)}: ${rustTypeOf(p.type, `parameter '${p.name}' of service method '${svc.name}.${method.name}'`)}`)
+        .join(', ');
+      const declared = method.returns && method.returns.base !== 'void'
+        ? ` -> ${rustTypeOf(method.returns, `return type of service method '${svc.name}.${method.name}'`)}`
+        : '';
+      const bodyLines = (method.body || []).length ? block(method.body, 1) : '';
+      const tail = declared && method.body[method.body.length - 1]?.k !== 'return'
+        ? `\n    panic!("fallthrough in ${escIdent(svc.name)}.${escIdent(method.name)}")`
+        : '';
+      lines.push(`fn ${fnName}(${paramsMut})${declared} {\n${bodyLines}${tail}\n}`);
+      lines.push('');
+    }
   }
 
   if (measurePerConfig && memoCacheNames.length > 0) {

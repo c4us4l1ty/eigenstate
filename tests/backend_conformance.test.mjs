@@ -129,6 +129,49 @@ const PROGRAMS = {
 // rather than the evidence record the kit compares above — the same standard,
 // applied to the part of the language the search kit does not reach.
 const VALUE_PROGRAMS = {
+  // A service is a named group of methods with a checker-enforced capability
+  // gate, not a runtime object (docs/ESIR-v0.2.md §1.39): the methods are
+  // emitted once and called directly. The interpreter ran them all along, so
+  // "the same program prints the same lines" is the obligation that was
+  // missing, and it covers the two shapes a printer could get wrong — one
+  // service calling another, and two methods of one service calling each other
+  // (which C needs a prototype for).
+  'a service called across services and recursively': `
+    service base {
+        fn inc(k: int) -> int { return k + 1 }
+    }
+    service top {
+        fn dbl(k: int) -> int { return base.inc(k) * 2 }
+        fn quad(k: int) -> int { return dbl(k) }
+        fn even(k: int) -> bool { if k <= 0 { return true } return top.odd(k - 1) }
+        fn odd(k: int) -> bool { if k <= 0 { return false } return top.even(k - 1) }
+    }
+    fn main {
+        print top.dbl(2)
+        print top.quad(3)
+        print top.even(4)
+        print top.odd(4)
+        print base.inc(base.inc(0))
+    }`,
+  // The gate is the checker's (ES0502 at the call site), and the interpreter
+  // checks it again at run time; the emitted program has no gate to check,
+  // which is only sound because both of those fail closed.
+  'a gated service called from a body that holds the capability': `
+    capability net { connect(url) }
+    service clock {
+        fn tick(k: int) -> int { return k + 1 }
+    }
+    service telemetry requires [net] {
+        fn sample(k: int) -> int { return clock.tick(k) * 2 }
+    }
+    fn poll(k: int) -> int requires [net] {
+        return telemetry.sample(k)
+    }
+    fn main {
+        print clock.tick(1)
+        print poll(3)
+        print telemetry.sample(4)
+    }`,
   'a record copied and then both used': `
     record Point { x: real, y: real }
     fn shift(p: Point, d: real) -> Point { return Point { x: p.x + d, y: p.y } }

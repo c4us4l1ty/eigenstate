@@ -784,8 +784,14 @@ expression-position `replay` was found. The surface notation `A → B ! ℰ`
 itself was unbuilt at the time of writing; it landed with
 docs/ESIR-v0.2.md §1.38 as `fn f(x: int) -> int ! {print}` — a checked
 declaration, erased by both backends, folded into callers as an
-interface. No other slice changes; no gate in ARCHITECTURE-v1.md is
-renumbered, waived or reordered by this appendix.
+interface. F6's remaining asymmetry is now gone as well: a `service` was the
+last construct the interpreter *executed* while both compiled backends refused
+its declaration, and §1.39 lowered it — one emitted function per method, a direct
+call, and the capability gate left where it was, in the checker. Nothing about
+the assessment's F6 wording changes; what changes is that "the interpreter runs
+it, the backends refuse it by name" no longer describes a whole class of
+programs. No other slice changes; no gate in ARCHITECTURE-v1.md is renumbered,
+waived or reordered by this appendix.
 
 ---
 

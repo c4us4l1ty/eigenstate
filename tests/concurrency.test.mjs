@@ -227,12 +227,14 @@ test('concurrency: the support record moved for both backends, and nothing else 
     }
   }
   // The static table: two rows left it, and the rows this slice did not touch
-  // are still there — a scope, a service, and the three journal statements.
+  // are still there — a scope, a `provide`/`observe`/`fit`, and the journal
+  // statements. (`Service` left this list later, in docs/ESIR-v0.2.md §1.39;
+  // tests/service_lowering.test.mjs owns that row now.)
   const matrix = renderSupportMatrix();
   for (const kind of ['race', 'par', 'Race', 'Par']) {
     assert.ok(!matrix.includes(`| \`${kind}\` | refuses`), `${kind} still has a refusal row`);
   }
-  for (const [kind, sentence] of [['Scope', 'scope'], ['Service', 'service'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
+  for (const [kind, sentence] of [['Scope', 'scope'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
     assert.ok(matrix.includes(`| \`${kind}\` | refuses — ${sentence} |`), `${kind} lost its refusal row`);
   }
 });
