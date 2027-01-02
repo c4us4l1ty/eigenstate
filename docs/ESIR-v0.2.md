@@ -3119,8 +3119,9 @@ because no program in either corpus reached a narrowing that fails partway; the
 new program is in both tables now, `tests/certified_parity.test.mjs` and
 `tests/certify_c.test.mjs`.
 
-**Evidence.** `tests/certify_c.test.mjs` grew from 17 claims to 29. Ten programs
-are compared field for field against the interpreter — the half-plane, an `==` on
+**Evidence.** `tests/certify_c.test.mjs` grew from 17 claims to 29 (32 after
+§1.45–§1.46 added rows). Ten programs are compared field for field against the
+interpreter — the half-plane, an `==` on
 an integer dimension, a disjunction (which is the one that proves *bisection* is
 emitted: `narrowed: 224`, HC4 has no rule for `||`), a negated conjunction, a
 product, a quotient, a square, a three-constraint chain (the only one in the
@@ -3157,15 +3158,15 @@ the tree restored:
 | a root the constraints refuted sampled anyway | 1 (a root the constraints refute: `proven_infeasible`, 0 evaluations) |
 | the HC4 count committed before the box is proven non-empty | 1 (a chain that gives out partway) — and the same defect in the native emitter fails 2 in `tests/certified_parity.test.mjs` |
 | the two `pruned_infeasible` sites dropped | 1 (the chain, which is the only program that reaches them) |
-| `eig_hc4_eval`'s `Div` case replaced by a whole line | **none** — see below |
+| `eig_hc4_eval`'s `Div` case replaced by a whole line | **none at the time** — §1.46 closed this |
 
-The last row is stated rather than hidden: no program in the corpus distinguishes
-the `Div` node's *enclosure* from an unbounded one, because in every predicate we
-have, the allowed interval computed from it dominates. The `Div` *inverse* rule is
-pinned (row three), and the `div` enclosure itself is pinned elsewhere (§1.42's
-bit-exact probe), but the HC4 evaluation of a division node is covered only by
-construction. A future program with a division whose upper bound is tighter than
-its sibling's would close it.
+The last row was stated rather than hidden: at the end of this slice no program in
+the corpus distinguished the `Div` node's *enclosure* from an unbounded one,
+because in every predicate we had, the allowed interval computed from it
+dominated. The `Div` *inverse* rule is pinned (row three), and the `div` enclosure
+itself is pinned elsewhere (§1.42's bit-exact probe), but the HC4 evaluation of a
+division node was covered only by construction. §1.46 is the program that
+division needed, and it closes this row.
 
 ### 1.44 The C certificate reads profiles, and that is the last `certify` refusal
 
@@ -3265,6 +3266,35 @@ programs still prove the interpreter's bound field for field).
 Closing the gate — never emitting the pass — fails 14 of 30: every constrained
 certificate no longer builds, which is the boundary the gate has to stay inside.
 (3) Removing the native gate fails the native claim (1 of 23).
+
+### 1.46 A quotient whose enclosure is narrower than what it is compared to
+
+§1.43 ended with one measured honesty note: replacing `eig_hc4_eval`'s `Div` case
+with a whole line failed **no** claim, because every predicate in the corpus had a
+division whose enclosure was wide enough that the allowed interval computed from
+it dominated. That is a coverage hole, not a defect — the code was right and
+nothing proved it — and a hole stated in a document is a hole to close.
+
+**What closes it.** A quotient whose *upper* bound is tighter than the value it is
+compared against, and which is therefore the side that decides the allowed
+interval. Two programs, both `cfg.x / cfg.y <= 0.5` with an absolute-value
+objective so the enclosure does the work rather than the incumbent:
+
+- `x ∈ [0.5, 2]`, `y ∈ [1, 4]`: the node encloses `[0.125, 2]`, the comparison is
+  against `0.5`, so the allowed interval is `[0.125, 0.5]` and not `[0.125, ∞)`.
+  29 boxes, 95 evaluations, **13** revisions — against **10** when the node is
+  enclosed as a whole line.
+- the same predicate over `x ∈ [-1, 2]`, `y ∈ [-2, 2]`, where the quotient
+  crosses zero and the inverse rule declines to divide: 43 boxes, 137
+  evaluations, **18** revisions against **10**.
+
+**Evidence.** Both are rows of `tests/certify_c.test.mjs`'s constrained table now
+(32 claims in the file), compared field for field against the interpreter with the
+counters pinned.
+
+**Falsifier, measured.** Replacing the `Div` enclosure with `eig_whole()` — the
+same defect that failed nothing in §1.43 — now fails **2 of 32**: both new rows,
+and nothing else, which is what a targeted corpus addition should look like.
 
 ## 2. A divergence this gate found and fixed
 

@@ -354,6 +354,26 @@ const CONSTRAINED = {
     // every other claim in this suite green while this one moves.
     pinned: { status: 'certified_optimal', boxes: 45, evaluated: 143, revised: 4 },
   },
+  // The two programs that distinguish the `Div` node's *enclosure* from an
+  // unbounded one (docs/ESIR-v0.2.md §1.46). §1.43 measured that no program in
+  // the corpus did; these do, because their quotient's upper bound is tighter
+  // than the right-hand side it is compared against, so evaluating the node as
+  // a whole line changes how much the inverse rule can tighten — `revised: 13`
+  // against 10 for the first, 18 against 10 for the second.
+  'a quotient whose enclosure is tighter than its comparison': {
+    src: `
+      space s { x: real in [0.5, 2.0]  y: real in [1.0, 4.0] }
+      constraint half { cfg.x / cfg.y <= 0.5 }
+      eigenstate { space s subject to [half] minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err strategy certify 0.001 2000 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 29, evaluated: 95, revised: 13, narrowed: 0 },
+  },
+  'a quotient that crosses zero': {
+    src: `
+      space s { x: real in [-1.0, 2.0]  y: real in [-2.0, 2.0] }
+      constraint half { cfg.x / cfg.y <= 0.5 }
+      eigenstate { space s subject to [half] minimize abs(cfg.x - 1.0) + abs(cfg.y - 2.0) as err strategy certify 0.001 2000 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 43, evaluated: 137, revised: 18, narrowed: 0 },
+  },
   'a square root of a square': {
     src: `
       space s { x: real in [-1.0, 1.0] }
