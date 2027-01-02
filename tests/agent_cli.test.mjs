@@ -359,3 +359,32 @@ test('agent: the claims topic names parity as agreement, not rightness (ESIR §1
   // And the fuzz shape it points at is a real one, not a name the guide invented.
   assert.ok(SHAPES.includes('certify_truth'), 'the guide names a fuzz shape that does not exist');
 });
+
+test('agent: an unknown option is refused by name, with a suggestion (ESIR §1.67)', () => {
+  // Before §1.67 an unrecognised `--flag` fell through to the file list: the
+  // command ran, ignored the option, and reported success. A typo that silently
+  // does nothing is worse than a refusal, because the user believes the setting
+  // took effect — the same class of defect as a certificate that reports a gap
+  // it cannot prove.
+  const refused = spawnSync(process.execPath,
+    [join(ROOT, 'bin', 'eigenstate.mjs'), 'check', join(ROOT, 'examples', 'certified_mixer.es'), '--jsn'],
+    { encoding: 'utf8' });
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /unknown option '--jsn' — did you mean '--json'\?/);
+  assert.match(refused.stderr, /^available: --resolution/m);
+  // A word that is not close to any flag gets the refusal without the guess: the
+  // suggestion is a claim, and an invented one would be worse than none.
+  const far = spawnSync(process.execPath,
+    [join(ROOT, 'bin', 'eigenstate.mjs'), 'run', join(ROOT, 'examples', 'certified_mixer.es'), '--certify-split', 'bound'],
+    { encoding: 'utf8' });
+  assert.equal(far.status, 2);
+  assert.match(far.stderr, /unknown option '--certify-split'\n/);
+  assert.doesNotMatch(far.stderr, /did you mean/);
+  assert.equal(far.stdout, '', 'nothing may run once an option is refused');
+  // And the same command without the flag still runs, so the refusal is about the
+  // flag and not about the command.
+  const ok = spawnSync(process.execPath,
+    [join(ROOT, 'bin', 'eigenstate.mjs'), 'check', join(ROOT, 'examples', 'certified_mixer.es'), '--json'],
+    { encoding: 'utf8' });
+  assert.equal(ok.status, 0);
+});

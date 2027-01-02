@@ -476,7 +476,7 @@ const NARROW_ROUNDS = 6;
  * Conflating them is how a search ends up reporting a number no execution
  * produced.
  */
-async function runCertified(space, decl, objectives, env, rt, strategy) {
+async function runCertified(space, decl, objectives, env, rt, strategy, options = {}) {
   const dims = space.dims;
   // The checker rejects this combination on the normal command path. Keep the
   // same fail-closed rule for library callers that evaluate an unchecked AST:
@@ -572,6 +572,10 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
     refutable,
     narrowRounds: constraintLines > 0 ? NARROW_ROUNDS : 0,
     hc4,
+    // A measured negative result, kept reachable so it stays measured: the axis
+    // rule is the widest coordinate unless a caller asks for `bound`
+    // (docs/ESIR-v0.2.md §1.66). Nothing in the CLI or either backend sets it.
+    splitRule: options.certifySplit ?? 'width',
   });
 
   // `narrowing` sits directly after `revised` in the record — the two counters
@@ -695,7 +699,7 @@ export async function solveEigenstate(decl, rt, options = {}) {
     // difference from every other strategy is what happens to the points
     // nobody evaluated: here they are *bounded*, and the search reports the
     // bound instead of silently ranking a sample.
-    const outcome = await runCertified(space, decl, objectives, env, rt, strategy);
+    const outcome = await runCertified(space, decl, objectives, env, rt, strategy, options);
     certified = outcome.certified;
     guarantee = {
       certified_optimal: 'certified_optimal_within_tolerance',

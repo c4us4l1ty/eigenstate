@@ -3794,6 +3794,81 @@ its detection power is stated above at 1 in 13. A slice that closes a coverage h
 is worth less than one that finds a bug, and this document should say so once
 rather than imply otherwise eight times.
 
+### 1.66 The obvious optimization is worse, and now it is measured
+
+Branch and bound picks one coordinate per halving, and the rule is "the widest
+unsettled coordinate". The rule one would *guess* is better — halve the axis whose
+split leaves the smaller child bound — is now measured, and it loses:
+
+| program (tol 1e-4) | widest coordinate | bound-flattering |
+| --- | --- | --- |
+| `certified_mixer.es` | 1453 boxes, gap 9.93e-5, optimal | **20001 boxes, gap 0.603**, budget exhausted |
+| `skewed-quadratic` (`100·(b−0.7)²`) | 357 boxes, gap 9.54e-5, optimal | **20001 boxes, gap 21.25**, budget exhausted |
+| `quadratic-3d` | 307 boxes, gap 7.69e-5, optimal | **20001 boxes, gap 0.953**, budget exhausted |
+| `hyperbola-3d` | 3549 boxes, gap 9.97e-5, optimal | **20001 boxes, gap 0.603**, budget exhausted |
+| `certified_beam.es` | 55 boxes, gap 9.11e-6, optimal | **29 boxes**, gap 9.11e-6, optimal |
+
+Four losses and one win, and the win is the interesting part: on the beam — a
+monotone objective over a constraint aligned with the box — the heuristic halves
+the work for the same gap. A rule that wins a program and exhausts the budget on
+the next is not a better default, and the table is why nobody has to re-discover
+that. The mechanism (a hypothesis, labelled as one): halving the axis that
+flatters the bound leaves the *sensitive* axis wide, so boxes that cannot be
+pruned never become thin, and the search spends its budget widening a shape
+instead of closing a gap.
+
+`npm run bench/split_rule.mjs` reproduces the table, `tests/split_rule.test.mjs`
+pins both directions of it (the four losses and the beam's win), and the option
+that selects the rejected rule (`certifySplit: 'bound'`) is reachable from the API
+and from nothing else — no CLI flag, neither emitted backend. That containment is
+tested, not asserted.
+
+### 1.67 An unknown option is refused by name
+
+`run f.es --certify-split bound` printed a full report and exit status 0: an
+argument starting with `--` that the CLI did not recognise fell through to the
+*file* list, and every command ignored extra files. A user who mistyped a flag
+believed the setting took effect, which is the same failure as a certificate
+reporting a gap it cannot prove — the report says something happened that did not.
+
+Now every command refuses an unknown `--flag` before doing anything:
+
+```
+$ eigenstate run examples/certified_mixer.es --certify-split bound
+unknown option '--certify-split'
+available: --resolution, --runs, --energy, --idle-ms, --profile, --json, …
+$ eigenstate check examples/certified_mixer.es --jsn
+unknown option '--jsn' — did you mean '--json'?
+```
+
+The suggestion is a claim and is bounded like one: the nearest known flag within
+two edits, never an invented one (`--certify-split` gets no suggestion). Exit
+status 2, nothing runs, and a command without the flag still works — the test
+asserts all three, because a refusal that also breaks the working path would be
+worse than the silence it replaces.
+
+**Falsifier, measured.** Reverting the one `else if (a.startsWith('--'))` line
+restores the silent path and fails the CLI claim and §1.66's containment claim
+together.
+
+### 1.68 Three dimensions, where a vertex is a plane intersection
+
+Every closed form in §1.55–§1.57 lives in two dimensions. A third axis changes the
+arithmetic the search does per box — three enclosures, three candidate halves, a
+sample pattern that iterates dimensions — which is where an index- or
+order-dependent bug hides. Two programs are checked against a plane-intersection
+oracle (a linear objective attains its optimum at a vertex, and a 3-D vertex is
+where three boundary planes meet):
+
+| program (tol 1e-4) | engine | oracle |
+| --- | --- | --- |
+| `min a + 2b + 5c  s.t. a+b+c >= 1` | 1.00006103515625 | 1 |
+| `max c  s.t. a+b+c <= 1` | 0.99993896484375 | 1 |
+
+Both certify inside the tolerance, and in both the returned gap covers the
+distance to the oracle — the check §1.56 makes in two dimensions, asked again one
+order up.
+
 ## 2. A divergence this gate found and fixed
 
 The first run of the differential suite failed on evidence shape, not on any
@@ -3854,12 +3929,13 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 933 tests, native parity included
+npm test                                  # 939 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
 npm run measure:certify-cost                                        # what a tolerance buys, and what it costs (§1.62)
+npm run measure:split-rule                                          # the axis rule, measured (§1.66)
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -3875,7 +3951,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **933/933 tests**, 200 fuzz
+Measured on this machine at the time of writing: **939/939 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

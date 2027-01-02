@@ -338,32 +338,10 @@ export function splitBox(box) {
     if (w > bestWidth) { bestWidth = w; best = i; }
   }
   if (best < 0) return null;
-  const b = box[best];
-  if (b.kind === 'real') {
-    const m = mid(iv(b.lo, b.hi));
-    // `m` can round onto an endpoint; geom-width then cannot be halved, and the
-    // box is treated as settled rather than split forever.
-    if (!(m > b.lo && m < b.hi)) return null;
-    return [
-      box.map((c, i) => (i === best ? { kind: 'real', lo: b.lo, hi: m } : c)),
-      box.map((c, i) => (i === best ? { kind: 'real', lo: m, hi: b.hi } : c)),
-    ];
-  }
-  if (b.kind === 'int') {
-    if (b.hi - b.lo < 1) return null;
-    const m = Math.floor((b.lo + b.hi) / 2);
-    return [
-      box.map((c, i) => (i === best ? { kind: 'int', lo: b.lo, hi: m } : c)),
-      box.map((c, i) => (i === best ? { kind: 'int', lo: m + 1, hi: b.hi } : c)),
-    ];
-  }
-  const h = Math.floor(b.values.length / 2);
-  return [
-    box.map((c, i) => (i === best ? { kind: 'enum', values: b.values.slice(0, h) } : c)),
-    box.map((c, i) => (i === best ? { kind: 'enum', values: b.values.slice(h) } : c)),
-  ];
+  return splitAt(box, best);
 }
 
+/** Halve axis `index` of `box`; `null` when that axis cannot be halved. */
 /**
  * Split `box` in half along dimension `i` only.
  *
@@ -544,7 +522,7 @@ export function sampleConfigs(dims, box, limit = 12) {
  * Returns the incumbent (or null) plus the proof status.
  */
 export async function branchAndBound(dims, opts) {
-  const { tolerance, budget, maximize } = opts;
+  const { tolerance, budget, maximize, splitRule = 'width' } = opts;
   const { feasible, value, enclose, refutable } = opts;
   // Everything below is stated in "score" units: score = f when minimizing,
   // score = -f when maximizing. Pruning and the gap are then one sign-agnostic
@@ -624,6 +602,24 @@ export async function branchAndBound(dims, opts) {
   // up to `tolerance` and then reports a `gap` computed from the boxes that
   // survived, which is how §1.55's cross-check caught a certificate claiming a
   // zero gap over a space whose optimum was `0.0016` away.
+  /**
+   * The rejected axis rule (§1.66): halve the coordinate whose split yields the
+   * smaller child bound. Measured, not assumed — see the section; it is a
+   * documented negative result, so it is reachable by option and by nothing else.
+   */
+  const splitByBound = (box) => {
+    let bestPair = null;
+    let bestKey = Infinity;
+    for (let i = 0; i < box.length; i += 1) {
+      if (isSettled(box[i])) continue;
+      const pair = splitAt(box, i);
+      if (!pair) continue;
+      const key = Math.min(...pair.map((c) => bounds(c).best));
+      if (key < bestKey) { bestKey = key; bestPair = pair; }
+    }
+    return bestPair;
+  };
+
   const cannotBeat = (best) =>
     incumbent !== null && Number.isFinite(best) &&
     best >= sign * incumbent.value;
@@ -668,7 +664,12 @@ export async function branchAndBound(dims, opts) {
       break;
     }
 
-    const children = splitBox(node.box);
+    // Which axis to halve. `width` is the rule (docs/ESIR-v0.2.md §1.66): the
+    // widest unsettled coordinate. `bound` is the rule one would *guess* is
+    // better — halve the axis whose split lowers the children's bound most — and
+    // it is kept only so the guess can be measured: on the mixer it takes 20001
+    // boxes and leaves a gap of 0.60 where `width` certifies 1e-4 in 1453.
+    const children = splitRule === 'bound' ? splitByBound(node.box) : splitBox(node.box);
     if (!children) continue; // cannot be halved any further
     for (const child of children) {
       boxes++;
