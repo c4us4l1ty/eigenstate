@@ -18,20 +18,25 @@
 //   * the stopping rule and the proven gap are the reference's `provenGap` and
 //     `cannotBeat`, in the same order.
 //
-// **The fragment this slice certifies is algebraic**: numbers, `PI`, casts,
-// unit conversions, `+ - * /`, unary minus, `cfg.<real|int dim>`, `abs`, `min`,
-// `max`, `sqrt` and `pow` with a literal integer exponent, over a space with no
-// `subject to` and no profile. Everything else is refused *by name* before
-// emission (`src/esir.mjs`, `certifyCBlockers`), because the reference's
-// enclosures for `exp`, `log`, `sin` and `cos` are not emitted here (the scalar
-// functions are, since §1.29 — an enclosure is a different computation), and
-// because its constraint pass (bisection narrowing plus HC4 inverse
-// propagation) is not emitted here yet.
+// **The fragment this module certifies is the reference's**: numbers, `PI`,
+// casts, unit conversions, `+ - * /`, unary minus, `cfg.<real|int dim>`, `abs`,
+// `min`, `max`, `sqrt`, `pow` with a literal integer exponent, `exp`/`log`/
+// `sin`/`cos` through the reference's own enclosure rules over the fdlibm
+// endpoints of §1.29 (docs/ESIR-v0.2.md §1.42), and — since §1.43 — `subject
+// to` constraints, narrowed by the same two passes the reference runs before
+// sampling a box: HC4 inverse propagation over the neutral node table in
+// `src/codegen/hc4-ir.mjs` (the one the native emitter also encodes, so the two
+// compiled backends cannot disagree about which predicates have an inverse rule),
+// then the six-round box-consistency bisection. A profile read is the one thing
+// refused *by name* before emission (`src/esir.mjs`, `certifyCBlockers`),
+// because the enclosure closes over space coordinates only.
 //
 // What the emitted code is allowed to claim is therefore exactly what the
 // interpreter claims for the same program, and `tests/certify_c.test.mjs`
 // compares the two records field by field.
 
+import { HC4_ROUNDS } from '../hc4.mjs';
+import { HC4_RELATION_OPCODE, collectHc4IrPredicates } from './hc4-ir.mjs';
 /**
  * Interval arithmetic, coordinates, box splitting, the heap, number text.
  *
@@ -216,6 +221,200 @@ export function certifyPrelude(needsFdlibm = false) {
     '}',
     ...numTextLines(),
   ];
+  // ---- three-valued predicate images and HC4 inverse propagation ----
+  //
+  // The constraint half of a certified search (docs/ESIR-v0.2.md §1.43). These
+  // are `src/certify.mjs`'s `tri()` and `src/hc4.mjs`'s revision algorithm in C,
+  // emitted once for any search that declares constraints. Two engines that
+  // narrow a box differently split different boxes, so the counters and the gap
+  // would differ while both called the result proven: the code below is a
+  // statement-for-statement port, not a second design.
+  out.push(
+    '/* ---- three-valued relation images (src/certify.mjs tri) ---- */',
+    'static int eig_iv_cmp(EigIv a, EigIv b, int op) {',
+    '    int lower_wins = (op == 0 || op == 1);',
+    '    int strict = (op == 0 || op == 2);',
+    '    if (lower_wins) {',
+    '        if (strict ? (a.hi < b.lo) : (a.hi <= b.lo)) return 1;',
+    '    } else if (strict ? (a.lo > b.hi) : (a.lo >= b.hi)) return 1;',
+    '    if (lower_wins) {',
+    '        if (strict ? (b.hi <= a.lo) : (b.hi < a.lo)) return 0;',
+    '    } else if (strict ? (b.lo >= a.hi) : (b.lo > a.hi)) return 0;',
+    '    return -1;',
+    '}',
+    'static int eig_iv_eq(EigIv a, EigIv b) {',
+    '    if (a.lo == a.hi && b.lo == b.hi) return a.lo == b.lo ? 1 : 0;',
+    '    if (!(a.lo <= b.hi && b.lo <= a.hi)) return 0;',
+    '    return -1;',
+    '}',
+    'static int eig_tri_and(int a, int b) { return (a == 0 || b == 0) ? 0 : ((a == 1 && b == 1) ? 1 : -1); }',
+    'static int eig_tri_or(int a, int b) { return (a == 1 || b == 1) ? 1 : ((a == 0 && b == 0) ? 0 : -1); }',
+    'static int eig_tri_not(int a) { return a < 0 ? -1 : (a == 1 ? 0 : 1); }',
+    '',
+    '/* ---- HC4 neutral node table (src/hc4.mjs, src/codegen/hc4-ir.mjs) ---- */',
+    'enum { EIG_HC4_NUM = 0, EIG_HC4_VAR = 1, EIG_HC4_NEG = 2, EIG_HC4_SQUARE = 3, EIG_HC4_ADD = 4, EIG_HC4_SUB = 5, EIG_HC4_MUL = 6, EIG_HC4_DIV = 7 };',
+    'typedef struct { int kind; double num; size_t a, b; } EigHc4Node;',
+    'static int eig_hc4_valid(EigIv a) { return !isnan(a.lo) && !isnan(a.hi) && a.lo <= a.hi; }',
+    'static EigIv eig_hc4_eval(const EigHc4Node *nodes, size_t index, const EigCoord *b) {',
+    '    const EigHc4Node *n = &nodes[index];',
+    '    switch (n->kind) {',
+    '        case EIG_HC4_NUM: return eig_point(n->num);',
+    '        case EIG_HC4_VAR: return eig_iv_coord(b[n->a]);',
+    '        case EIG_HC4_NEG: return eig_iv_neg(eig_hc4_eval(nodes, n->a, b));',
+    '        case EIG_HC4_SQUARE: return eig_iv_square(eig_hc4_eval(nodes, n->a, b));',
+    '        case EIG_HC4_ADD: return eig_iv_add(eig_hc4_eval(nodes, n->a, b), eig_hc4_eval(nodes, n->b, b));',
+    '        case EIG_HC4_SUB: return eig_iv_sub(eig_hc4_eval(nodes, n->a, b), eig_hc4_eval(nodes, n->b, b));',
+    '        case EIG_HC4_MUL: return eig_iv_mul(eig_hc4_eval(nodes, n->a, b), eig_hc4_eval(nodes, n->b, b));',
+    '        case EIG_HC4_DIV: return eig_iv_div(eig_hc4_eval(nodes, n->a, b), eig_hc4_eval(nodes, n->b, b));',
+    '        default: return eig_whole();',
+    '    }',
+    '}',
+    'static int eig_hc4_intersect(EigIv a, EigIv c, EigIv *out) {',
+    '    double lo, hi;',
+    '    if (!eig_hc4_valid(a) || !eig_hc4_valid(c)) return 0;',
+    '    lo = a.lo > c.lo ? a.lo : c.lo;',
+    '    hi = a.hi < c.hi ? a.hi : c.hi;',
+    '    if (lo > hi) return 0;',
+    '    out->lo = lo; out->hi = hi;',
+    '    return 1;',
+    '}',
+    'static int eig_hc4_has_zero(EigIv a) { return a.lo <= 0.0 && a.hi >= 0.0; }',
+    'static int eig_hc4_coord_eq(EigCoord a, EigCoord b) {',
+    '    if (a.is_int != b.is_int) return 0;',
+    '    return a.lo == b.lo && a.hi == b.hi;',
+    '}',
+    '/* Intersect a coordinate with what an inverse rule allows, rounding inward. */',
+    'static int eig_hc4_narrow_coord(EigCoord c, EigIv allowed, EigCoord *out) {',
+    '    if (!eig_hc4_valid(allowed)) { *out = c; return 1; }',
+    '    if (!c.is_int) {',
+    '        double nlo = c.lo > allowed.lo ? c.lo : allowed.lo;',
+    '        double nhi = c.hi < allowed.hi ? c.hi : allowed.hi;',
+    '        if (isnan(nlo) || isnan(nhi)) { *out = c; return 1; }',
+    '        if (nlo > nhi) return 0;',
+    '        out->lo = nlo; out->hi = nhi; out->is_int = 0;',
+    '        return 1;',
+    '    }',
+    '    {',
+    '        double nlo = c.lo, nhi = c.hi;',
+    '        if (allowed.lo == INFINITY || allowed.hi == -INFINITY) return 0;',
+    '        if (allowed.lo > c.lo) {',
+    '            double v = ceil(allowed.lo);',
+    '            if (!isfinite(v) || v > 9223372036854775807.0 || v < -9223372036854775808.0) return 0;',
+    '            if (v > nlo) nlo = v;',
+    '        }',
+    '        if (allowed.hi < c.hi) {',
+    '            double v = floor(allowed.hi);',
+    '            if (!isfinite(v) || v > 9223372036854775807.0 || v < -9223372036854775808.0) return 0;',
+    '            if (v < nhi) nhi = v;',
+    '        }',
+    '        if (nlo > nhi) return 0;',
+    '        out->lo = nlo; out->hi = nhi; out->is_int = 1;',
+    '        return 1;',
+    '    }',
+    '}',
+    '/* Revise the interval a subtree may take; 0 means the box is infeasible. */',
+    'static int eig_hc4_revise(const EigHc4Node *nodes, size_t index, EigIv allowed, EigCoord *b, int *changed, size_t *revised) {',
+    '    EigIv current, narrowed;',
+    '    const EigHc4Node *n;',
+    '    if (!eig_hc4_valid(allowed)) return 1;',
+    '    current = eig_hc4_eval(nodes, index, b);',
+    '    if (!eig_hc4_valid(current)) return 1;',
+    '    if (!eig_hc4_intersect(current, allowed, &narrowed)) return 0;',
+    '    n = &nodes[index];',
+    '    if (n->kind == EIG_HC4_NUM) return 1;',
+    '    if (n->kind == EIG_HC4_VAR) {',
+    '        EigCoord next;',
+    '        EigCoord old = b[n->a];',
+    '        if (!eig_hc4_narrow_coord(old, narrowed, &next)) return 0;',
+    '        if (!eig_hc4_coord_eq(old, next)) { b[n->a] = next; *changed = 1; *revised += 1; }',
+    '        return 1;',
+    '    }',
+    '    if (n->kind == EIG_HC4_NEG) return eig_hc4_revise(nodes, n->a, eig_iv_neg(narrowed), b, changed, revised);',
+    '    if (n->kind == EIG_HC4_SQUARE) {',
+    '        /* The reference rule (src/hc4.mjs): a square cannot be negative, and a',
+    '           sign-changing input has two disjoint inverse branches whose hull is',
+    '           sound while choosing one would not be. */',
+    '        EigIv x, next;',
+    '        double lo_root, hi_root;',
+    '        if (narrowed.hi < 0.0) return 0;',
+    '        x = eig_hc4_eval(nodes, n->a, b);',
+    '        if (!eig_hc4_valid(x)) return 1;',
+    '        lo_root = sqrt(narrowed.lo > 0.0 ? narrowed.lo : 0.0);',
+    '        hi_root = sqrt(narrowed.hi > 0.0 ? narrowed.hi : 0.0);',
+    '        if (x.lo >= 0.0 && narrowed.lo > 0.0) next = eig_iv(eig_dn(lo_root), eig_up(hi_root));',
+    '        else if (x.hi <= 0.0 && narrowed.lo > 0.0) next = eig_iv(eig_dn(-hi_root), eig_up(-lo_root));',
+    '        else if (x.lo >= 0.0) next = eig_iv(0.0, eig_up(hi_root));',
+    '        else if (x.hi <= 0.0) next = eig_iv(eig_dn(-hi_root), 0.0);',
+    '        else next = eig_iv(eig_dn(-hi_root), eig_up(hi_root));',
+    '        return eig_hc4_revise(nodes, n->a, next, b, changed, revised);',
+    '    }',
+    '    {',
+    '        EigIv a = eig_hc4_eval(nodes, n->a, b);',
+    '        EigIv c = eig_hc4_eval(nodes, n->b, b);',
+    '        EigIv left_allowed, right_allowed;',
+    '        int have_left = 0, have_right = 0, ok = 1;',
+    '        if (!eig_hc4_valid(a) || !eig_hc4_valid(c)) return 1;',
+    '        left_allowed = eig_whole(); right_allowed = eig_whole();',
+    '        if (n->kind == EIG_HC4_ADD) {',
+    '            left_allowed = eig_iv_sub(narrowed, c); have_left = 1;',
+    '            right_allowed = eig_iv_sub(narrowed, a); have_right = 1;',
+    '        } else if (n->kind == EIG_HC4_SUB) {',
+    '            left_allowed = eig_iv_add(narrowed, c); have_left = 1;',
+    '            right_allowed = eig_iv_sub(a, narrowed); have_right = 1;',
+    '        } else if (n->kind == EIG_HC4_MUL) {',
+    '            if (!eig_hc4_has_zero(c)) { left_allowed = eig_iv_div(narrowed, c); have_left = 1; }',
+    '            if (!eig_hc4_has_zero(a)) { right_allowed = eig_iv_div(narrowed, a); have_right = 1; }',
+    '        } else if (n->kind == EIG_HC4_DIV) {',
+    '            if (!eig_hc4_has_zero(c)) { left_allowed = eig_iv_mul(narrowed, c); have_left = 1; }',
+    '            if (!eig_hc4_has_zero(narrowed)) { right_allowed = eig_iv_div(a, narrowed); have_right = 1; }',
+    '        } else {',
+    '            return 1;',
+    '        }',
+    '        if (have_left && !eig_hc4_revise(nodes, n->a, left_allowed, b, changed, revised)) ok = 0;',
+    '        if (ok && have_right && !eig_hc4_revise(nodes, n->b, right_allowed, b, changed, revised)) ok = 0;',
+    '        return ok;',
+    '    }',
+    '}',
+    '/* The three-valued truth of `a op b` over two enclosures. */',
+    'static int eig_hc4_relation(EigIv a, EigIv c, int op) {',
+    '    if (op == 4 || op == 5) {',
+    '        int eq = eig_iv_eq(a, c);',
+    '        return op == 5 ? eig_tri_not(eq) : eq;',
+    '    }',
+    '    return eig_iv_cmp(a, c, op);',
+    '}',
+    'static int eig_hc4_compare(const EigHc4Node *nodes, size_t lhs, size_t rhs, int op, EigCoord *b, int *changed, size_t *revised) {',
+    '    EigIv a = eig_hc4_eval(nodes, lhs, b);',
+    '    EigIv c = eig_hc4_eval(nodes, rhs, b);',
+    '    EigIv a_allowed, c_allowed;',
+    '    int status;',
+    '    if (!eig_hc4_valid(a) || !eig_hc4_valid(c)) return 1;',
+    '    status = eig_hc4_relation(a, c, op);',
+    '    if (status == 0) return 0;',
+    '    if (status == 1 || op == 5) return 1;',
+    '    a_allowed = a; c_allowed = c;',
+    '    if (op == 0 || op == 1) {',
+    '        double ahi = a.hi < c.hi ? a.hi : c.hi;',
+    '        double clo = c.lo > a.lo ? c.lo : a.lo;',
+    '        if (a.lo > ahi || clo > c.hi) return 0;',
+    '        a_allowed = eig_iv(a.lo, ahi); c_allowed = eig_iv(clo, c.hi);',
+    '    } else if (op == 2 || op == 3) {',
+    '        double alo = a.lo > c.lo ? a.lo : c.lo;',
+    '        double chi = c.hi < a.hi ? c.hi : a.hi;',
+    '        if (alo > a.hi || chi < c.lo) return 0;',
+    '        a_allowed = eig_iv(alo, a.hi); c_allowed = eig_iv(c.lo, chi);',
+    '    } else if (op == 4) {',
+    '        EigIv both;',
+    '        if (!eig_hc4_intersect(a, c, &both)) return 0;',
+    '        a_allowed = both; c_allowed = both;',
+    '    } else {',
+    '        return 1;',
+    '    }',
+    '    if (!eig_hc4_revise(nodes, lhs, a_allowed, b, changed, revised)) return 0;',
+    '    if (!eig_hc4_revise(nodes, rhs, c_allowed, b, changed, revised)) return 0;',
+    '    return 1;',
+    '}',
+  );
   if (needsFdlibm) {
     // The reference's transcendental enclosure rules (src/interval.mjs), in the
     // same order and with the same outward rounding. `eig_fd_*` is V8's fdlibm
@@ -424,6 +623,53 @@ function literalInt(node) {
   return null;
 }
 
+/**
+ * The three-valued image of a predicate over a box, as a C expression of type
+ * `int` (docs/ESIR-v0.2.md §1.43): 1 true, 0 false, -1 unknown.
+ *
+ * This is `src/certify.mjs`'s `tri()` and the native emitter's `triExprGen`,
+ * over the same interval forms `ivExpr` produces. A constraint refutes a half of
+ * a box only when this answers 0, so a wider answer here would not be a bug of
+ * degree — it would discard feasible configurations.
+ */
+export function triExpr(node, { iv, where }) {
+  const fail = (n) => {
+    throw new Error(`codegen: '${n && n.k}' has no three-valued form in ${where} (the C certify refusal should have caught it)`);
+  };
+  const gen = (n) => {
+    switch (n.k) {
+      case 'bool': return n.v ? '1' : '0';
+      case 'unary':
+        if (n.op === '!') return `eig_tri_not(${gen(n.e)})`;
+        return fail(n);
+      case 'binary': {
+        const op = n.op;
+        if (op in HC4_RELATION_OPCODE && op !== '==' && op !== '!=') {
+          return `eig_iv_cmp(${iv(n.l)}, ${iv(n.r)}, ${HC4_RELATION_OPCODE[op]})`;
+        }
+        if (op === '==') return `eig_iv_eq(${iv(n.l)}, ${iv(n.r)})`;
+        if (op === '!=') return `eig_tri_not(eig_iv_eq(${iv(n.l)}, ${iv(n.r)}))`;
+        if (op === '&&') return `eig_tri_and(${gen(n.l)}, ${gen(n.r)})`;
+        if (op === '||') return `eig_tri_or(${gen(n.l)}, ${gen(n.r)})`;
+        return fail(n);
+      }
+      default: return fail(n);
+    }
+  };
+  return gen(node);
+}
+
+/** A neutral HC4 node as a C initializer. */
+function cHc4Node(node) {
+  const KIND = { num: 'EIG_HC4_NUM', var: 'EIG_HC4_VAR', neg: 'EIG_HC4_NEG', square: 'EIG_HC4_SQUARE', add: 'EIG_HC4_ADD', sub: 'EIG_HC4_SUB', mul: 'EIG_HC4_MUL', div: 'EIG_HC4_DIV' };
+  const kind = KIND[node.kind];
+  if (!kind) throw new Error(`codegen: unknown HC4 node '${node.kind}'`);
+  if (node.kind === 'num') return `{ ${kind}, ${node.value === Math.PI ? '3.14159265358979323846' : Number(node.value)}, 0, 0 }`;
+  if (node.kind === 'var') return `{ ${kind}, 0.0, ${node.index}, 0 }`;
+  if (node.kind === 'neg' || node.kind === 'square') return `{ ${kind}, 0.0, ${node.arg}, 0 }`;
+  return `{ ${kind}, 0.0, ${node.left}, ${node.right} }`;
+}
+
 /** The sample fractions, in the reference's order (`sampleConfigs`). */
 export function sampleFracs(n) {
   const out = [Array(n).fill(0.5), Array(n).fill(0), Array(n).fill(1)];
@@ -448,7 +694,7 @@ export function emitCertifySearch(ctx) {
   const {
     idx, decl, structName, dims, objectiveName, direction, tolerance, budget,
     limit, resolution, mode, spaceName, profile, metaTail, cString, escIdent,
-    ivOf, objectiveExpr,
+    ivOf, objectiveExpr, dimIndex,
   } = ctx;
   const N = dims.length;
   const sign = direction === 'maximize' ? '-1.0' : '1.0';
@@ -471,6 +717,92 @@ export function emitCertifySearch(ctx) {
     const hiLit = isInt ? `${Math.floor(hi)}.0` : ctx.cDouble(hi);
     return `{ ${loLit}, ${hiLit}, ${isInt ? 1 : 0} }`;
   };
+
+  // ---- enclosures of the constraints, and the refutation they drive ----
+  //
+  // A certified search with constraints is the one place where the *search
+  // order* depends on the program's own predicates: which half of a box survives
+  // narrowing, and which box is pruned as infeasible, decide the whole
+  // certificate (docs/ESIR-v0.2.md §1.43). So each predicate gets a
+  // three-valued enclosure, the search keeps one `refutable` function over all
+  // of them, and the HC4 pass runs over the predicates whose inverse rules exist
+  // — exactly the split the reference makes.
+  const constraintNames = decl.constraints || [];
+  const constraintPredicates = constraintNames.map((cname, ci) => {
+    const c = ctx.constraints && ctx.constraints.get(cname);
+    if (!c) throw new Error(`codegen: unknown constraint '${cname}'`);
+    return { name: cname, c, ci };
+  });
+  const iv = (node) => ctx.ivOf(node);
+  constraintPredicates.forEach(({ name: cname, c }, ci) => {
+    c.predicates.forEach((pred, k) => {
+      L.push(`static int eig_iv_ck_${idx}_${ci}_${k}(const EigCoord *b) { return ${triExpr(pred, { iv, where: `certify search ${idx} constraint '${cname}'` })}; }`);
+    });
+  });
+  const refutableParts = [];
+  constraintPredicates.forEach(({ c }, ci) => {
+    c.predicates.forEach((_, k) => refutableParts.push(`eig_iv_ck_${idx}_${ci}_${k}(b) == 0`));
+  });
+  L.push(`static int eig_refutable_${idx}(const EigCoord *b) { return ${refutableParts.length ? refutableParts.join(' || ') : '0'}; }`);
+
+  // ---- HC4-style inverse propagation (src/hc4.mjs) ----
+  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints || new Map(), dimIndex);
+  if (hc4Predicates.length > 0) {
+    for (const p of hc4Predicates) {
+      L.push(`static const EigHc4Node eig_hc4_nodes_${idx}_${p.ci}_${p.k}[] = { ${p.nodes.map(cHc4Node).join(', ')} };`);
+      L.push(`static int eig_hc4_ck_${idx}_${p.ci}_${p.k}(EigCoord *b, int *changed, size_t *revised) {`);
+      L.push(`    return eig_hc4_compare(eig_hc4_nodes_${idx}_${p.ci}_${p.k}, ${p.lhs}, ${p.rhs}, ${HC4_RELATION_OPCODE[p.op]}, b, changed, revised);`);
+      L.push('}');
+    }
+    L.push(`static int eig_hc4_${idx}(EigCoord *b, size_t *revised) {`);
+    L.push(`    for (int round_ = 0; round_ < ${HC4_ROUNDS}; round_++) {`);
+    L.push('        int changed = 0;');
+    for (const p of hc4Predicates) {
+      L.push(`        if (!eig_hc4_ck_${idx}_${p.ci}_${p.k}(b, &changed, revised)) return 0;`);
+    }
+    L.push('        if (!changed) break;');
+    L.push('    }');
+    L.push('    return 1;');
+    L.push('}');
+  }
+
+  // ---- narrowing: HC4 then box consistency, in the reference's order ----
+  const narrowRounds = refutableParts.length > 0 ? 6 : 0;
+  // The two counters are collected locally and committed only on success. That
+  // is not a style choice: the reference's `narrow()` returns `{ok:false}`
+  // *before* adding what the failing pass had accumulated, so a box whose
+  // narrowing gives out halfway contributes nothing to `narrowed` or `revised`.
+  // Committing early would report one more tightening than the interpreter does
+  // on exactly those boxes — found by a three-constraint chain whose narrowing
+  // fails partway (tests/certify_c.test.mjs, `a chain that gives out partway`).
+  L.push(`static int eig_narrow_${idx}(const EigCoord *box, EigCoord *out, size_t *narrowed, size_t *revised) {`);
+  L.push(`    EigCoord cur[${N}];`);
+  L.push('    size_t rev_local = 0, narrow_local = 0;');
+  L.push(`    for (int d = 0; d < ${N}; d++) cur[d] = box[d];`);
+  if (hc4Predicates.length > 0) L.push(`    if (!eig_hc4_${idx}(cur, &rev_local)) return 0;`);
+  if (narrowRounds > 0) {
+    L.push(`    for (int i = 0; i < ${N}; i++) {`);
+    L.push(`        for (int round_ = 0; round_ < ${narrowRounds}; round_++) {`);
+    L.push(`            EigCoord left[${N}], right[${N}];`);
+    L.push(`            if (!eig_split_at(cur, ${N}, i, left, right)) break;`);
+    L.push(`            if (eig_refutable_${idx}(left)) {`);
+    L.push('                if (eig_refutable_' + idx + '(right)) return 0;');
+    L.push(`                for (int d = 0; d < ${N}; d++) cur[d] = right[d];`);
+    L.push('                narrow_local += 1; continue;');
+    L.push('            }');
+    L.push(`            if (eig_refutable_${idx}(right)) {`);
+    L.push(`                for (int d = 0; d < ${N}; d++) cur[d] = left[d];`);
+    L.push('                narrow_local += 1; continue;');
+    L.push('            }');
+    L.push('            break;');
+    L.push('        }');
+    L.push('    }');
+  }
+  L.push(`    for (int d = 0; d < ${N}; d++) out[d] = cur[d];`);
+  L.push('    *narrowed += narrow_local;');
+  L.push('    *revised += rev_local;');
+  L.push('    return 1;');
+  L.push('}');
 
   // ---- enclosure of the objective over a box ----
   L.push(`static EigIv eig_iv_obj_${idx}(const EigCoord *b) { return ${ivOf(objectiveExpr)}; }`);
@@ -497,11 +829,23 @@ export function emitCertifySearch(ctx) {
     }
   });
   L.push('}');
+  // Point truth reuses the scalar predicate functions the constrained-strategy
+  // path already emits for this search (`eig_check_<idx>_<ci>_<k>` folded into
+  // `eig_constraint_<idx>_<ci>`), so admissibility at a sample is the same
+  // comparison the interpreter performs — not an interval image of it, which
+  // would round outward and could admit a point the interpreter rejects.
+  const admissibleParts = constraintPredicates.map(({ ci }) => `eig_constraint_${idx}_${ci}(cfg)`);
+  L.push(`static int eig_admissible_${idx}(const ${structName} *cfg) { return ${admissibleParts.length ? admissibleParts.join(' && ') : '1'}; }`);
   L.push(`static int eig_consider_${idx}(const double *vals, size_t *evaluated, int *has_inc, ${structName} *inc_cfg, double *inc_val, double sign) {`);
   L.push(`    ${structName} cfg;`);
   L.push('    double v;');
   L.push('    *evaluated += 1;');
   L.push(`    eig_cfg_${idx}(vals, &cfg);`);
+  // A sampled point that violates a constraint is not evaluated at all: the
+  // reference counts it in `evaluated` and returns before the objective, so the
+  // counter has to be charged first and the objective must not run (a non-finite
+  // value there would be an error the interpreter never reports).
+  L.push(`    if (!eig_admissible_${idx}(&cfg)) return 1;`);
   L.push(`    v = eig_objective_${idx}_0(&cfg);`);
   L.push('    if (!isfinite(v)) return 0;');
   L.push('    if (!*has_inc || sign * v < sign * (*inc_val)) { *has_inc = 1; *inc_cfg = cfg; *inc_val = v; }');
@@ -555,9 +899,16 @@ export function emitCertifySearch(ctx) {
   L.push(`    ${structName} inc_cfg; double inc_val = 0.0;`);
   L.push('    typedef struct { EigCoord *box; double upper; } EigNode;');
   L.push('    EigNode *arena = NULL; size_t arena_n = 0, arena_cap = 0;');
-  L.push(`    EigCoord root[${N}] = { ${dims.map(coordInit).join(', ')} };`);
+  L.push(`    EigCoord root_raw[${N}] = { ${dims.map(coordInit).join(', ')} };`);
+  L.push(`    EigCoord root[${N}];`);
+  L.push('    int root_ok;');
   L.push('    EigHeap heap;');
   L.push('    eig_heap_init(&heap);');
+  // The root is narrowed first: a box the constraints have already refuted
+  // nowhere is not sampled at all, which is why `narrow` runs before the sample
+  // list in the reference (`branchAndBound`).
+  L.push(`    root_ok = eig_narrow_${idx}(root_raw, root, &narrowed, &revised);`);
+  L.push('    if (root_ok) {');
   L.push('    {');
   L.push(`        double vals[12 * ${N}];`);
   L.push(`        size_t got = eig_samples_${idx}(root, vals, 12);`);
@@ -582,12 +933,16 @@ export function emitCertifySearch(ctx) {
   L.push('        arena[0].box = copy; arena[0].upper = upper; arena_n = 1;');
   L.push('        eig_heap_push(&heap, floor, 0);');
   L.push('    }');
+  L.push('    }');
   L.push('    while (heap.n > 0) {');
   L.push('        double node_key; size_t node_idx;');
   L.push('        if (has_inc && eig_proven_gap(&heap, has_inc, inc_val, sign) <= tol) break;');
   L.push('        if (!eig_heap_pop(&heap, &node_key, &node_idx)) break;');
   L.push('        (void)node_key;');
   L.push('        if (eig_cannot_beat(arena[node_idx].upper, has_inc, inc_val, sign, tol)) { pruned_by_bound += 1; continue; }');
+  // A box the constraints refute everywhere is infeasible evidence, counted
+  // separately from a box pruned by the bound.
+  L.push(`        if (eig_refutable_${idx}(arena[node_idx].box)) { pruned_infeasible += 1; continue; }`);
   L.push('        if (boxes >= box_budget) {');
   L.push('            double upper, floor;');
   L.push('            exhausted = 1;');
@@ -600,10 +955,16 @@ export function emitCertifySearch(ctx) {
   L.push(`            if (!eig_split_box(arena[node_idx].box, ${N}, left, right)) continue;`);
   L.push('            for (int side = 0; side < 2; side++) {');
   L.push('                EigCoord *child = side == 0 ? left : right;');
+  L.push(`                EigCoord narrowed_child[${N}];`);
   L.push('                double upper, floor;');
   L.push(`                double vals[3 * ${N}];`);
   L.push('                size_t got;');
   L.push('                boxes += 1; splits += 1;');
+  // A child the constraints refute is dropped before it is sampled — one split
+  // earlier than the search would otherwise learn it, which is the whole point
+  // of narrowing and the reason the counter exists.
+  L.push(`                if (!eig_narrow_${idx}(child, narrowed_child, &narrowed, &revised)) { pruned_infeasible += 1; continue; }`);
+  L.push(`                for (int d = 0; d < ${N}; d++) child[d] = narrowed_child[d];`);
   L.push(`                got = eig_samples_${idx}(child, vals, 3);`);
   L.push('                for (size_t s = 0; s < got; s++) {');
   L.push(`                    if (!eig_consider_${idx}(vals + s * ${N}, &evaluated, &has_inc, &inc_cfg, &inc_val, sign)) {`);
@@ -615,6 +976,7 @@ export function emitCertifySearch(ctx) {
   L.push('                }');
   L.push(`                eig_bounds_${idx}(child, sign, &upper, &floor);`);
   L.push('                if (eig_cannot_beat(upper, has_inc, inc_val, sign, tol)) { pruned_by_bound += 1; continue; }');
+  L.push(`                if (eig_refutable_${idx}(child)) { pruned_infeasible += 1; continue; }`);
   L.push('                {');
   L.push(`                    EigCoord *copy = malloc(sizeof(EigCoord) * ${N});`);
   L.push('                    if (!copy) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
@@ -716,7 +1078,38 @@ export function emitCertifySearch(ctx) {
   L.push('            eig_num_text(numtext, sizeof numtext, inc_val); fputs(numtext, stdout);');
   L.push(`            fputs(${cLit(`,"objectives":{"${objectiveName}":`)}, stdout);`);
   L.push('            eig_num_text(numtext, sizeof numtext, inc_val); fputs(numtext, stdout);');
-  L.push(`            fputs(${cLit('},"constraint_results":[],"classification":{}}')}, stdout);`);
+  // The record half of a constrained search: which checks the returned
+  // configuration satisfies, and how each was established. A certified search
+  // only ever returns a configuration that passed every predicate, because
+  // admissibility is decided before the objective is evaluated — but the
+  // sentence and the classification are part of the record's shape, and an
+  // engine that omits them reports a different row for the same certificate.
+  L.push(`            fputs(${cLit('},"constraint_results":[')}, stdout);`);
+  if (constraintPredicates.length === 0) {
+    L.push(`            fputs(${cLit('],"classification":{}}')}, stdout);`);
+  } else {
+    constraintPredicates.forEach(({ name: cname, c, ci }, i) => {
+      if (i > 0) L.push('            fputc(\',\', stdout);');
+      L.push(`            fputs(${cLit(`{"constraint":${JSON.stringify(cname)},"origin":${JSON.stringify(c.origin || 'constraint')},"checks":[`)}, stdout);`);
+      c.predicates.forEach((pred, k) => {
+        if (k > 0) L.push('            fputc(\',\', stdout);');
+        L.push(`            { int sat = eig_check_${idx}_${ci}_${k}(&inc_cfg);`);
+        L.push(`              fputs(${cLit(`{"check":${JSON.stringify(pred.text)},"satisfied":`)}, stdout);`);
+        L.push('              fputs(sat ? "true" : "false", stdout);');
+        L.push(`              fputc('}', stdout); }`);
+      });
+      const conj = c.predicates.map((_, k) => `eig_check_${idx}_${ci}_${k}(&inc_cfg)`).join(' && ') || '1';
+      L.push(`            fputs(${cLit('],"allSatisfied":')}, stdout);`);
+      L.push(`            fputs((${conj}) ? "true" : "false", stdout);`);
+      L.push(`            fputs(${cLit(',"reused":false,"evidenceKind":"runtime_check"}')}, stdout);`);
+    });
+    L.push(`            fputs(${cLit('],"classification":{')}, stdout);`);
+    [...new Set(constraintPredicates.map(({ name }) => name))].forEach((cname, i) => {
+      if (i > 0) L.push('            fputc(\',\', stdout);');
+      L.push(`            fputs(${cLit(`${JSON.stringify(cname)}:"runtime_check"`)}, stdout);`);
+    });
+    L.push(`            fputs(${cLit('}}')}, stdout);`);
+  }
   L.push('            (void)first;');
   L.push('        }');
   L.push(`        fputs(${cLit(']}\n')}, stdout);`);

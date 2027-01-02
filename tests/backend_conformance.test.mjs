@@ -132,6 +132,24 @@ const PROGRAMS = {
         strategy certify 0.001
         mode one
     }`,
+  // A *constrained* certified search (docs/ESIR-v0.2.md §1.43). Narrowing is
+  // where a certificate can quietly stop being one: a backend that samples the
+  // root box without narrowing it first evaluates points the interpreter never
+  // evaluates, and every number in the record moves while the status still says
+  // `certified_optimal`. This row is that obligation — the returned
+  // configuration, the region count and the (proven) gap — and the counter-level
+  // comparison lives in tests/certify_c.test.mjs.
+  'a certified search under a constraint': `
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint lower { cfg.x + cfg.y >= 1.1 }
+    constraint prod { cfg.x * cfg.y >= 0.05 }
+    eigenstate {
+        space s
+        subject to [lower, prod]
+        minimize (cfg.x - 0.9) * (cfg.x - 0.9) + (cfg.y - 0.2) * (cfg.y - 0.2) as err
+        strategy certify 0.0001
+        mode one
+    }`,
   // A layout dimension is a storage choice, so a backend that lowered it as a
   // plain enum would agree on every number and still be wrong (docs/ESIR-v0.2.md
   // §1.41). The record below is what the interpreter says, so a backend that

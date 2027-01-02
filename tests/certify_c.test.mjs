@@ -10,22 +10,28 @@
 // them proven. So the comparison here is on the `certified` block, field for
 // field and in order, plus the row that block describes.
 //
-// What the C backend certifies is the **unconstrained fragment**: numbers,
-// `+ - * /`, unary minus, `abs/min/max/sqrt`, `pow` with a literal integer
-// exponent, real and int dimensions, and — since docs/ESIR-v0.2.md §1.42 —
-// `exp`, `log`, `sin` and `cos` through the reference's own enclosure rules,
-// wrapping the fdlibm endpoints this backend has emitted since §1.29.
-// Constraints are still refused: the reference narrows a box with bisection and
-// HC4 inverse propagation before sampling, and neither pass is emitted in C, so
-// a C search that skipped them would report a *different* certificate under the
-// same name — worse than reporting none. `certifyCBlockers` (src/esir.mjs) owns
-// the remaining sentences; the refusal tests below pin them.
+// What the C backend certifies: numbers, `+ - * /`, unary minus,
+// `abs/min/max/sqrt`, `pow` with a literal integer exponent, real and int
+// dimensions, `exp`/`log`/`sin`/`cos` through the reference's own enclosure
+// rules over the fdlibm endpoints (docs/ESIR-v0.2.md §1.42), and — since §1.43 —
+// `subject to` constraints, narrowed by the same two passes the reference runs:
+// HC4 inverse propagation over a neutral node table both compiled backends share
+// (`src/codegen/hc4-ir.mjs`), then box-consistency bisection.
+//
+// Constraints were the last thing the search *walked differently*: a box that
+// one engine narrows and the other does not is split into different children,
+// sampled in a different order, and counted differently, so the two certificates
+// would carry different proven gaps under the same name. The parity claims below
+// therefore compare the constrained records field for field — counters included,
+// `narrowed` and `revised` specifically, because those two are the narrowing
+// itself and a port that skipped a pass would still prove a correct bound, just
+// a different one.
 //
 // Nothing here claims new search power. The claim is that the strongest sentence
 // this language can say is no longer a property of two engines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -35,6 +41,8 @@ import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR for codegen (ARCHITECTURE-v1 §5)
 import { compileC } from '../src/codegen/c.mjs';
 import { compileC as buildC, detectCc } from '../src/codegen/native.mjs';
+import { compileNative as compileNativeRust, detectRustc } from '../src/codegen/native.mjs';
+import { compileRust } from '../src/codegen/rust.mjs';
 import { backendRefusals, BACKEND_SUPPORT } from '../src/esir.mjs';
 import { FDLIBM_C } from '../src/codegen/fdlibm.mjs';
 import { certifyPrelude } from '../src/codegen/c_certify.mjs';
@@ -70,6 +78,9 @@ function cRecord(binary) {
   return records[0];
 }
 
+/** The same read of a native binary's record (used by the three-engine claim). */
+const nativeRecord = cRecord;
+
 /** The parts of a search record both engines must agree on, exactly. */
 function shared(record) {
   return {
@@ -82,6 +93,14 @@ function shared(record) {
     certified: record.certified,
     config: record.eigenstates.length ? record.eigenstates[0].config : null,
     objective: record.eigenstates.length ? record.eigenstates[0].objective : null,
+    // The row's constraint evidence: a certificate that names the returned point
+    // has to say which checks it passed. The interpreter files it under
+    // `evidence`, the compiled engines beside the objective; `??` reads both
+    // spellings, which is the same join `tests/certified_parity.test.mjs` makes.
+    constraint_results: record.eigenstates.length
+      ? (record.eigenstates[0].constraint_results ?? record.eigenstates[0].evidence?.constraint_results ?? null)
+      : null,
+    classification: record.eigenstates.length ? (record.eigenstates[0].classification ?? null) : null,
   };
 }
 
@@ -276,18 +295,187 @@ test('certify in C: the budget-exhausted certificate says so, and says how far i
 
 // ---- refusals: the part of `certify` the C backend does not carry -----------
 
-test('certify in C: constraints are refused by name, not silently skipped', () => {
+// The constrained fragment, one program per narrowing rule: a half-plane
+// (bisection actually narrows — `narrowed` is 224 below), an equality on an int
+// dimension (inverse propagation snaps a coordinate), a disjunction and a
+// negation (three-valued `&&`/`||`/`!` over enclosures), a product and a quotient
+// (the two inverse directions that have to stay independent), a root the
+// constraints refute outright (`proven_infeasible`, zero evaluations), and the
+// two-constraint case where both are carried by the same search.
+//
+// Each `pinned` block is the *interpreter's* answer, written down; nothing here
+// was read off the C binary.
+const CONSTRAINED = {
+  'a half-plane': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint hp { cfg.x + cfg.y >= 1.2 }
+      eigenstate { space s subject to [hp] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 1177, evaluated: 3539, narrowed: 0, revised: 448, pruned_infeasible: 0 },
+  },
+  'an equality on an integer dimension': {
+    src: `
+      space s { n: int in [0, 16]  x: real in [0.0, 1.0] }
+      constraint pick { cfg.n == 7 }
+      eigenstate { space s subject to [pick] minimize (cfg.x - 0.3) * (cfg.x - 0.3) + (cfg.n - 7.0) * (cfg.n - 7.0) as err strategy certify 0.0001 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 11, evaluated: 35, narrowed: 0, revised: 1 },
+  },
+  'a disjunction': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint either { cfg.x <= 0.2 || cfg.y >= 0.8 }
+      eigenstate { space s subject to [either] minimize (cfg.x - 0.5) * (cfg.x - 0.5) + (cfg.y - 0.5) * (cfg.y - 0.5) as err strategy certify 0.0001 mode one }`,
+    // `narrowed: 224` is bisection narrowing, not HC4: the HC4 subset has no
+    // rule for `||`, so this program is the one that proves the box-consistency
+    // pass is emitted and not merely the inverse pass.
+    pinned: { status: 'certified_optimal', boxes: 577, evaluated: 1739, narrowed: 224, revised: 0 },
+  },
+  'a negated conjunction': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint outside { !(cfg.x <= 0.5 && cfg.y <= 0.5) }
+      eigenstate { space s subject to [outside] minimize (cfg.x - 0.25) * (cfg.x - 0.25) + (cfg.y - 0.25) * (cfg.y - 0.25) as err strategy certify 0.0001 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 115, evaluated: 353, narrowed: 1 },
+  },
+  'a product': {
+    src: `
+      space s { x: real in [0.5, 2.0]  y: real in [0.5, 2.0] }
+      constraint hyperbola { cfg.x * cfg.y >= 1.5 }
+      eigenstate { space s subject to [hyperbola] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.0001 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 1649, evaluated: 4955, revised: 553 },
+  },
+  'a quotient': {
+    src: `
+      space s { x: real in [0.5, 2.0]  y: real in [0.5, 2.0] }
+      constraint ratio { cfg.x / cfg.y >= 2.0 }
+      eigenstate { space s subject to [ratio] minimize (cfg.x - 1.5) * (cfg.x - 1.5) + (cfg.y - 0.6) * (cfg.y - 0.6) as err strategy certify 0.00001 mode one }`,
+    // A division *inside the predicate*: the HC4 node table carries `Div` as its
+    // own kind, and evaluating it as a product (the neighbouring kind) leaves
+    // every other claim in this suite green while this one moves.
+    pinned: { status: 'certified_optimal', boxes: 45, evaluated: 143, revised: 4 },
+  },
+  'a square root of a square': {
+    src: `
+      space s { x: real in [-1.0, 1.0] }
+      constraint ring { cfg.x * cfg.x >= 0.5 }
+      eigenstate { space s subject to [ring] minimize abs(cfg.x) as err strategy certify 0.0001 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 1, evaluated: 5 },
+  },
+  'a root the constraints refute': {
+    src: `
+      space s { x: real in [0.0, 1.0] }
+      constraint impossible { cfg.x <= 0.2 && cfg.x >= 0.8 }
+      eigenstate { space s subject to [impossible] minimize cfg.x as err strategy certify 0.0001 mode one }`,
+    // No sampling at all: the narrowed root is empty, which the C search has to
+    // learn before it pushes anything, or it reports `no_feasible_point_found`
+    // after spending evaluations on a box it could already refute.
+    pinned: { status: 'proven_infeasible', boxes: 1, evaluated: 0, returned: 0 },
+  },
+  'a chain that gives out partway': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint a { cfg.x + cfg.y >= 1.1 }
+      constraint b { cfg.x * cfg.y >= 0.05 }
+      constraint c { cfg.x - cfg.y >= 0.3 }
+      eigenstate { space s subject to [a, b, c] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.001 mode one }`,
+    // The counter that caught a port bug: a box whose narrowing gives out
+    // halfway contributes nothing to `revised`, because the reference returns
+    // before adding what the failing pass accumulated. Committing early — which
+    // the first version of this emitter did, and the native backend still did —
+    // reports 17 where the interpreter reports 16.
+    // `pruned_infeasible: 1` is the only program in this corpus where a box is
+    // dropped for infeasibility rather than for the bound, so it is also the
+    // only one that pins those two sites; removing either leaves the other
+    // claims green.
+    pinned: { status: 'certified_optimal', boxes: 35, splits: 34, evaluated: 110, revised: 16, pruned_infeasible: 1 },
+  },
+  'three constraints where one HC4 round is not enough': {
+    src: `
+      space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+      constraint a { cfg.x + cfg.y >= 1.0 }
+      constraint b { cfg.x * cfg.y >= 0.1 }
+      constraint c { cfg.x - cfg.y >= 0.2 }
+      eigenstate { space s subject to [a, b, c] minimize (cfg.x - 0.9) * (cfg.x - 0.9) + (cfg.y - 0.1) * (cfg.y - 0.1) as err strategy certify 0.001 mode one }`,
+    // The round count, pinned. Each constraint's inverse rule feeds the next, so
+    // a single pass is not a fixpoint: with one round instead of `HC4_ROUNDS`
+    // this search splits 17 boxes and evaluates 59 points instead of 15 and 53,
+    // and the record stops matching. Measured by rebuilding with the loop bound
+    // forced to 1 (docs/ESIR-v0.2.md §1.43).
+    pinned: { status: 'certified_optimal', boxes: 15, evaluated: 53, revised: 10 },
+  },
+  'two constraints': {
+    src: `
+      space s { x: real in [0.0, 2.0]  y: real in [0.0, 2.0] }
+      constraint lower { cfg.x + cfg.y >= 1.0 }
+      constraint upper { cfg.x + cfg.y <= 1.6 }
+      eigenstate { space s subject to [lower, upper] minimize (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.00001 mode one }`,
+    pinned: { status: 'certified_optimal', boxes: 1869, evaluated: 5615, revised: 647 },
+  },
+};
+
+for (const [name, { src, pinned }] of Object.entries(CONSTRAINED)) {
+  test(`certify in C: a constrained search proves the interpreter's certificate — ${name}`, async () => {
+    const { interp, fromC, printed, cText } = await both(src);
+    assert.equal(cText, printed, `C record differs from the interpreter for ${name}`);
+    for (const [key, value] of Object.entries(pinned)) {
+      const seen = key in interp.certified ? interp.certified[key] : interp[key];
+      assert.equal(seen, value, `the interpreter's own ${key} moved — the pinned value is stale`);
+      assert.equal(key in fromC.certified ? fromC.certified[key] : fromC[key], value, `C disagrees on ${key} for ${name}`);
+    }
+    // The certificate names the checks the returned point passed, in both
+    // engines: a row with an empty evidence list is a different record.
+    assert.equal(interp.certified.status, pinned.status);
+    if (interp.admissible > 0) {
+      const evidence = interp.eigenstates[0].constraint_results ?? interp.eigenstates[0].evidence?.constraint_results;
+      assert.ok(evidence.length >= 1, `no constraint evidence in ${name}`);
+      assert.equal(fromC.eigenstates[0].constraint_results.length, evidence.length);
+      assert.deepEqual(fromC.eigenstates[0].classification, interp.eigenstates[0].classification);
+    }
+  });
+}
+
+test('certify in C: the constrained fragment no longer refuses constraints', () => {
   const src = `
     space beam { h: real in [0.05, 0.30]  w: real in [0.02, 0.15] }
     constraint stiff { cfg.h * cfg.h * cfg.h * cfg.w >= 0.0002 }
     eigenstate { space beam subject to [stiff] minimize cfg.h * cfg.w as area strategy certify 0.00001 mode one }`;
-  const refusals = backendRefusals(parse(src), 'c');
-  assert.equal(refusals.length, 1);
-  assert.match(refusals[0], /search strategy 'certify': constraints/);
-  assert.match(refusals[0], /HC4/);
-  // The same program is admissible on the native backend: the refusal is about
-  // what this emitter carries, not about the program.
-  assert.deepEqual(backendRefusals(parse(src), 'native'), []);
+  assert.deepEqual(backendRefusals(parse(src), 'c'), []);
+  // The one refusal left in `certifyCBlockers` is the profile read: the emitted
+  // enclosure closes over space dimensions only.
+  const withProfile = `
+    profile p { alpha: real = 0.5 }
+    space s { x: real in [0.0, 1.0] }
+    eigenstate { space s profile p subject to [c] minimize profile.alpha * cfg.x as err strategy certify 0.0001 mode one }
+    constraint c { cfg.x >= 0.0 }`;
+  assert.ok(backendRefusals(parse(withProfile), 'c').some((r) => /search strategy 'certify': profile/.test(r)));
+});
+
+// The example that motivated the slice: `examples/certified_beam.es` is the one
+// program in the corpus whose optimum is on a constraint boundary, and the
+// header of that file claims the certificate is the same in every engine that
+// carries it. Three engines now do, so the claim is checked against all three —
+// the interpreter and the two compiled backends — on the full record, not on the
+// certificate alone.
+test('certify: examples/certified_beam.es is a three-engine certificate', async (t) => {
+  const rustc = detectRustc();
+  if (!cc) return t.skip(SKIP);
+  if (!rustc) return t.skip('no Rust toolchain found');
+  const file = new URL('../examples/certified_beam.es', import.meta.url);
+  const src = readFileSync(file, 'utf8');
+  const report = await evaluateProgram(parse(src), { source: String(file), resolution: RESOLUTION });
+  assert.deepEqual(report.errors, []);
+  const interp = JSON.parse(JSON.stringify(report.eigenstates[0]));
+  const c = cRecord(build(src));
+  const rust = compileNativeRust(compileRust(parse(src), { source: String(file), resolution: RESOLUTION }),
+    { out: join(work, 'beam-rust') }).binary;
+  const n = nativeRecord(rust);
+  assert.equal(JSON.stringify(shared(c)), JSON.stringify(shared(interp)), 'C differs from the interpreter');
+  assert.equal(JSON.stringify(shared(n)), JSON.stringify(shared(interp)), 'native differs from the interpreter');
+  // The numbers the file's header quotes, so the prose cannot drift from it.
+  assert.equal(interp.certified.boxes, 55);
+  assert.equal(interp.certified.evaluated, 173);
+  assert.equal(interp.certified.gap, 9.114583333334064e-6);
+  assert.equal(interp.certified.revised, 13);
 });
 
 test('certify in C: the transcendentals are lowered, in all four names', () => {
@@ -383,7 +571,7 @@ test('certify in C: a profile read is refused', () => {
 
 test('certify: no dead keys — the strategy is not in C’s refused table', () => {
   assert.equal(Object.hasOwn(BACKEND_SUPPORT.c.refusedStrategies, 'certify'), false);
-  assert.equal(BACKEND_SUPPORT.c.certifyOverIntervals, 'unconstrained');
+  assert.equal(BACKEND_SUPPORT.c.certifyOverIntervals, 'constraints');
   assert.equal(BACKEND_SUPPORT.native.certifyOverIntervals, 'full');
   // Whatever is emitted is refused per reason first: a construct with no
   // enclosure cannot become legal by changing backend.

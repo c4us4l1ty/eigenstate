@@ -860,10 +860,10 @@ error record — the same bytes the Rust backend prints, from the same sentence 
 and exits 1. `evidence: none` still stops the run and prints nothing;
 `evidence: on-request` keeps the sentence behind `EIGENSTATE_EVIDENCE`. What the
 C backend refused around the bound was the `certify` strategy; `subsample` joined
-on the same day and `certify` itself lowered on 2026-12-31 (algebraic,
-unconstrained fragment — `src/codegen/c_certify.mjs`, `tests/certify_c.test.mjs`;
-constraints, profile reads and the transcendentals are still refused per reason
-inside a certified search), so `examples/degraded_modes.es` (three profile rungs,
+on the same day and `certify` itself lowered on 2026-12-31 (`src/codegen/c_certify.mjs`,
+`tests/certify_c.test.mjs` — the algebraic half, then the transcendentals in
+§1.42 and `subject to` narrowing in §1.43; a profile read inside a certified
+search is the one refusal left), so `examples/degraded_modes.es` (three profile rungs,
 1071 configurations under one 1200 bound) and `examples/budgeted_search.es` (48
 drawn points of 289) both compile and run in C (`tests/budgets.test.mjs`,
 `tests/subsample.test.mjs`).
@@ -3022,15 +3022,15 @@ answerable. `eig_down_to`/`eig_up_to` leave an exactly-representable end alone,
 so the enclosure does not grow for nothing. `certifyPrelude` gained the flag that
 emits them, `ivExpr` maps the four builtins to them, and `certifyCBlockers` lost
 that refusal. The support record's column value changed from `'algebraic'` to
-`'unconstrained'`, because that is now what it is.
+`'unconstrained'` here, and to `'constraints'` in §1.43, which is what it is now.
 
-**What is still refused, and why that is not a gap.** Constraints and profile
+**What was still refused here, and where it went.** Constraints and profile
 reads inside a certified search: the reference narrows each box with bisection
-and HC4 inverse propagation before sampling it, and neither pass is emitted in C.
+and HC4 inverse propagation before sampling it, and neither pass was emitted in C.
 A C search that skipped them would split a different box order and report a
-different certificate under the same name. `examples/certified_beam.es` carries a
-constraint and is therefore still a two-engine certificate — which is the honest
-state, stated in the same matrix that now lists the transcendentals as lowered.
+different certificate under the same name. `examples/certified_beam.es` was
+therefore a two-engine certificate at the end of this slice; §1.43 is the slice
+that closed the constraint half, and the profile read is the one refusal left.
 
 **Evidence.** `tests/certify_c.test.mjs` grew three things. (1) A direct
 enclosure-parity claim: the test assembles a probe out of the same two preludes
@@ -3058,6 +3058,113 @@ an enclosure and the gap moves. (3) Restoring the refusal sentence fails 4 of 17
 the lowering claim and the three transcendental table rows — and leaves the
 enclosure claim passing, because that one is about the emitted code, not about
 the record.
+
+### 1.43 The C certificate carries constraints, narrowed the same way
+
+The last thing the C backend refused about `certify` was `subject to`. It refused
+it by name (§1.42), and the sentence was the right one: a certified search's
+answer is not a row but a certificate, and a box that one engine narrows before
+sampling is split, sampled and counted differently from a box it does not — so
+two engines could each prove a *correct* bound, differ by a few parts in a
+thousand, and both call it proven. Closing the gap meant emitting the narrowing,
+not approximating it.
+
+**What is emitted.** The prelude of `src/codegen/c_certify.mjs` gained the
+reference's constraint machinery in C, statement for statement:
+
+- `eig_iv_cmp`/`eig_iv_eq`/`eig_tri_and`/`eig_tri_or`/`eig_tri_not`: the
+  three-valued image of a predicate over two enclosures (`src/certify.mjs`'s
+  `tri`). A constraint refutes a half of a box only when this answers *false*, so
+  anything wider here would not be a small error — it would discard feasible
+  configurations.
+- An `EigHc4Node` table (one per encoded predicate, emitted as data) and
+  `eig_hc4_eval/intersect/has_zero/coord_eq/narrow_coord/revise/relation/compare`:
+  HC4 inverse propagation (`src/hc4.mjs`), including the rules that are *not*
+  obvious — a square cannot be negative and a sign-changing input has two
+  disjoint inverse branches whose hull is sound while choosing one would not be;
+  each inverse direction of a product or quotient is kept independent so a
+  zero-crossing sibling does not disable the other direction.
+- `eig_refutable_<idx>`: the disjunction over the search's predicates that the
+  search asks before spending an evaluation, and inside narrowing.
+- `eig_narrow_<idx>`: HC4 first, then the six-round per-dimension bisection,
+  in the reference's order, with its commit rule — the counters are collected
+  locally and added **only when narrowing succeeds**, because the reference
+  returns before adding what a failing pass accumulated.
+
+The search loop then follows the reference at each of the five points where the
+order is observable: narrow the root before sampling it (an empty root is not
+sampled, and reports `proven_infeasible` with zero evaluations), narrow a child
+before sampling it, drop an infeasible child (`pruned_infeasible`), check the
+refutation again on the pop path before the budget check, and check
+admissibility at a sampled point **before** the objective — with the scalar
+predicate the constrained-strategy path already emits, not the interval image of
+it, which rounds outward and would admit a point the interpreter rejects.
+
+**One shared encoder, because two would drift.** `src/codegen/hc4-ir.mjs` now
+holds the neutral expression language (`Num/Var/Neg/Square/Add/Sub/Mul/Div`),
+`sameIrExpr`, the flattening, and the predicate collection, with the relation
+opcodes in one table. The native emitter imported these privately since §1.13;
+they moved out so the two backends encode *the same tree* and can only differ in
+syntax. That is also why `eig_hc4_*` is emitted as data plus one generic
+traversal rather than generated control flow per predicate.
+
+**A divergence this found, and fixed on both sides.** Widening the corpus to a
+chain of three constraints that narrows partway exposed a counter bug that the
+native backend had all along: it committed a partial tightening count where the
+reference drops it, so it reported `revised: 17` where the interpreter reported
+16 — the certificate agreed, the record did not (things like gaps and boxes were
+identical). Both emitters now commit on success. The divergence was invisible
+because no program in either corpus reached a narrowing that fails partway; the
+new program is in both tables now, `tests/certified_parity.test.mjs` and
+`tests/certify_c.test.mjs`.
+
+**Evidence.** `tests/certify_c.test.mjs` grew from 17 claims to 29. Ten programs
+are compared field for field against the interpreter — the half-plane, an `==` on
+an integer dimension, a disjunction (which is the one that proves *bisection* is
+emitted: `narrowed: 224`, HC4 has no rule for `||`), a negated conjunction, a
+product, a quotient, a square, a three-constraint chain (the only one in the
+corpus with `pruned_infeasible: 1`), a root the constraints refute
+(`proven_infeasible`, zero evaluations), and three constraints where one HC4
+round is not a fixpoint — each comparing the entire `certified` block, the row,
+the `constraint_results` evidence list and the `classification` map, with the
+interpreter's own counters pinned so a stale expectation fails. One claim is the
+refusal list (empty for a constrained search, one sentence for a profile read);
+one is the example: `examples/certified_beam.es` is compared across **three**
+engines (interpreter, native, C) on the full record, with the header's own
+numbers (55 boxes, 173 evaluations, gap 9.114583333334064e-6, 13 revisions)
+pinned so the prose cannot drift. Two obligations were added outside that file:
+`tests/backend_conformance.test.mjs` gained a constrained certified row (the
+returned configuration, the region count and the proven gap, owed by any third
+backend), and the differential fuzzer gained a `certify_constrained` shape whose
+seed picks the space and the constraint form — half-plane, product, difference,
+square — so each narrowing rule is fuzzed and the whole `certified` block is
+compared interpreter against native on every seed. The support record's column
+value changed from `'unconstrained'` to `'constraints'`; `certifyCBlockers` is
+down to one sentence (the profile read, whose enclosure closes over space
+dimensions only), and the committed matrix in `docs/SUPPORT-MATRIX.md` was
+regenerated from it.
+
+**Falsifier, measured** — each defect introduced into the emitter, the suite run,
+the tree restored:
+
+| defect | claims that fail |
+| --- | --- |
+| the HC4 call dropped from `eig_narrow` | 8 of 29 (seven of the ten constrained programs, plus the three-engine example) |
+| one HC4 round instead of `HC4_ROUNDS` | 1 (three constraints where one round is not a fixpoint) |
+| the quotient's two inverse directions swapped | 1 (a quotient) |
+| the square's inverse rule collapsed to its hull | 1 (the three-engine example — its `h·h·h·w` is where a square rule fires) |
+| a root the constraints refuted sampled anyway | 1 (a root the constraints refute: `proven_infeasible`, 0 evaluations) |
+| the HC4 count committed before the box is proven non-empty | 1 (a chain that gives out partway) — and the same defect in the native emitter fails 2 in `tests/certified_parity.test.mjs` |
+| the two `pruned_infeasible` sites dropped | 1 (the chain, which is the only program that reaches them) |
+| `eig_hc4_eval`'s `Div` case replaced by a whole line | **none** — see below |
+
+The last row is stated rather than hidden: no program in the corpus distinguishes
+the `Div` node's *enclosure* from an unbounded one, because in every predicate we
+have, the allowed interval computed from it dominates. The `Div` *inverse* rule is
+pinned (row three), and the `div` enclosure itself is pinned elsewhere (§1.42's
+bit-exact probe), but the HC4 evaluation of a division node is covered only by
+construction. A future program with a division whose upper bound is tighter than
+its sibling's would close it.
 
 ## 2. A divergence this gate found and fixed
 

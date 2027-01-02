@@ -199,6 +199,19 @@ const PROGRAMS = {
     space s { x: real in [0.0, 3.2] }
     constraint wave { sin(cfg.x) >= 0.5 }
     eigenstate { space s subject to [wave] minimize cfg.x as err strategy certify 0.0001 mode one }`,
+  // Three constraints whose walking order matters, and whose narrowing gives out
+  // halfway on some boxes. `revised` is the counter that disagreed here: both
+  // compiled backends used to commit a partial tightening count where the
+  // reference drops it, so they reported one more revision than the interpreter
+  // on the boxes where narrowing fails — a counter, not a certificate, but the
+  // counter is part of the record this suite compares field for field
+  // (docs/ESIR-v0.2.md §1.43).
+  'a chain of three constraints that narrows partway': `
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint a { cfg.x + cfg.y >= 1.1 }
+    constraint b { cfg.x * cfg.y >= 0.05 }
+    constraint c { cfg.x - cfg.y >= 0.3 }
+    eigenstate { space s subject to [a, b, c] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.001 mode one }`,
 };
 
 for (const [name, src] of Object.entries(PROGRAMS)) {
@@ -211,6 +224,23 @@ for (const [name, src] of Object.entries(PROGRAMS)) {
     assert.equal(native.lineage?.key, interp.lineage?.key);
   });
 }
+
+test('certify parity: a partial narrowing contributes nothing to the counters', async () => {
+  assert.ok(toolchain, 'no rustc found');
+  // The program `a chain of three constraints` above is the one that found this,
+  // so the rule is also asserted directly: the committed count equals the number
+  // of tightenings on boxes that survived narrowing, never the ones abandoned
+  // with a box.
+  const src = `
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint a { cfg.x + cfg.y >= 1.1 }
+    constraint b { cfg.x * cfg.y >= 0.05 }
+    constraint c { cfg.x - cfg.y >= 0.3 }
+    eigenstate { space s subject to [a, b, c] minimize cfg.x * cfg.x + cfg.y * cfg.y as err strategy certify 0.001 mode one }`;
+  const { interp, native } = await both(src);
+  assert.equal(interp.certified.revised, 16, 'the interpreter revises 16 coordinates here');
+  assert.deepEqual(shared(native), shared(interp));
+});
 
 test('certify parity: HC4 inverse propagation is active in both engines', async () => {
   assert.ok(toolchain, 'no rustc found');

@@ -25,10 +25,12 @@
 //     wrapper — both as in the Rust backend.
 //
 //   * `certify` searches — interval branch and bound, emitted by
-//     `src/codegen/c_certify.mjs` — over the algebraic, unconstrained fragment
-//     (see that module's header): the emitted binary reports the interpreter's
-//     certificate field for field, and refuses constraints, profile reads and
-//     the transcendentals by name instead of proving a different bound.
+//     `src/codegen/c_certify.mjs` — over the reference's whole fragment: the
+//     algebraic and transcendental enclosures, and `subject to` narrowing
+//     through the HC4 node table both compiled backends share
+//     (`src/codegen/hc4-ir.mjs`, docs/ESIR-v0.2.md §1.43). The emitted binary
+//     reports the interpreter's certificate field for field, counters included,
+//     and refuses a profile read by name instead of proving a different bound.
 //
 // It does not lower: tasks, services, race/par and scope.
 // Each of those is a refusal with its name, not a silently different program.
@@ -1755,8 +1757,10 @@ export function compileC(ast, options = {}) {
     // The only strategy whose record is not a selection over evaluated points,
     // so it does not share the enumeration below: the source of truth is
     // `src/certify.mjs`, and `src/codegen/c_certify.mjs` is this backend's
-    // spelling of it. The fragment is algebraic and unconstrained; the rest is
-    // refused by name in `src/esir.mjs` before codegen runs.
+    // spelling of it. The fragment includes `subject to` narrowing (§1.43): the
+    // HC4 pass and the bisection are emitted below, in the reference's order, so
+    // a constrained search splits, samples and counts the same boxes. What is
+    // left is refused by name in `src/esir.mjs` before codegen runs.
     if (decl.strategy === 'certify') {
       const irSearch = m.searches[idx];
       const certifyDims = space.dimensions.map((d, i) => ({
@@ -1814,6 +1818,11 @@ export function compileC(ast, options = {}) {
         escIdent,
         cDouble,
         ivOf: (node) => ivExpr(node, { dimIndex, dims: certifyDims, cDouble, where: `space '${decl.space}'` }),
+        // The constraint pass (docs/ESIR-v0.2.md §1.43) needs the same predicate
+        // IR the grid path uses, plus the dimension index the enclosure maps
+        // `cfg.<dim>` through.
+        constraints,
+        dimIndex,
         objectiveExpr,
       }));
       return;

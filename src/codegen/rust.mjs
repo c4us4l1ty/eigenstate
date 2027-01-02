@@ -28,6 +28,9 @@ import { bitsForType } from '../thermo.mjs';
 import { effectiveBudget } from '../budget.mjs';
 import { evidenceLineage } from '../lineage.mjs';
 import { HC4_ROUNDS } from '../hc4.mjs';
+import {
+  HC4_RELATION_OPCODE, sameIrExpr, encodeHc4IrPredicate, collectHc4IrPredicates,
+} from './hc4-ir.mjs';
 import { FDLIBM_RUST } from './fdlibm.mjs';
 
 const RUST_KEYWORDS = new Set([
@@ -2683,98 +2686,6 @@ function foldedIrNumber(node) {
   return null;
 }
 
-/** Structural equality over IR expressions, ignoring types and check text. */
-function sameIrExpr(a, b) {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => sameIrExpr(x, b[i]));
-  const keysA = Object.keys(a).filter((k) => k !== 't' && k !== 'lt' && k !== 'rt' && k !== 'text');
-  const keysB = Object.keys(b).filter((k) => k !== 't' && k !== 'lt' && k !== 'rt' && k !== 'text');
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k) => keysB.includes(k) && sameIrExpr(a[k], b[k]));
-}
-
-// ---------------------------------------------------------------------------
-// HC4 neutral expression encoding
-// ---------------------------------------------------------------------------
-
-const HC4_RELATION_OPCODE = { '<': 0, '<=': 1, '>': 2, '>=': 3, '==': 4, '!=': 5 };
-const HC4_ARITHMETIC = new Set(['+', '-', '*', '/']);
-
-function encodeHc4IrNode(node, dimIndex) {
-  if (!node) return null;
-  switch (node.k) {
-    case 'num': return { kind: 'num', value: Number(node.v) };
-    case 'const': return node.name === 'PI' ? { kind: 'num', value: Math.PI } : null;
-    case 'field': {
-      if (node.obj?.k === 'ident' && node.obj.name === 'cfg' && dimIndex.has(node.name)) {
-        return { kind: 'var', index: dimIndex.get(node.name) };
-      }
-      return null;
-    }
-    case 'cast': return encodeHc4IrNode(node.e, dimIndex);
-    case 'unary': {
-      if (node.op !== '-') return null;
-      const arg = encodeHc4IrNode(node.e, dimIndex);
-      return arg ? { kind: 'neg', arg } : null;
-    }
-    case 'binary': {
-      if (!HC4_ARITHMETIC.has(node.op)) return null;
-      const left = encodeHc4IrNode(node.l, dimIndex);
-      const right = encodeHc4IrNode(node.r, dimIndex);
-      if (!left || !right) return null;
-      if (node.op === '*' && sameIrExpr(node.l, node.r)) return { kind: 'square', arg: left };
-      return { kind: { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[node.op], left, right };
-    }
-    default: return null;
-  }
-}
-
-function flattenHc4Tree(nodes, tree) {
-  if (tree.kind === 'num') {
-    nodes.push({ kind: 'num', value: tree.value });
-    return nodes.length - 1;
-  }
-  if (tree.kind === 'var') {
-    nodes.push({ kind: 'var', index: tree.index });
-    return nodes.length - 1;
-  }
-  if (tree.kind === 'neg' || tree.kind === 'square') {
-    const arg = flattenHc4Tree(nodes, tree.arg);
-    nodes.push({ kind: tree.kind, arg });
-    return nodes.length - 1;
-  }
-  const left = flattenHc4Tree(nodes, tree.left);
-  const right = flattenHc4Tree(nodes, tree.right);
-  nodes.push({ kind: tree.kind, left, right });
-  return nodes.length - 1;
-}
-
-function encodeHc4IrPredicate(node, dimIndex) {
-  if (!node || node.k !== 'binary' || !(node.op in HC4_RELATION_OPCODE)) return null;
-  const lhs = encodeHc4IrNode(node.l, dimIndex);
-  const rhs = encodeHc4IrNode(node.r, dimIndex);
-  if (!lhs || !rhs) return null;
-  const nodes = [];
-  const l = flattenHc4Tree(nodes, lhs);
-  const r = flattenHc4Tree(nodes, rhs);
-  return { nodes, lhs: l, rhs: r, op: node.op };
-}
-
-function collectHc4IrPredicates(decl, constraints, dimIndex) {
-  const out = [];
-  decl.constraints.forEach((cname, ci) => {
-    const c = constraints.get(cname);
-    if (!c) return;
-    c.predicates.forEach((predicate, k) => {
-      const encoded = encodeHc4IrPredicate(predicate, dimIndex);
-      if (encoded) out.push({ ...encoded, ci, k });
-    });
-  });
-  return out;
-}
-
 function rustHc4Node(node) {
   switch (node.kind) {
     case 'num': return `EigHc4Node::Num(${f64lit(node.value)})`;
@@ -2911,8 +2822,13 @@ function emitCertifySearch(ctx) {
   const narrowRounds = refutableParts.length > 0 ? 6 : 0;
   L.push(`fn eig_narrow_${idx}(b: &Vec<EigCoord>${profParam}, narrowed: &mut usize, revised: &mut usize) -> Option<Vec<EigCoord>> {`);
   L.push('    let mut cur = b.clone();');
+  // The counters commit only when narrowing succeeds: the reference returns
+  // `{ok:false}` before adding what the failing pass accumulated, so a box that
+  // gives out halfway contributes nothing (docs/ESIR-v0.2.md §1.43).
+  L.push('    let mut rev_local: usize = 0;');
+  L.push('    let mut narrow_local: usize = 0;');
   if (hc4Predicates.length > 0) {
-    L.push(`    if !eig_hc4_${idx}(&mut cur, revised) { return None; }`);
+    L.push(`    if !eig_hc4_${idx}(&mut cur, &mut rev_local) { return None; }`);
   }
   L.push('    for i in 0..cur.len() {');
   L.push(`        for _ in 0..${narrowRounds}usize {`);
@@ -2920,12 +2836,14 @@ function emitCertifySearch(ctx) {
   L.push('            let (left, right) = parts;');
   L.push(`            if eig_refutable_${idx}(&left${profArg}) {`);
   L.push(`                if eig_refutable_${idx}(&right${profArg}) { return None; }`);
-  L.push('                cur = right; *narrowed += 1; continue;');
+  L.push('                cur = right; narrow_local += 1; continue;');
   L.push('            }');
-  L.push(`            if eig_refutable_${idx}(&right${profArg}) { cur = left; *narrowed += 1; continue; }`);
+  L.push(`            if eig_refutable_${idx}(&right${profArg}) { cur = left; narrow_local += 1; continue; }`);
   L.push('            break;');
   L.push('        }');
   L.push('    }');
+  L.push('    *narrowed += narrow_local;');
+  L.push('    *revised += rev_local;');
   L.push('    Some(cur)');
   L.push('}');
 
