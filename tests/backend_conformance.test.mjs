@@ -172,6 +172,32 @@ const VALUE_PROGRAMS = {
         print poll(3)
         print telemetry.sample(4)
     }`,
+  // A scope is the one executable top-level block (docs/ESIR-v0.2.md §1.40):
+  // its body runs before `main`, in source order, with the grant the checker used
+  // to check it. The interpreter ran these all along, so "the same lines" is the
+  // obligation that was missing — and the gated call is the point of the grant.
+  'a granted scope body before main': `
+    capability net { connect(url) }
+    service db requires [net] {
+        get(k: int) -> int { return k * 2 }
+    }
+    scope audited {
+        capability net
+        admit opening = db.get(3)
+        print opening
+        let i: int = 0
+        while i < 2 {
+            let step: int = i
+            print opening + step
+            i = i + 1
+        }
+    }
+    scope plain {
+        print "plain"
+    }
+    fn main {
+        print db.get(4)
+    }`,
   'a record copied and then both used': `
     record Point { x: real, y: real }
     fn shift(p: Point, d: real) -> Point { return Point { x: p.x + d, y: p.y } }

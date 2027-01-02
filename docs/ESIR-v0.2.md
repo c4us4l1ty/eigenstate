@@ -399,10 +399,10 @@ grant to a capability the service does not accept makes the same file fail at
 check time with the sentence above.
 
 Still absent, and named as absent: grants cannot be attenuated *per call*
-(delegation by value), a capability cannot be revoked once granted, there is no
-`provide` into a scope beyond what the program declares, and the native and C
-backends refuse `scope` by name — the gating is checked, but neither backend
-emits the body yet.
+(delegation by value), a capability cannot be revoked once granted, and there is
+no `provide` into a scope beyond what the program declares. Both backends refused
+`scope` by name when this was written; §1.40 lowered it, and the paragraph above
+is what makes that sound — the body was already checked.
 
 ### 1.9 The backend contract is data, not a second walker
 
@@ -2438,10 +2438,10 @@ the erasure-parity test fail — the two that keep passing are the interpreter's
 own rules, which is the shape of the claim: what is new is the binary side, and a
 refused program is not a compared one.
 
-**What this does not claim.** That `observe`, `fit`, `provide` or `scope` are
-closer to lowering: they are refused by name in both backends, and
-`docs/SUPPORT-MATRIX.md` still has a row for each. (`service` was on that list
-when this was written; §1.39 lowered it, which is why it is not here.) Nor that an admission is
+**What this does not claim.** That `observe`, `fit` or `provide` are closer to
+lowering: they are refused by name in both backends, and `docs/SUPPORT-MATRIX.md`
+still has a row for each. (`service` and `scope` were on that list when this was
+written; §1.39 and §1.40 lowered them, which is why they are not here.) Nor that an admission is
 *evidence*: the interpreter records the admitted values and the refusals in its
 runtime journal, and neither binary writes one — the erasure line says how many
 bits an admission cost, not what was admitted.
@@ -2774,8 +2774,8 @@ both backends' support records, `'service'` joined `loweredSummary`, and
 `refuses — service`). `svcmethod` is an **IR-only** kind — the grammar's node is
 a `Call` on a `Field` — so it has no support-matrix row: the matrix is generated
 over `GRAMMAR_KINDS`, and listing an IR-only name there is a dead key, which
-`tests/support_matrix.test.mjs` refuses. `observe`, `fit`, `provide` and `scope`
-are still refused by name, one row each.
+`tests/support_matrix.test.mjs` refuses. `observe`, `fit` and `provide` are still
+refused by name, one row each (`scope` left in §1.40).
 
 **Evidence.** `tests/service_lowering.test.mjs`, 7 claims: the support record
 moved and only that row moved (with the four other refusals still named); six
@@ -2820,7 +2820,7 @@ which is why they are measured separately, and `tests/effect_annotations.test.mj
 (12 claims) does not notice, because no corpus program calls a sibling.
 
 **What this does not claim.** That a service is a runtime object: there is no
-dispatch, nothing is injected, and `provide`/`observe`/`scope` are still refused.
+dispatch, nothing is injected, and `provide`/`observe`/`fit` are still refused.
 That a capability is *revocable* or attenuable: a `requires` list is a static
 check on a call site plus a runtime check in the interpreter, and the emitted
 program trusts the checker — a hand-edited binary can call anything, as with
@@ -2829,6 +2829,106 @@ comparable: they were not, because they did not compile. And that the fuzzer's
 `effects` shape still covers services: it does not — `service` left that list for
 a shape that compares, which is the difference between a construct that is
 refused and one that is lowered.
+
+### 1.40 `scope` bodies run in every engine
+
+`scope audited { capability net  <statements> }` has been a checked declaration
+since §1.8: the checker type-checks the body with `held` narrowed to the grant,
+the interpreter runs it, and §1.24 gave it an effect set of its own
+(`scope:<name>`). Both compiled backends refused the declaration by name. So the
+one executable top-level block in the language was the one neither binary could
+execute — and a scope body is not a declaration with an intent; it is statements
+that run.
+
+**What is emitted.** One function per scope — `eig_scope_<name>` in Rust, a
+`static void eig_scope_<name>(void)` in C — holding the body, called from the
+emitted `main` after the stores are opened and **before** the user's `main`, in
+the order the declarations appear. That is the interpreter's order (src/
+program.mjs: bind declarations, run the scope bodies, run `main`, then the
+searches), and it is the only order that composes: a scope may call a service
+declared after it, because every declaration is bound first in every engine.
+
+A function rather than a block inlined into `main`, because that is what the
+interpreter's copied environment gives a scope body: its `let`s are its own and
+cannot be read after it. The checker already refuses such a read (`ES0201
+unbound identifier`), so the two answers agree — and three scopes may each
+declare the same name, as may `main`, without shadowing anything.
+
+**The grant is the checker's.** A call from a body whose grant does not cover the
+service's `requires` list is `ES0502` at the call site, naming the *scope* rather
+than a function: `service 'db' method 'get' requires capability 'net', which
+scope 'sandbox' does not hold`. Two things follow, and both are worth stating:
+
+- **A scope with no `capability` clause holds nothing.** Authority narrows, it
+  does not inherit: a `fn` with no `requires` list inherits its caller's
+  authority, and a scope is the one body that starts from empty. So `scope s {
+  db.get(2) }` is refused while `fn f { db.get(2) }` is not — the asymmetry is
+  the language's, not this slice's, and the interpreter's registry (built from
+  the grant, not from the caller) has said so since §1.8.
+- **The emitted program has no gate, and needs none.** Every call the checker
+  allowed by a static rule is a call the body may make; a program the checker
+  refuses never reaches emission. The interpreter keeps its narrowed registry as
+  the second answer for a program run *unchecked* — the same redundant defence
+  §1.39 relies on for services.
+
+**A divergence this slice found and fixed.** The interpreter caught a runtime
+failure in a scope body, reported it, and then ran the next scope *and* `main`
+anyway. The binaries exit inside the body (a bounds violation, an int outside its
+range, a failed store — each exits 1 there), so the same broken program printed
+`bad after main` in the interpreter and `bad` in both binaries: the same exit
+code, different output. A failure in a body is now fatal to the run in all three
+engines — the remaining scopes do not run, `main` does not run, and the
+searches do not run. `tests/scope.test.mjs` pins it as one claim, with the
+sentence compared to the character.
+
+**What moved in the record, and what did not.** `Scope` left `refusedKinds` in
+both backends' support records, `'scope'` joined `loweredSummary`, and
+`docs/SUPPORT-MATRIX.md` changed in exactly four rows. The IR's scope node gained
+the lowered `body` — until now it carried the grant, the statement *count* and
+the effect set, which is all a report and an effect sweep need, and not what a
+backend emits. `examples/capability_scope.es` moved *out* of the set of programs
+that are refused on purpose and into the snapshot corpus, so its Rust text is
+pinned like every other lowering program's.
+
+**Evidence.** `tests/scope.test.mjs`, 6 claims: the support record (only that row
+moved, and the IR carries the body rather than a count); six corpus programs
+compared as stdout across interpreter, Rust and C — source order, a gated service
+called from inside the grant, the journal statements inside a body, aggregates
+and `for x in xs`, an empty body with no `main` at all, and a search that runs
+after `main` (whose objective values are compared from both records); a body's
+erasure accounting (450 bits at the same six sites, identical JSON in both
+binaries); the grant decided before any engine runs (`ES0502` naming the scope,
+the interpreter's runtime refusal on the same unchecked program, and the
+no-grant-clause case); a body that cannot leak a binding plus the emitted shape
+(one definition per scope, called in source order before `eig_user_main`/
+`eig_fn_main`); and the fatal-failure rule above. `tests/backend_conformance.test.mjs`
+gained a row in its shared value corpus (granted body, admit, loop, `main`), so
+every backend owes it; `tests/differential.test.mjs` gained a `scope` shape; the
+example corpus gained `examples/scope_audit.es` (`6 7 notes main`, 65 bits in all
+three engines) and `capability_scope.es` became a lowering program.
+
+**Falsifier, measured.** (1) With `Scope` restored to one backend's
+`refusedKinds`, that backend refuses the corpus at the compile step
+(`does not yet lower: scope`) and 5 of the 6 claims fail — the one that still
+passes is the grant claim, which is the checker's and the interpreter's. (2) With
+the scope loop removed from the Rust emitter, the same program fails to compile
+(`cannot find function eig_scope_<name>`, because a scope body's calls are
+emitted only from the loop) and 4 of the 6 fail. (3) With the scope emission
+moved *after* the aggregate renderers are flushed, a body that prints a record
+fails to compile with `cannot find function eig_put_0` — the §1.33 ordering trap,
+reproduced on purpose by where the loop sits — and 1 of the 6 fails, because the
+only scope in the corpus that renders a record is in the agreement table. (4) With the interpreter's
+fatal-scope rule reverted, the fatal claim fails and every other claim passes,
+which is the shape of that claim: it is about the interpreter, not about the
+emitters.
+
+**What this does not claim.** That a scope is a sandbox: it narrows what a body
+may *call*, and the compiled program trusts the checker, as every other check in
+this toolchain does. That grants can be attenuated per call or revoked (§3 says
+no). That a scope can contain declarations: the checker refuses them
+(`declaration 'service' cannot be used as a statement here`), so a scope body is
+statements and nothing else. And that a scope can appear inside a function body:
+the parser refuses it there.
 
 ## 2. A divergence this gate found and fixed
 
@@ -2850,12 +2950,12 @@ byte-equivalent evidence, and the differential suite compares the whole record.
 | §13 gate | Status |
 |---|---|
 | 1. ESIR construction | **Done.** Construction is total (every construct lowers or throws by name), and the Rust backend consumes ESIR alone: expressions and statements are IR nodes (§1.12), as are the support contract, objective names, strategy, sample budget, guarantee, cost model, dimension bounds and type information. Exit condition met twice over: byte-identical output against the last AST-walking generator on five programs, and byte-identical output when compiling from the IR while the AST's declarations are emptied. Five golden snapshots pin it. |
-| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, functions (statements, calls, fixed-size arrays and records as value structs, `@derive Memo` wrapper caches, user `main`), `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c` (`observe`/`fit`/`provide`, `scope`; services left that list with §1.39, tasks, budgets, contracts and `subsample` on 2026-12-30, `certify` on 2026-12-31, `store`/`replay` with §1.23's C port, `race`/`par` with §1.36, and `admit`/`refuse` with §1.35). It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
+| 1b. A second backend (§1.9's claim) | **Done, and small on purpose.** `src/codegen/c.mjs` emits C99 from `ir.module` alone — spaces, constraints, laws, profiles, functions (statements, calls, fixed-size arrays and records as value structs, `@derive Memo` wrapper caches, user `main`), `grid` searches with `all`/`one`/`pareto` and a limit — and refuses the rest by name through `BACKEND_SUPPORT.c` (`observe`/`fit`/`provide`; services left that list with §1.39, `scope` with §1.40, tasks, budgets, contracts and `subsample` on 2026-12-30, `certify` on 2026-12-31, `store`/`replay` with §1.23's C port, `race`/`par` with §1.36, and `admit`/`refuse` with §1.35). It is not a port of the Rust emitter: it is written against the same IR, which is what makes it evidence. `tests/backend_conformance.test.mjs` runs one table of obligations against every backend (record equality with the interpreter, refusal-by-name, two-run byte equality, the non-finite refusal), so a third backend joins by adding one descriptor to `src/codegen/backend.mjs` (the ARCHITECTURE-v1 §7 Backend interface: `emit`/`build`/`detect`/`supportKey`/`profiles`, consumed by the CLI and this kit) and one support record here, rather than by imitating the first. The sampling rule itself moved to `src/codegen/sampling.mjs` so the two backends cannot disagree about which points a resolution means — the class of bug this repository keeps finding. |
 | 2. Status lattice | **Done** for printing, and done twice over for refusal-by-name. The refusals are derived from positive capability records (`BACKEND_SUPPORT.lowersKinds`/`inertKinds`/`unreachedKinds`/`expressionKinds`/`structuralKinds`/`refusedKinds`), not a private negative list: a kind with no recorded disposition is **fail-closed-refused** with a default sentence and fails `tests/support_matrix.test.mjs` until classified. Membership in `GRAMMAR_KINDS.expressions` or `.structural` is not itself a pass; synthetic future expression and structural kinds prove that both the walk and matrix stay unclassified until each backend records a decision. The probation rule reads the S1 status lattice entry: a backend does not emit a declaration whose status is `registered` (inert kinds exempt — registering intent is their declared role). `docs/SUPPORT-MATRIX.md` is generated from `GRAMMAR_KINDS` + the records, and CI asserts the committed file equals the regeneration (M0 slice c). The dead-key test found two rows that had never fired: `Derive` (a `@derive` is a declaration property, never a node kind) and the capitalized `Race`/`Par` keys — the parser produces lowercase kinds, so a checker-admitted race/par statement crashed IR construction ("no mapping for statement kind 'race'") instead of being refused by name. Both fixed: the IR maps race/par (`src/esir-expr.mjs` — the IR describes the whole language), both backends refuse them by name, and the reference interpreter now executes what it admits (`evalStmt` gained the lowercase cases; `runRace`/`runPar` existed all along). |
 | 3. Evidence classification | **Done** for constraints and searches (classification, strategy, guarantee, provenance, both engines, compared by the differential suite). Independent-reference measurement does not exist, so no `independent_reference` class is emitted. |
 | 4. Cost-model typing (C-3) | **Done** syntactically and in evidence, including measured provenance: a calibrated declaration must carry `measured_on`/`method`/`samples`/`uncertainty` (`ES0408`), and the four fields travel in ESIR, the interpreter's `cost_model` and native evidence (`tests/cost_calibration.test.mjs`). The flagship's `work_model` is calibrated against measured wall time (`calibration: "affine-held-out"` with provenance) from `bench/orbital_calibration.mjs`, a benchmark-local affine timing calibration with held-out evidence; no canonical objective is calibrated against energy, and the label travels with its machine/method provenance rather than implying a portable time model. The Crucible (`bench/crucible_orbital.mjs --out <file>`) writes machine-readable JSON with T/B/V/P reported as separate dimensions and M/E explicitly `null` (not measured by that driver; RSS comes from `eigenstate measure`). |
 | 5. Search interface (S-1..S-3) | **Partial, and for the first time not only over samples.** Strategy and guarantee are named, derived from the strategy, and reported by both engines; three strategies exist (`grid`, `subsample k`, `certify tol [budget]`). `subsample` decodes positions instead of materialising them (O(k) memory; 17^8 configurations sampled in milliseconds by both engines, §1.7b). `certify` is interval branch and bound: it reports a *proven* gap over the whole space, or an honest `certified_gap` when its budget runs out (§1.13), and **both engines now run it and prove the same bound** — the emitted Rust carries its own interval arithmetic, heap and stopping rule, and `tests/certified_parity.test.mjs` compares the certificates exactly. `exp`/`log`/`sin`/`cos` are enclosed in both engines through the embedded V8 fdlibm scalar translation and the same outward-rounding rules (§1.13). Constraints now *narrow* boxes as well as prune them in both engines: forward box consistency is reported as `narrowed`, and the supported arithmetic HC4-style inverse pass is reported as `revised` (§1.13). `floor`/`ceil` enclosures and any gradient-based strategy remain absent. |
-| 6. Differential testing | **Done** across the generated program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores (compared across all three engines by `tests/persistence.test.mjs`, including the log file's bytes), arrays of records, arrays of strings, nested arrays, record/string copies, and — with §1.35 — admissions and refusals compared for agreement rather than for a refusal): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for the constructs no backend lowers. Not yet generated: `contract`-annotated functions. `requires`-gated programs are generated as of §1.39 — the `service` shape carries a gated service called from a `requires [net]` body — and `race`/`par` joined with §1.36 as the `concurrency` shape. |
+| 6. Differential testing | **Done** across the generated program shapes (arithmetic, control flow, records, strings, recursion, dimensions, units, memoized chains, searches, explicit strategies, enum searches, effects, refusals, fixed arrays, stores (compared across all three engines by `tests/persistence.test.mjs`, including the log file's bytes), arrays of records, arrays of strings, nested arrays, record/string copies, and — with §1.35 — admissions and refusals compared for agreement rather than for a refusal): byte-identical stdout for non-search programs, hit/miss parity for memo, complete evidence records for searches, verbatim checker messages for refusals, and a named refusal for the constructs no backend lowers. Not yet generated: `contract`-annotated functions. `requires`-gated programs are generated as of §1.39 — the `service` shape carries a gated service called from a `requires [net]` body — `race`/`par` joined with §1.36 as the `concurrency` shape, `service` with §1.39, and a scope body with §1.40 as the `scope` shape. |
 
 Also still absent, listed so it is not forgotten: *candidate* lineage in ESIR's
 sense — parent candidate, transformation history, promotion state inside the

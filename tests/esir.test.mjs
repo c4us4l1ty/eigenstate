@@ -449,11 +449,17 @@ test('esir: a scope block is checked and narrows authority', () => {
   // F6: the body's effects are on the scope node. A scope has no transform to
   // hold them, so before this the IR said nothing at all about what the body
   // does — the sweep (bench/effects_sweep.mjs) found the gap.
+  // The body is in the IR as statements, not only as a count (docs/ESIR-v0.2.md
+  // §1.40): a backend emits from here, so a scope that says `statements: 1` and
+  // carries nothing to emit would be the shape this repository keeps refusing.
   assert.deepEqual(ir.module.scopes, [
     {
       name: 'sandbox',
       capabilities: ['io'],
       statements: 1,
+      body: [
+        { k: 'print', e: { k: 'str', v: 'inside', t: { base: 'string' } }, t: { base: 'string' } },
+      ],
       effects: ['print', 'scope'],
       effectsClosure: ['print', 'scope'],
       serviceCalls: [],

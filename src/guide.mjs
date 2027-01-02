@@ -315,10 +315,14 @@ rule, the same file, the same sentences (\`docs/SYNTAX-v0.2.md\` §4.10) — wit
 interpreter executes the body with a service registry narrowed to the grant,
 and the checker refuses a gated call from inside the body that the grant does
 not cover — the body is statically checked, not merely registered. Authority
-narrows, never widens: a scope cannot grant what the program does not declare.
+narrows, never widens: a scope cannot grant what the program does not declare,
+and a scope with no \`capability\` clause holds *nothing* (a \`fn\` with no
+\`requires\` inherits its caller's authority; a scope does not).
 Delegation by value and revocation are not implemented, and are named as absent
-in \`docs/ESIR-v0.2.md\` §3. Both native backends still refuse a \`scope\` by
-name, and say so per construct.`,
+in \`docs/ESIR-v0.2.md\` §3. Every engine runs a scope body: the interpreter in
+source order before \`main\`, both compiled backends as one emitted function per
+scope called in that order (\`docs/ESIR-v0.2.md\` §1.40), and a runtime failure
+inside a body is exit 1 with nothing after it.`,
   },
 
   memo: {
@@ -361,14 +365,17 @@ property of the source — so the binary answers "what is this number a function
 of" without a digest implementation of its own, and the block matches the
 interpreter's byte for byte.
 
-Refused by name, never silently dropped: observe, fit, provide, scope, len,
-push, non-range for iterables, and the certified-search subset above (a discrete
+Refused by name, never silently dropped: observe, fit, provide, len, push,
+non-range for iterables, and the certified-search subset above (a discrete
 dimension, a second objective, an unenclosable expression).
 
 A \`service\` lowers: each method is emitted once under a mangled name and a call
 is a direct call, so nothing about it is a runtime object. The capability gate is
 the checker's, decided at the call site before either engine runs
 (\`docs/ESIR-v0.2.md\` §1.39).
+
+A \`scope\` lowers too: one emitted function per body, called before the user's
+\`main\` in source order, so a body's bindings stay its own (§1.40).
 Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower, with any element
 type both engines store: int, real, bool, string, an enum variant, a record, or
 another array. Copying a record, a string or an array is a value copy in all

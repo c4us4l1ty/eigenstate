@@ -60,6 +60,12 @@ export const SHAPES = [
   // branches print and which succeed, so the shape compares the ordering rule
   // itself: a scan that stops in the wrong place prints the wrong program.
   'concurrency',
+  // A scope body, lowered (docs/ESIR-v0.2.md §1.40). The generated program has
+  // two bodies (one granted, one not), a gated service called from the granted
+  // one, an `admit` and a `while` with a `let` inside it, and a `main` that runs
+  // after both — source order, the grant, the journal and the loop counter are
+  // the four things a printer can get wrong.
+  'scope',
   // Services, lowered (docs/ESIR-v0.2.md §1.39). The generated program uses the
   // two calls a printer can get wrong: a method of one service calling a method
   // of another, and a method calling a *sibling* by bare name (which the
@@ -101,6 +107,7 @@ export function generate(seed) {
     case 'admission': return generateAdmission(rnd, pick, int, seed);
     case 'concurrency': return generateConcurrency(rnd, pick, int, seed);
     case 'service': return generateService(rnd, pick, int, seed);
+    case 'scope': return generateScope(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
 }
@@ -754,6 +761,50 @@ function generateEffects(rnd, pick, int, seed) {
  * (the failure mode of a statement that used to be a comment) would print a
  * different number here.
  */
+/**
+ * A scope body, lowered (docs/ESIR-v0.2.md §1.40).
+ *
+ * The two bodies are the two authorities a scope can have: one that grants a
+ * capability and may therefore call a gated service, and one that grants nothing
+ * and may only print. Both run before `main`, in source order, and neither may
+ * leak a binding — so the seed decides the numbers, not the shape, and any
+ * disagreement about *when* a body runs reorders the output.
+ */
+function generateScope(rnd, pick, int, seed) {
+  const a = int(2, 9);
+  const b = int(2, 9);
+  const loops = pick([0, 1, 2]);
+  const body = [
+    'capability net',
+    `admit opening = db.get(${a})`,
+    'print opening',
+    `let total: int = opening + ${b}`,
+    'total = total + 1',
+    'print total',
+  ];
+  if (loops > 0) {
+    body.push('let i: int = 0', `while i < ${loops} {`, '    let step: int = i', '    total = total + step', '    print total', '    i = i + 1', '}');
+  }
+  return {
+    shape: 'scope',
+    constructs: ['scope'],
+    src: `${header(seed, 'scope')}capability net { connect(url) }
+service db requires [net] {
+    get(k: int) -> int { return k * 2 }
+}
+scope audited {
+    ${body.join('\n    ')}
+}
+scope plain {
+    print "plain"
+}
+fn main {
+    print db.get(${a + b})
+}
+`,
+  };
+}
+
 /**
  * A service, lowered (docs/ESIR-v0.2.md §1.39).
  *

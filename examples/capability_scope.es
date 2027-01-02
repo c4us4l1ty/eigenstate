@@ -11,8 +11,11 @@
 // program does not declare, and cannot hand authority back out. Delegation by
 // value and revocation are not implemented (docs/ESIR-v0.2.md §3).
 //
-// Both native backends still refuse a `scope` by name: this program lowers to
-// nothing, and the interpreter is the engine that runs it.
+// Both compiled backends run it (docs/ESIR-v0.2.md §1.40): the body is emitted
+// as one function, `eig_scope_narrow`, called before the user's `main`, in
+// source order. The grant needs nothing at run time because the checker decided
+// every call in the body already — the interpreter's narrowed registry is the
+// second answer to the same question, for a program run unchecked.
 capability net { connect(url) }
 capability disk { read(path) }
 

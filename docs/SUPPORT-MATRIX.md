@@ -66,7 +66,7 @@ profile reads and the transcendentals are refused per reason by
 | `Cost` | inert — registered intent, no codegen effect |
 | `Profile` | lowers |
 | `Service` | lowers |
-| `Scope` | refuses — scope |
+| `Scope` | lowers |
 | `Store` | lowers |
 | `Eigenstate` | lowers |
 
@@ -93,7 +93,7 @@ profile reads and the transcendentals are refused per reason by
 | `par` | lowers |
 | `Race` | lowers |
 | `Par` | lowers |
-| `Scope` | refuses — scope |
+| `Scope` | lowers |
 | `Space` | lowers |
 | `Constraint` | lowers |
 | `Contract` | lowers |
@@ -174,7 +174,7 @@ by `certifyNativeBlockers`, before any toolchain runs.
 | `Cost` | inert — registered intent, no codegen effect |
 | `Profile` | lowers |
 | `Service` | lowers |
-| `Scope` | refuses — scope |
+| `Scope` | lowers |
 | `Store` | lowers |
 | `Eigenstate` | lowers |
 
@@ -201,7 +201,7 @@ by `certifyNativeBlockers`, before any toolchain runs.
 | `par` | lowers |
 | `Race` | lowers |
 | `Par` | lowers |
-| `Scope` | refuses — scope |
+| `Scope` | lowers |
 | `Space` | lowers |
 | `Constraint` | lowers |
 | `Contract` | lowers |

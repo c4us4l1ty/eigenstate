@@ -364,6 +364,11 @@ export const BACKEND_SUPPORT = Object.freeze({
       // declaration is not a runtime object here, so refusing it was a
       // divergence from an interpreter that merely ran the method bodies.
       'Service',
+      // `Scope` joined on 2026-12-30 (docs/ESIR-v0.2.md §1.40). A scope is the
+      // one executable top-level block: its grant is decided by the checker
+      // (ES0502, naming the scope), so the emitted program needs the body and
+      // nothing else.
+      'Scope',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -384,7 +389,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Observe: 'observe', Fit: 'fit',
-      Provide: 'provide', Scope: 'scope',
+      Provide: 'provide',
       // `race`/`par` left this row on 2026-12-31 (docs/ESIR-v0.2.md §1.36):
       // both are statements with no value, so lowering them is exactly the
       // question "which branches ran, and in what order" — and both backends now
@@ -417,7 +422,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     }),
     // Prose summary the IR and `compile --support` print (kept verbatim from
     // the pre-matrix list; `array` names a type-level capability, not a kind).
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse', 'race', 'par', 'service']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'eigenstate', 'profile', 'fn', 'task', 'record', 'array', 'contract', 'budget', 'store', 'admit', 'refuse', 'race', 'par', 'service', 'scope']),
     // Same inert kinds as the native record (above): capability, quantity
     // and cost are accepted with no codegen effect. `compile --support`
     // prints per-backend records of one shape ({lowered, inert, refused});
@@ -465,6 +470,10 @@ export const BACKEND_SUPPORT = Object.freeze({
       // become direct calls — the capability gate is the checker's, and the
       // interpreter's registry decides reachability the same way.
       'Service',
+      // `Scope` (§1.40): the body is emitted as a function called before the
+      // user's `main`, in source order. Its grant narrowed what the body could
+      // call at check time; the emitted program carries the calls it allowed.
+      'Scope',
     ]),
     memoizedFns: true,
     inertKinds: Object.freeze(['Quantity', 'Capability', 'Cost']),
@@ -482,7 +491,7 @@ export const BACKEND_SUPPORT = Object.freeze({
     structuralKinds: Object.freeze(['Program', 'Dim', 'pair', 'target']),
     refusedKinds: Object.freeze({
       Observe: 'observe', Fit: 'fit',
-      Provide: 'provide', Scope: 'scope',
+      Provide: 'provide',
       // `race`/`par` left this row on 2026-12-31 (docs/ESIR-v0.2.md §1.36):
       // both are statements with no value, so lowering them is exactly the
       // question "which branches ran, and in what order" — and both backends now
@@ -502,7 +511,7 @@ export const BACKEND_SUPPORT = Object.freeze({
       // were dead and a race/par program crashed IR construction instead of
       // being refused by name.
     }),
-    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse', 'race', 'par', 'service']),
+    loweredSummary: Object.freeze(['space', 'constraint', 'law', 'contract', 'eigenstate', 'fn', 'task', 'record', 'profile', 'array', 'budget', 'store', 'admit', 'refuse', 'race', 'par', 'service', 'scope']),
     inertSummary: Object.freeze(['capability', 'quantity', 'cost']),
     refusedBuiltins: Object.freeze({ push: "builtin 'push'" }),
     // Certified search is a whole algorithm (interval branch and bound), not a
@@ -1276,6 +1285,11 @@ export function buildEsir(ast, options = {}) {
       name: d.name,
       capabilities: [...(d.capabilities || [])],
       statements: (d.body || []).length,
+      // The body itself. Until §1.40 a scope was a *described* declaration —
+      // grant, size and effects — which is all the interpreter's report and the
+      // effect sweep needed; a backend needs the statements, and emitting them
+      // from anywhere but the IR is what §1.9 forbids.
+      body: lower.block(d.body || []),
       // What the body performs, and what it can reach through the transforms it
       // names (F6: `effectsClosure`, the same fold every transform gets).
       effects: [...new Set(['scope', ...facts.effects])].sort(),

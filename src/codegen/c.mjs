@@ -1556,6 +1556,20 @@ export function compileC(ast, options = {}) {
     lines.push('');
   }
 
+  // ---- scopes ----
+  // A scope body runs before the user's `main`, in source order, with the grant
+  // the checker already used to check it (docs/ESIR-v0.2.md §1.40). One
+  // `static` function per scope: a body's `let`s must not reach `main`, which is
+  // what the interpreter's copied environment gives it, and what a bare block in
+  // `main` would not.
+  for (const scope of m.scopes || []) {
+    const scopeCtx = { decl: null, locals: new Map(), counters: new Map() };
+    lines.push(`static void eig_scope_${escIdent(scope.name)}(void) {`);
+    emitBlock(scope.body || [], scopeCtx, 1, lines);
+    lines.push('}');
+    lines.push('');
+  }
+
   // ---- spaces and their sample lists ----
   const dimLists = new Map(); // space -> [{name, values, type}]
   for (const space of spaces.values()) {
@@ -2137,6 +2151,9 @@ export function compileC(ast, options = {}) {
   // pre-initialises them at the top of `main`, and a log that does not verify
   // must stop the program before it has printed anything of its own.
   for (const st of m.stores || []) lines.push(`    EIG_STORE_${escIdent(st.name)}_init();`);
+  // Then the top-level scope bodies, in source order, exactly as the
+  // interpreter runs them (src/program.mjs): declarations bound, scopes, main.
+  for (const scope of m.scopes || []) lines.push(`    eig_scope_${escIdent(scope.name)}();`);
   if (fnByName.has('main')) lines.push('    eig_fn_main();');
   searches.forEach((decl, idx) => {
     lines.push(`    eig_search_${idx}();`);

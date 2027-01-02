@@ -429,11 +429,11 @@ checker rule plus a narrowed interpreter registry, not a sandbox. A scope now
 runs with exactly the capabilities its grant names — the checker refuses a gated
 call the grant does not cover, the interpreter builds the body's registry from the
 grant and refuses the same call at runtime when the checker was skipped, and ESIR
-reports `statically_checked` (`docs/ESIR-v0.2.md` §3). What is still missing is
-at I5: a grant cannot be delegated by value or revoked, and neither native
-backend emits the body, so isolation remains the next layer rather than a
-prerequisite for the status flip. Six of the six kinds have now flipped the way
-`store` did.
+reports `statically_checked` (`docs/ESIR-v0.2.md` §3). Both compiled backends
+emit the body as one function per scope since §1.40, so a scope runs in every
+engine; what is still missing is at I5 — a grant cannot be delegated by value or
+revoked — and isolation remains the next layer rather than a prerequisite for the
+status flip. Six of the six kinds have now flipped the way `store` did.
 
 ### The record says what it is a function of
 
@@ -1011,11 +1011,12 @@ C `small` within the evidence budget on **13 of 13** cases at
 14,536–26,960 B — `orbital-design` 26,960 B at a 4.19 ms median vs Rust
 `small` 398,072 B at 4.01 ms (nominally above within spawn noise, as
 before); Rust `small` over budget on all 13 at 336,544–398,072 B. No C
-refusal remains on the corpus; the C subset's open items are now `scope` and
+refusal remains on the corpus; the C subset's open items are now
 `observe`/`fit`/`provide` — services left the C refusal list on 2026-12-30
-(`docs/ESIR-v0.2.md` §1.39), budgets and contracts on 2026-12-30 (ARCH §12, M4
-row), `subsample` the same day, and `certify` on 2026-12-31, for the algebraic
-unconstrained fragment only (its own entry below).
+(`docs/ESIR-v0.2.md` §1.39) and `scope` on the same day (§1.40), budgets and
+contracts on 2026-12-30 (ARCH §12, M4 row), `subsample` the same day, and
+`certify` on 2026-12-31, for the algebraic unconstrained fragment only (its own
+entry below).
 
 **C backend `certify` lowering measured 2026-12-31**: `certify` searches are
 enclosed in the emitted C. `src/codegen/c_certify.mjs` emits the reference's
