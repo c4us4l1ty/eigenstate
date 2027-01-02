@@ -361,9 +361,14 @@ property of the source — so the binary answers "what is this number a function
 of" without a digest implementation of its own, and the block matches the
 interpreter's byte for byte.
 
-Refused by name, never silently dropped: observe, fit, provide, service, len,
+Refused by name, never silently dropped: observe, fit, provide, scope, len,
 push, non-range for iterables, and the certified-search subset above (a discrete
 dimension, a second objective, an unenclosable expression).
+
+A \`service\` lowers: each method is emitted once under a mangled name and a call
+is a direct call, so nothing about it is a runtime object. The capability gate is
+the checker's, decided at the call site before either engine runs
+(\`docs/ESIR-v0.2.md\` §1.39).
 Fixed arrays (\`[T; N]\`, \`xs[i]\`, \`xs[i] = v\`) do lower, with any element
 type both engines store: int, real, bool, string, an enum variant, a record, or
 another array. Copying a record, a string or an array is a value copy in all
@@ -374,9 +379,10 @@ this lower, and what would be refused" from the IR, with no Rust toolchain. Pass
 \`--backend c\` to ask the second backend instead.
 
 Two backends exist. Rust lowers the most (spaces, constraints, profiles, records,
-functions, tasks, arrays, budgets, contracts, stores and all three strategies).
-C lowers the grid path — spaces, constraints, laws, profiles, \`grid\` with
-\`all\`/\`one\`/\`pareto\` and a limit — and refuses the rest by name; it exists to
+functions, tasks, services, arrays, budgets, contracts, stores and all three
+strategies). C lowers the grid path — spaces, constraints, laws, profiles,
+services, \`grid\` with \`all\`/\`one\`/\`pareto\` and a limit — and refuses the rest
+by name; it exists to
 test the claim that ESIR is sufficient, and \`tests/backend_conformance.test.mjs\`
 runs one table of obligations against both.`,
   },

@@ -65,6 +65,10 @@ export function effectUnits(ast) {
           body: method.body,
           declared: method.effects || null,
           line: decl.line ?? null,
+          // The enclosing service, so `collectFacts` can resolve a bare sibling
+          // call (`b(x)` inside `db.a`) to `db.b` — the same resolution the IR
+          // lowering and the interpreter make (docs/ESIR-v0.2.md §1.39).
+          self: { service: decl.name, methods: new Set((decl.methods || []).map((m) => m.name)) },
         });
       }
     }
@@ -85,7 +89,7 @@ export function deriveEffects(ast) {
   const serviceNames = new Set(ast.decls.filter((d) => d.kind === 'Service').map((d) => d.name));
 
   for (const unit of units.values()) {
-    const facts = collectFacts(unit.body, fnNames, serviceNames);
+    const facts = collectFacts(unit.body, fnNames, serviceNames, 'stmts', unit.self || null);
     unit.own = new Set(facts.effects);
     unit.calls = facts.calls;
     unit.serviceCalls = facts.serviceCalls;

@@ -111,9 +111,10 @@ test('IR: every construct the language has lowers (totality, ESIR v0.2 totality)
 });
 
 test('IR: the language kinds that only the interpreter runs still lower', () => {
-  // admit/observe/refuse/fit/replay and service calls have no native lowering,
-  // but ESIR must be able to describe them (a backend decision is not a
-  // language decision).
+  // observe/fit have no backend lowering, but ESIR must be able to describe
+  // them (a backend decision is not a language decision). A service call was in
+  // this list too until docs/ESIR-v0.2.md §1.39: it lowers to `svcmethod` and
+  // both backends now emit it, so the method call is the *positive* half here.
   const ast = parse(`
     service db { get(k: int) -> int { return k } }
     fn main {
@@ -139,9 +140,18 @@ test('IR: the language kinds that only the interpreter runs still lower', () => 
   assert.ok(kinds.has('svcmethod'), `service call must lower to svcmethod, saw ${[...kinds].join(', ')}`);
   assert.ok(kinds.has('admit') || kinds.has('observe') || kinds.has('print'));
 
-  // And the backend still refuses the program by name, from the IR's own table.
+  // And the backend still refuses the program by name, from the IR's own table —
+  // by the statement it cannot lower, not by the service: the service is tasked
+  // out of the way, and `observe` is what is left (§1.39 lowered the former).
   assert.throws(() => compileRust(ast, { ir, source: 'svc' }),
-    /does not yet lower: .*service/);
+    /does not yet lower: .*observe/);
+  // Take the `observe` away and the same method call is emitted by both
+  // backends: the IR node above is not a description of something neither
+  // engine runs. The emission itself is tests/service_lowering.test.mjs.
+  const plain = parse(`service db { get(k: int) -> int { return k } }\nfn main { print db.get(2) }`);
+  assert.deepEqual(checkProgram(plain).errors, []);
+  const plainIr = buildEsir(plain, { checked: true });
+  assert.doesNotThrow(() => compileRust(plain, { ir: plainIr, source: 'svc' }));
 });
 
 test('IR: nodes are plain data, not AST nodes', () => {

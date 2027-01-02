@@ -64,6 +64,16 @@ function escIdent(name) {
   return C_KEYWORDS.has(s) ? `${s}_` : s;
 }
 
+/**
+ * The emitted name of a service method (`docs/ESIR-v0.2.md` §1.39): a service
+ * method is a function defined once, called directly. The `eig_` prefix is
+ * reserved for the backend (a user identifier may not begin with it), so a
+ * mangled name cannot collide with a declaration.
+ */
+function serviceFnName(service, method) {
+  return `eig_svc_${escIdent(service)}_${escIdent(method)}`;
+}
+
 /** A C string literal body: the one place escaping happens. */
 function cString(s) {
   return String(s)
@@ -659,6 +669,13 @@ export function compileC(ast, options = {}) {
       }
       // `replay log` as a value: the chain head as an int (docs/ESIR-v0.2.md §1.23).
       case 'replay': return `EIG_STORE_${escIdent(node.store)}_replay()`;
+      // A service method call (docs/ESIR-v0.2.md §1.39): a plain call to the
+      // mangled function emitted below. Whether the call is *allowed* is the
+      // checker's ES0502 decision, made before either engine runs.
+      case 'svcmethod': {
+        const args = (node.args || []).map((a) => emitExpr(a, ctx)).join(', ');
+        return `${serviceFnName(node.service, node.method)}(${args || 'void'})`;
+      }
       case 'range': throw new Error('codegen: a range value has no C lowering outside a for-loop');
       default: throw new Error(`codegen: '${node.k}' has no C lowering`);
     }
@@ -1412,7 +1429,20 @@ export function compileC(ast, options = {}) {
     if (tr.contract) lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}__es_inner(${params});`);
     if (tr.memoized) lines.push(`static ${retC} eig_fn_${escIdent(tr.name)}__es_body(${params});`);
   }
-  if (fnDecls.length > 0) lines.push('');
+  // Service methods are functions too (docs/ESIR-v0.2.md §1.39): prototypes
+  // first, because two methods of one service may call each other and C wants a
+  // declaration before a use.
+  const serviceMethods = [];
+  for (const svc of m.services || []) {
+    for (const method of svc.methods || []) {
+      serviceMethods.push({ svc, method, name: serviceFnName(svc.name, method.name) });
+    }
+  }
+  for (const { method, name } of serviceMethods) {
+    const { retC, params } = fnSignature({ name, parameters: method.parameters, returns: method.returns });
+    lines.push(`static ${retC} ${name}(${params});`);
+  }
+  if (fnDecls.length > 0 || serviceMethods.length > 0) lines.push('');
   for (const tr of fnDecls) {
     const { retC, params } = fnSignature(tr);
     const contract = tr.contract || null;
@@ -1501,6 +1531,29 @@ export function compileC(ast, options = {}) {
       lines.push('}');
       lines.push('');
     }
+  }
+
+  // ---- service methods (docs/ESIR-v0.2.md §1.39) ----
+  //
+  // Emitted as ordinary static functions under their mangled names; a
+  // `svcmethod` expression is a call to one. The capability gate is the
+  // checker's ES0502 at the call site, so there is nothing left for the emitted
+  // program to enforce — the interpreter's registry answers the same question
+  // before the body runs.
+  for (const { svc, method, name } of serviceMethods) {
+    const { retC, params } = fnSignature({ name, parameters: method.parameters, returns: method.returns });
+    lines.push(`static ${retC} ${name}(${params}) {`);
+    const ctx = {
+      decl: null,
+      locals: new Map((method.parameters || []).map((pp) => [pp.name, { t: pp.type, cname: escIdent(pp.name) }])),
+      counters: new Map(),
+    };
+    emitBlock(method.body, ctx, 1, lines);
+    if (retC !== 'void' && method.body?.[method.body.length - 1]?.k !== 'return') {
+      lines.push(`    exit(2); /* fallthrough in '${svc.name}.${method.name}' */`);
+    }
+    lines.push('}');
+    lines.push('');
   }
 
   // ---- spaces and their sample lists ----

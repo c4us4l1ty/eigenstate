@@ -1011,11 +1011,11 @@ C `small` within the evidence budget on **13 of 13** cases at
 14,536–26,960 B — `orbital-design` 26,960 B at a 4.19 ms median vs Rust
 `small` 398,072 B at 4.01 ms (nominally above within spawn noise, as
 before); Rust `small` over budget on all 13 at 336,544–398,072 B. No C
-refusal remains on the corpus; the C subset's open items are now services,
-`scope`, `observe`/`fit`/`provide` — budgets and contracts left the C
-refusal list on 2026-12-30 (ARCH §12, M4 row), `subsample` the same day, and
-`certify` on 2026-12-31, for the algebraic unconstrained fragment only (its own
-entry below).
+refusal remains on the corpus; the C subset's open items are now `scope` and
+`observe`/`fit`/`provide` — services left the C refusal list on 2026-12-30
+(`docs/ESIR-v0.2.md` §1.39), budgets and contracts on 2026-12-30 (ARCH §12, M4
+row), `subsample` the same day, and `certify` on 2026-12-31, for the algebraic
+unconstrained fragment only (its own entry below).
 
 **C backend `certify` lowering measured 2026-12-31**: `certify` searches are
 enclosed in the emitted C. `src/codegen/c_certify.mjs` emits the reference's

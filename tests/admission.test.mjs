@@ -239,7 +239,10 @@ test('admission: the support record moved for both backends, and nothing else di
   for (const kind of ['Admit', 'Refuse', 'admit', 'refuse']) {
     assert.ok(!matrix.includes(`| \`${kind}\` | refuses`), `${kind} still has a refusal row`);
   }
-  for (const [kind, sentence] of [['Scope', 'scope'], ['Service', 'service'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
+  // `Service` left this list with docs/ESIR-v0.2.md §1.39: a service is a named
+  // group of methods with a checker-enforced capability gate, so both backends
+  // emit the methods and call them directly (tests/service_lowering.test.mjs).
+  for (const [kind, sentence] of [['Scope', 'scope'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
     assert.ok(matrix.includes(`| \`${kind}\` | refuses — ${sentence} |`), `${kind} lost its refusal row`);
   }
 });

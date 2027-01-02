@@ -26,10 +26,13 @@ function mulberry32(a) {
 // 'store'), not for an asymmetric refusal.
 // `admit` left this list on 2026-12-31 (docs/ESIR-v0.2.md §1.35): both native
 // backends emit it now, so an `admit` program is compared for *agreement* (shape
-// 'admission') instead of for a refusal. What remains here is the set of
-// statements no backend lowers yet — `observe`, `fit`, and the `service` a scope
-// would need.
-export const EFFECT_VARIANTS = ['observe', 'fit', 'service', 'all'];
+// 'admission') instead of for a refusal. `service` left it the same way in
+// §1.39 and became shape 'service' — it is the reason this list is the right
+// place for a construct to *leave* from: the refusal shape is what proves a
+// construct is refused by name, and its absence is what proves it is not.
+// What remains here is the set of statements no backend lowers yet — `observe`
+// and `fit`.
+export const EFFECT_VARIANTS = ['observe', 'fit', 'all'];
 
 export const SHAPES = [
   'arith', 'control', 'records', 'strings', 'recursion', 'dims', 'units', 'memo',
@@ -57,6 +60,13 @@ export const SHAPES = [
   // branches print and which succeed, so the shape compares the ordering rule
   // itself: a scan that stops in the wrong place prints the wrong program.
   'concurrency',
+  // Services, lowered (docs/ESIR-v0.2.md §1.39). The generated program uses the
+  // two calls a printer can get wrong: a method of one service calling a method
+  // of another, and a method calling a *sibling* by bare name (which the
+  // interpreter resolves through the method's own environment first). This
+  // shape is what found the sibling case: the emitter wrote `get(k)` and rustc
+  // reported `cannot find function 'get'`.
+  'service',
 ];
 
 /** Generate one program from a seed. */
@@ -90,6 +100,7 @@ export function generate(seed) {
     case 'store': return generateStore(rnd, pick, int, seed);
     case 'admission': return generateAdmission(rnd, pick, int, seed);
     case 'concurrency': return generateConcurrency(rnd, pick, int, seed);
+    case 'service': return generateService(rnd, pick, int, seed);
     default: return generateSearch(rnd, pick, int, seed);
   }
 }
@@ -711,7 +722,6 @@ function generateEffects(rnd, pick, int, seed) {
   const use = EFFECT_VARIANTS[Math.floor(seed / SHAPES.length) % EFFECT_VARIANTS.length];
   const stmts = [];
   const constructs = new Set();
-  let store = '';
   const value = int(1, 9);
   if (use === 'observe' || use === 'all') {
     stmts.push(`observe run1: a = ${value}.5, b = ${int(1, 5)}`, 'print "observed"');
@@ -722,26 +732,11 @@ function generateEffects(rnd, pick, int, seed) {
     constructs.add('fit');
   }
 
-  if (use === 'service') {
-    // A service method is callable in the interpreter (its body runs) and the
-    // native backend refuses `service` by name. The call is ungated: capability
-    // enforcement does not exist yet.
-    stmts.length = 0;
-    stmts.push(`print db.get(${value})`, 'print db.twice(2)');
-    constructs.add('service');
-  }
   if (stmts.length === 0) stmts.push('print "nothing"');
-  if (use === 'service') {
-    store = `service db {
-    get(k: int) -> int { return k * 2 }
-    twice(k: int) -> int { return get(k) + get(k) }
-}
-`;
-  }
   return {
     shape: 'effects',
     constructs: [...constructs],
-    src: `${header(seed, `effects: ${use}`)}${store}fn main {
+    src: `${header(seed, `effects: ${use}`)}fn main {
     ${stmts.join('\n    ')}
 }
 `,
@@ -759,6 +754,45 @@ function generateEffects(rnd, pick, int, seed) {
  * (the failure mode of a statement that used to be a comment) would print a
  * different number here.
  */
+/**
+ * A service, lowered (docs/ESIR-v0.2.md §1.39).
+ *
+ * Two calls, both of which a printer can get wrong in a way that still type
+ * checks in the interpreter: a method calling another *service's* method
+ * (`other.inc(k)`), and a method calling a *sibling* by bare name (`get(k)`),
+ * which the interpreter resolves through the method's own environment before
+ * any global. The second is the case this shape was added for: the first
+ * emitter wrote `get(k)` into the Rust and rustc answered `cannot find
+ * function 'get'` — the divergence was invisible until a generated program used
+ * it.
+ */
+function generateService(rnd, pick, int, seed) {
+  const a = int(2, 9);
+  const b = int(2, 9);
+  const nested = pick([
+    `print db.get(${a})`,
+    `print db.twice(${a})`,
+    `print outer.inc(db.get(${a}))`,
+    `print db.twice(outer.inc(${b}))`,
+    `print db.get(${a}) + outer.inc(${b})`,
+  ]);
+  return {
+    shape: 'service',
+    constructs: ['service'],
+    src: `${header(seed, 'service')}service db {
+    get(k: int) -> int { return k * 3 }
+    twice(k: int) -> int { return get(k) + get(k) }
+}
+service outer {
+    inc(k: int) -> int { return k + ${b} }
+}
+fn main {
+    ${nested}
+}
+`,
+  };
+}
+
 function generateAdmission(rnd, pick, int, seed) {
   const a = int(1, 9);
   const b = int(1, 9);

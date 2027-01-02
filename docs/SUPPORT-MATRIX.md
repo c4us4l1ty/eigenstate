@@ -65,7 +65,7 @@ profile reads and the transcendentals are refused per reason by
 | `Capability` | inert — registered intent, no codegen effect |
 | `Cost` | inert — registered intent, no codegen effect |
 | `Profile` | lowers |
-| `Service` | refuses — service |
+| `Service` | lowers |
 | `Scope` | refuses — scope |
 | `Store` | lowers |
 | `Eigenstate` | lowers |
@@ -97,7 +97,7 @@ profile reads and the transcendentals are refused per reason by
 | `Space` | lowers |
 | `Constraint` | lowers |
 | `Contract` | lowers |
-| `Service` | refuses — service |
+| `Service` | lowers |
 | `Eigenstate` | lowers |
 
 ### C: expressions
@@ -173,7 +173,7 @@ by `certifyNativeBlockers`, before any toolchain runs.
 | `Capability` | inert — registered intent, no codegen effect |
 | `Cost` | inert — registered intent, no codegen effect |
 | `Profile` | lowers |
-| `Service` | refuses — service |
+| `Service` | lowers |
 | `Scope` | refuses — scope |
 | `Store` | lowers |
 | `Eigenstate` | lowers |
@@ -205,7 +205,7 @@ by `certifyNativeBlockers`, before any toolchain runs.
 | `Space` | lowers |
 | `Constraint` | lowers |
 | `Contract` | lowers |
-| `Service` | refuses — service |
+| `Service` | lowers |
 | `Eigenstate` | lowers |
 
 ### native (Rust): expressions
