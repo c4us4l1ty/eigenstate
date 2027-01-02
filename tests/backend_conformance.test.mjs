@@ -119,6 +119,37 @@ const PROGRAMS = {
     space s { x: real in [0.0, 1.0] y: real in [0.0, 1.0] }
     law margin { invariant { cfg.y >= cfg.x } }
     eigenstate { space s subject to [margin] minimize (cfg.x - 0.5) * (cfg.x - 0.5) as err strategy grid mode one }`,
+  // A certified search over a transcendental (docs/ESIR-v0.2.md §1.42). The
+  // certificate is a record like any other here — the *bounds* are compared in
+  // tests/certify_c.test.mjs — so what this row adds is the obligation: a backend
+  // that certifies `exp` at all must certify the same configuration, for the same
+  // reason, at the same tolerance.
+  'a certified search over a sine and an exponential': `
+    space s { x: real in [0.5, 2.5] }
+    eigenstate {
+        space s
+        minimize exp(-cfg.x) + sin(cfg.x) as f
+        strategy certify 0.001
+        mode one
+    }`,
+  // A layout dimension is a storage choice, so a backend that lowered it as a
+  // plain enum would agree on every number and still be wrong (docs/ESIR-v0.2.md
+  // §1.41). The record below is what the interpreter says, so a backend that
+  // skipped the AoS branch entirely — or decoded it with a different stride —
+  // still has to reproduce the same six configurations.
+  'a layout searched as a representation': `
+    space grid {
+        x: int in [0, 2]
+        layout: layout { aos, soa }
+    }
+    constraint non_negative { cfg.x >= 0 }
+    eigenstate {
+        space grid
+        subject to [non_negative]
+        minimize cfg.x as x
+        strategy grid
+        mode all
+    }`,
 };
 
 // Array slice 2: value semantics for aggregates is an obligation every backend

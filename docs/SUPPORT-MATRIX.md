@@ -39,15 +39,16 @@ grammar gains cannot reach generated code unclassified.
 ## Backend: C (`c`)
 
 `certify` searches are enclosed in the emitted binary (interval branch
-and bound) over the **algebraic, unconstrained fragment**; constraints,
-profile reads and the transcendentals are refused per reason by
-`certifyCBlockers`, before any toolchain runs.
+and bound) over the **unconstrained fragment** — algebraic, and the
+transcendentals through the reference's fdlibm-endpoint enclosures since
+§1.42; constraints (bisection narrowing plus HC4) and profile reads are
+refused per reason by `certifyCBlockers`, before any toolchain runs.
 
 ### C: dimension types
 
 | Construct | Disposition |
 |---|---|
-| `layout` (AoS/SoA dimension) | refuses — layout dimension (the C backend has no AoS/SoA grid lowering) |
+| `layout` (AoS/SoA dimension) | lowers — independent AoS/SoA grid paths and a runtime differential witness |
 
 ### C: declarations
 

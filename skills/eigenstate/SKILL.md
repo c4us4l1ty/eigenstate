@@ -246,28 +246,43 @@ Offset units (`degC`) do not exist; there is no conversion function to call.
 | `subsample k` | `best_of_k_sampled_points`, without materialising the space |
 | `certify <tol> [budget]` | `certified_optimal_within_tolerance`, or an honest `certified_gap` |
 
-`certify` is interval branch and bound over the whole space, and **both engines
-run it**: the generated Rust carries its own outward-rounded intervals, box
-splitting, heap and stopping rule, and `tests/certified_parity.test.mjs` compares
-the two certificates field by field. Enclosures cover `+ - * / sqrt pow exp log
-sin cos`; `floor ceil` are not enclosable (a step function's interval image is
-the whole line). The emitted backend refuses a certified search over a discrete
-dimension, with a second objective, or over a builtin outside that set, naming
-the reason — `compile --support` answers before a toolchain is involved.
+`certify` is interval branch and bound over the whole space, and **all three
+engines run it**: the generated Rust and C carry their own outward-rounded
+intervals, box splitting, heap and stopping rule, and
+`tests/certified_parity.test.mjs` / `tests/certify_c.test.mjs` compare the
+certificates field by field. Enclosures cover `+ - * / sqrt pow exp log sin cos`;
+`floor ceil` are not enclosable (a step function's interval image is the whole
+line). The emitted backend refuses a certified search over a discrete dimension,
+with a second objective, or over a builtin outside that set, naming the reason —
+`compile --support` answers before a toolchain is involved. In C, a certified
+search additionally refuses constraints and profile reads (the narrowing passes
+are not emitted there); the transcendental enclosures are emitted, from the same
+fdlibm endpoints the scalar functions use.
 
-## What the native backend refuses (by name, never silently)
+## What a compiled backend refuses (by name, never silently)
 
-`admit`, `refuse`, `observe`, `fit`, `replay`, `provide`, `race`, `par`,
-`service`, `store`, `len`, `push`, non-range `for` iterables, and
-`strategy certify`. Arrays and indexing are *not* on this list: they lower.
-The declarations below are not refused — they are accepted and inert.
-`capability` and `cost` are accepted and **inert** in both engines. `quantity` is checked as a
-declaration and inert for codegen (a fact is a literal before lowering);
-`budget` is neither inert nor refused — it lowers to a counter in the search
-loop — `law` lowers as a constraint of the searches that name it, and
-`contract` lowers as a check around the function it names. `quantity`,
-`budget`, `law` and `contract` are all `runtime_checked` (a quantity
-`statically_checked`) and `scope` is refused at check time.
+**`observe`, `fit`, `provide`** — the three intent statements, and the whole
+list. Everything else this grammar has lowers in both compiled backends:
+`admit`/`refuse` (one bit each, the interpreter's), `replay` and `store`
+(the same chain, byte for byte), `race`/`par` (source order, stopping where the
+interpreter stops), `service` (one emitted function per method, behind the
+checker's capability gate), `scope` (one emitted function per body, called before
+`main`), arrays and indexing, `print`/`len`/`for x in xs`, `layout` (both AoS and
+SoA decoders, plus the runtime witness), and all three search strategies.
+
+`capability` and `cost` are accepted and **inert** in both engines — declared
+intent, `registered` status. `quantity` is checked as a declaration and inert for
+codegen (a fact is a literal before lowering). `budget` lowers to a counter in
+the search loop, `law` to a constraint of the searches that name it, `contract`
+to a check around the function it names; all three are `runtime_checked` (a
+quantity is `statically_checked`). A `scope` is `statically_checked`: its grant
+narrows what its body may call (`ES0502`, naming the scope), and a scope with no
+`capability` clause holds nothing.
+
+Inside a `certify` search the C backend refuses two things by name: constraints
+(its narrowing passes are not emitted there) and profile reads. The
+transcendentals are *not* on that list — the enclosure rules are emitted
+(`docs/ESIR-v0.2.md` §1.42).
 
 Ask `compile <file> --support --json` before writing code that depends on a
 construct; the answer comes from the IR and needs no Rust toolchain.

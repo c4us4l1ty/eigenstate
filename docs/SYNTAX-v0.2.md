@@ -449,10 +449,15 @@ the strategy and is built by an independent forward decoder. A runtime witness
 compares those rows with the SoA decoder at every evaluated index. Thus
 `subsample` does not allocate the full AoS grid.
 
-The C backend refuses a layout dimension by name instead of lowering it as an
-enum. A `certify` search also refuses it: AoS/SoA is a representation choice,
-not an interval-enclosure coordinate. See `examples/layout_grid.es` and
-`tests/layout.test.mjs` for the parity and witness evidence.
+Both compiled backends lower it (docs/ESIR-v0.2.md §1.41). The C backend used
+to refuse it by name rather than lower the tag as an enum; it now emits the same
+two representations — a backward SoA decoder and an independent forward AoS
+decoder — and the same runtime witness, over the positions the strategy actually
+evaluates, so a `subsample` builds no more AoS rows than the k it drew. A
+`certify` search still refuses a layout dimension in every engine: AoS/SoA is a
+representation choice, not an interval-enclosure coordinate. See
+`examples/layout_grid.es` and `tests/layout.test.mjs` for the parity and witness
+evidence.
 
 ### 4.1 Memoized pure functions (`@derive Memo`)
 

@@ -32,9 +32,20 @@
 // interpreter claims for the same program, and `tests/certify_c.test.mjs`
 // compares the two records field by field.
 
-/** Interval arithmetic, coordinates, box splitting, the heap, number text. */
-export function certifyPrelude() {
-  return [
+/**
+ * Interval arithmetic, coordinates, box splitting, the heap, number text.
+ *
+ * `needsFdlibm` emits the enclosure rules for `exp`, `log`, `sin` and `cos`
+ * (docs/ESIR-v0.2.md §1.42). They are the reference's rules — the same ones
+ * `src/interval.mjs` states and the Rust backend embeds — because an enclosure
+ * built from a host `libm` would be a *different* interval under the same name:
+ * glibc's `exp` differs from V8's fdlibm by an ulp on some arguments, and an
+ * ulp of enclosure is the whole difference between proving a bound and
+ * reporting one. The scalar functions themselves are already emitted (§1.29);
+ * this is the arithmetic that wraps them.
+ */
+export function certifyPrelude(needsFdlibm = false) {
+  const out = [
     '/* ---- certified search: interval arithmetic (src/interval.mjs) ---- */',
     'typedef struct { double lo, hi; } EigIv;',
     'static double eig_dn(double x) { return nextafter(x, -INFINITY); }',
@@ -205,6 +216,66 @@ export function certifyPrelude() {
     '}',
     ...numTextLines(),
   ];
+  if (needsFdlibm) {
+    // The reference's transcendental enclosure rules (src/interval.mjs), in the
+    // same order and with the same outward rounding. `eig_fd_*` is V8's fdlibm
+    // translated to C (§1.29), so the endpoints are the interpreter's endpoints.
+    out.push(
+      '/* ---- transcendental enclosures (src/interval.mjs) ---- */',
+      'static double eig_down_to(double x) { return (x == 0.0 || !isfinite(x)) ? x : eig_dn(x); }',
+      'static double eig_up_to(double x) { return (x == 0.0 || !isfinite(x)) ? x : eig_up(x); }',
+      'static int eig_phase_contains(double lo, double hi, double phase, double period) {',
+      '    double q_lo, q_hi, first, last, k;',
+      '    EigIv period_iv, phase_iv;',
+      '    if (!isfinite(lo) || !isfinite(hi)) return 1;',
+      '    q_lo = (lo - phase) / period;',
+      '    q_hi = (hi - phase) / period;',
+      '    if (!isfinite(q_lo) || !isfinite(q_hi) || fabs(q_lo) > 1125899906842624.0 || fabs(q_hi) > 1125899906842624.0) return 1;',
+      '    first = floor(q_lo) - 2.0;',
+      '    last = ceil(q_hi) + 2.0;',
+      '    if (last - first > 16.0) return 1;',
+      '    period_iv = eig_iv(eig_dn(period), eig_up(period));',
+      '    phase_iv = (phase == 0.0) ? eig_point(0.0) : eig_iv(eig_dn(phase), eig_up(phase));',
+      '    for (k = first; k <= last; k += 1.0) {',
+      '        EigIv point = eig_iv_add(phase_iv, eig_iv_scale(period_iv, k));',
+      '        if (!(point.hi < lo || point.lo > hi)) return 1;',
+      '    }',
+      '    return 0;',
+      '}',
+      'static EigIv eig_iv_exp(EigIv a) {',
+      '    if (isnan(a.lo) || isnan(a.hi)) return eig_whole();',
+      '    return eig_iv(eig_down_to(eig_fd_exp(a.lo)), eig_up_to(eig_fd_exp(a.hi)));',
+      '}',
+      'static EigIv eig_iv_log(EigIv a) {',
+      '    double hi;',
+      '    if (isnan(a.lo) || isnan(a.hi) || a.hi <= 0.0) return eig_whole();',
+      '    hi = eig_up_to(eig_fd_log(a.hi));',
+      '    if (a.lo <= 0.0) return eig_iv(-INFINITY, hi);',
+      '    return eig_iv(eig_down_to(eig_fd_log(a.lo)), hi);',
+      '}',
+      'static EigIv eig_iv_sin(EigIv a) {',
+      '    double two_pi = 2.0 * EIG_PI, x, y, lo, hi;',
+      '    if (isnan(a.lo) || isnan(a.hi)) return eig_whole();',
+      '    if (!isfinite(a.lo) || !isfinite(a.hi) || a.hi - a.lo >= two_pi) return eig_iv(-1.0, 1.0);',
+      '    x = eig_fd_sin(a.lo); y = eig_fd_sin(a.hi);',
+      '    lo = x < y ? x : y; hi = x > y ? x : y;',
+      '    if (eig_phase_contains(a.lo, a.hi, EIG_PI / 2.0, two_pi)) hi = 1.0;',
+      '    if (eig_phase_contains(a.lo, a.hi, -EIG_PI / 2.0, two_pi)) lo = -1.0;',
+      '    return eig_iv(eig_down_to(lo), eig_up_to(hi));',
+      '}',
+      'static EigIv eig_iv_cos(EigIv a) {',
+      '    double two_pi = 2.0 * EIG_PI, x, y, lo, hi;',
+      '    if (isnan(a.lo) || isnan(a.hi)) return eig_whole();',
+      '    if (!isfinite(a.lo) || !isfinite(a.hi) || a.hi - a.lo >= two_pi) return eig_iv(-1.0, 1.0);',
+      '    x = eig_fd_cos(a.lo); y = eig_fd_cos(a.hi);',
+      '    lo = x < y ? x : y; hi = x > y ? x : y;',
+      '    if (eig_phase_contains(a.lo, a.hi, 0.0, two_pi)) hi = 1.0;',
+      '    if (eig_phase_contains(a.lo, a.hi, EIG_PI, two_pi)) lo = -1.0;',
+      '    return eig_iv(eig_down_to(lo), eig_up_to(hi));',
+      '}',
+    );
+  }
+  return out;
 }
 
 /**
@@ -321,6 +392,13 @@ export function ivExpr(node, { dimIndex, dims, cDouble, where }) {
         if (n.name === 'min') return `eig_iv_min(${gen(a0)}, ${gen(n.args[1])})`;
         if (n.name === 'max') return `eig_iv_max(${gen(a0)}, ${gen(n.args[1])})`;
         if (n.name === 'sqrt') return `eig_iv_sqrt(${gen(a0)})`;
+        // The reference's enclosure rules, not the host's (docs/ESIR-v0.2.md
+        // §1.42): each of these wraps the fdlibm endpoint (§1.29) in the outward
+        // rounding `src/interval.mjs` states.
+        if (n.name === 'exp') return `eig_iv_exp(${gen(a0)})`;
+        if (n.name === 'log') return `eig_iv_log(${gen(a0)})`;
+        if (n.name === 'sin') return `eig_iv_sin(${gen(a0)})`;
+        if (n.name === 'cos') return `eig_iv_cos(${gen(a0)})`;
         if (n.name === 'pow') {
           const k = literalInt(n.args[1]);
           if (k === null) throw new Error('codegen: certify enclosure needs a literal integer exponent for pow');

@@ -258,15 +258,17 @@ and calling it optimal. Example: `examples/certified_beam.es`.
 That certificate is a property of the program, not of one engine: the interpreter
 and the emitted Rust binary report the same boxes, the same evaluation count and
 the same proven gap, and since 2026-12-31 so does the emitted C — for the
-**algebraic, unconstrained fragment** (numbers, `+ - * /`, `abs`/`min`/`max`/
-`sqrt`, `pow` with an integer exponent, real and int dimensions). Constraints
-are refused there by name, because the reference narrows a box with bisection and
-HC4 inverse propagation before sampling it and those passes are not emitted in C
-yet; so are `exp`/`log`/`sin`/`cos`, whose reference *enclosures* C does not
-emit (the scalar functions it does — see the paragraph below). A third engine that proved a *different*
-bound under the same name would be worse than one that proves none, so the
-comparison is field for field (`tests/certify_c.test.mjs`). No new search power
-is claimed: the boxes, the gap and the claim sentence are the interpreter's.
+**unconstrained fragment** (numbers, `+ - * /`, `abs`/`min`/`max`/`sqrt`, `pow`
+with an integer exponent, real and int dimensions, and `exp`/`log`/`sin`/`cos`
+through the reference's own enclosure rules, `docs/ESIR-v0.2.md` §1.42).
+Constraints and profile reads are still refused there by name, because the
+reference narrows a box with bisection and HC4 inverse propagation before
+sampling it and those passes are not emitted in C yet — a C search that skipped
+them would prove a *different* bound under the same name, which is worse than
+proving none. The comparison is field for field (`tests/certify_c.test.mjs`), and
+the transcendental enclosures are additionally compared interval by interval
+against `src/interval.mjs`. No new search power is claimed: the boxes, the gap
+and the claim sentence are the interpreter's.
 
 Constraints narrow a box before anything is sampled in it. A forward pass bisects
 a dimension and drops a half the constraints have already refuted; a separate
