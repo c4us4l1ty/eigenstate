@@ -734,14 +734,24 @@ and the interpreter builds the body's service registry from the same grant, so a
 unchecked AST gets `Unbound identifier 'db'` instead of reaching a service the
 source did not grant. Authority never widens: a scope cannot grant a capability
 the program does not declare. `eigenstate check` prints the scope as
-`statically_checked` — the body was checked, not merely registered — and both
-native backends refuse the construct by name.
+`statically_checked` — the body was checked, not merely registered.
+
+A scope with **no** `capability` clause holds nothing: authority narrows, it does
+not inherit. (A `fn` with no `requires` list inherits its caller's authority; a
+scope is the one body that starts from empty.) So `scope s { db.get(2) }` is
+refused while `fn f { db.get(2) }` is not.
+
+**Every engine runs a scope body.** The interpreter binds every declaration,
+runs the scope bodies in source order, then `main`; both compiled backends emit
+one function per scope (`eig_scope_<name>`) and call it from `main` in the same
+order (docs/ESIR-v0.2.md §1.40). A body's bindings are its own — the checker
+refuses a read of one after the scope with `ES0201` — and a runtime failure
+inside a body is exit 1 with nothing after it, in all three engines.
 
 **What is still not enforced:** the *grants* inside a capability declaration
 (`connect(url)` names an operation and an argument) are recorded and never
 checked; a capability cannot be attenuated by argument, delegated by value, or
-revoked at runtime; and no backend emits a scope body yet, so the interpreter is
-the only engine that runs one.
+revoked at runtime.
 
 ### 4.5 Search strategies
 
@@ -1445,9 +1455,8 @@ change to the engines, never by a better description.
   failure everywhere rather than a panic in one engine and an unchecked read in
   the other (ESIR-v0.2 §1.33).
 
-What this does **not** mean: that every construct runs. `observe`, `fit`,
-`provide` and `scope` are still refused by name in both compiled backends, and §6
-lists them — a *refusal* is a backend saying "not yet", with the same sentence
+What this does **not** mean: that every construct runs. `observe`, `fit` and
+`provide` are still refused by name in both compiled backends, and §6 lists them — a *refusal* is a backend saying "not yet", with the same sentence
 everywhere; a *divergence* was two engines disagreeing about a program they both
 accept. The differential suite is what holds the line, and the
 distinction is the reason it exists.

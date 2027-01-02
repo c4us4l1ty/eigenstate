@@ -1359,6 +1359,31 @@ export function compileRust(ast, options = {}) {
     lines.push('');
   }
 
+  // ---- scopes ----
+  //
+  // A `scope` is the one executable top-level block (docs/SYNTAX-v0.2.md §4.6b):
+  // every declaration is bound first, then the scope bodies run in source order,
+  // then `main` (src/program.mjs). The grant is the *checker's* — a call from a
+  // body that does not hold what the service requires is ES0502 at the call
+  // site, naming the scope — so the emitted program needs the body and nothing
+  // else, and the interpreter's narrowed registry is a second, redundant answer
+  // to the same question (docs/ESIR-v0.2.md §1.40).
+  //
+  // One function per scope, so a body's `let`s stay out of `main`'s scope: that
+  // is what the interpreter's copied environment gives the body, and it is why a
+  // scope cannot leak a binding into the statements after it.
+  //
+  // Emitted here, before the aggregate renderers are flushed: a body that prints
+  // a record or an array registers its renderer during emission, and flushing
+  // first would emit the call without the function (the same ordering trap that
+  // left `eig_index_get` undeclared in §1.33).
+  for (const scope of module.scopes || []) {
+    const scopeName = `eig_scope_${escIdent(scope.name)}`;
+    const bodyLines = (scope.body || []).length ? block(scope.body, 1) : '';
+    lines.push(`fn ${scopeName}() {\n${bodyLines}\n}`);
+    lines.push('');
+  }
+
   // Bounds checks with the interpreter's exact wording. Rust's own panic is
   // equally fatal but says something different, and a divergence in an error
   // message is still a divergence. Emitted only for programs that index, so
@@ -1757,6 +1782,10 @@ export function compileRust(ast, options = {}) {
   for (const st of stores) {
     lines.push(`    ${`EIG_STORE_${st.name}`}.with(|s| { let _ = s.borrow().lines.len(); });`);
   }
+  // The interpreter's order: stores bound, scopes run in source order, then
+  // `main` (src/program.mjs steps 1–4). A scope's body is emitted as a function
+  // so its bindings cannot reach `main`.
+  for (const scope of module.scopes || []) lines.push(`    eig_scope_${escIdent(scope.name)}();`);
   const hasUserMain = transforms.some((t) => t.name === 'main');
   if (hasUserMain) lines.push('    eig_user_main();');
   searches.forEach((decl, idx) => {

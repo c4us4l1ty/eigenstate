@@ -303,6 +303,14 @@ export async function evaluateProgram(ast, options = {}) {
   registerBuiltins(rt);
 
   // 3. run top-level scope bodies, in source order
+  //
+  // A runtime failure in a scope body stops the program, and stops the scopes
+  // after it. That is what the compiled backends do — a bounds violation, an int
+  // outside its range or a failed store exits 1 *inside* the body — so carrying
+  // on to the next scope and to `main` here would print lines no binary prints
+  // (docs/ESIR-v0.2.md §1.40). Before this the interpreter reported the error
+  // and ran `main` anyway: same exit code, different output.
+  let fatalScope = false;
   for (const decl of fatalStore ? [] : pendingScopes) {
     try {
       await rt.runScope(decl, {}, rt.services);
@@ -312,11 +320,13 @@ export async function evaluateProgram(ast, options = {}) {
       } else {
         report.errors.push(`${e.name || 'Error'}: ${e.message}`);
       }
+      fatalScope = true;
+      break;
     }
   }
 
   // 4. run main if present
-  const main = fatalStore ? null : rt.fns.get('main');
+  const main = fatalStore || fatalScope ? null : rt.fns.get('main');
   if (main) {
     const env = {};
     try {
@@ -354,7 +364,7 @@ export async function evaluateProgram(ast, options = {}) {
   const lineage = cache || pendingEigenstates.length > 0 ? buildLineage(ast) : null;
   if (cache) report.cache = { dir: cache.dir, reused: 0, computed: 0, invalidated: [] };
 
-  for (const decl of fatalStore ? [] : pendingEigenstates) {
+  for (const decl of fatalStore || fatalScope ? [] : pendingEigenstates) {
     // Start each search with a fresh counter. Declaration binding and `main`
     // have already run, so their expression nodes are not search work.
     rt.evaluationStats = countEvaluatedNodes ? { nodes: 0, category: 'other' } : null;

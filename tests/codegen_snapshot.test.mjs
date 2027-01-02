@@ -49,10 +49,10 @@ const DELIBERATELY_NOT_LOWERED = {
   // The unit-conversion refusal: `real<km> + real<m>` is refused by the
   // checker (same dimension, different units), with the fix in the message.
   'units_mixed_refused.es': 'a unit error, refused by the checker',
-  // A scope runs in the interpreter with its grant narrowed, and both native
-  // backends refuse the construct by name (docs/ESIR-v0.2.md §3). The example
-  // exists to pin that boundary, so it is deliberately not lowered.
-  'capability_scope.es': 'a scope: the interpreter runs it, the backends refuse it by name',
+  // A scope lowered in docs/ESIR-v0.2.md §1.40: the body is one emitted function
+  // called before the user's `main`, so this example is a *lowering* program now
+  // — it moved out of this table and into `tests/snapshots/`, where its Rust text
+  // is pinned like every other program's.
 };
 
 // Not v0.2 programs at all. This set is empty under the `.es` reservation:

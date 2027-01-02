@@ -88,7 +88,10 @@ const EXPECTED = {
   // A scope: the body runs with the authority its grant names, and the checker
   // type-checks it with that narrowed grant. Both native backends refuse a
   // `scope` by name, so the interpreter is the engine that runs it.
-  'capability_scope.es': { ok: true, lowers: false, refuses: /scope/ },
+  // A scope body and its grant. It refused natively (`/scope/`) until
+  // docs/ESIR-v0.2.md §1.40; both backends now emit the body as a function and
+  // call it before `main`, and the run is `4 scope done` in all three engines.
+  'capability_scope.es': { ok: true, lowers: true },
   // Representation evolution (Appendix B pair): the same orbit as Cartesian
   // RK4 state and as Kepler elements, printing the same observable. The
   // executable witness verifier (src/representation.mjs) ties them over a
@@ -138,6 +141,11 @@ const EXPECTED = {
   // (which holds the whole authority), and an `admit` inside a method. Prints
   // `2 8 10` in all three engines and erases the same 2 bits.
   'service_gate.es': { ok: true, lowers: true },
+  // A scope body and its grant (docs/ESIR-v0.2.md §1.40): a granted body calling
+  // a gated service and admitting inside it, a scope with no grant clause (which
+  // holds nothing), both before `main`. Prints `6 7 notes main` in all three
+  // engines and erases the same 65 bits.
+  'scope_audit.es': { ok: true, lowers: true },
   'orbital_wrong_units.es': { ok: false, code: 'ES0302', message: /dimension mismatch/ },
   'units_mixed_refused.es': { ok: false, code: 'ES0303', message: /different units/ },
   // The v0.1 orbit-lab dialect no longer lives here: `examples/` is reserved

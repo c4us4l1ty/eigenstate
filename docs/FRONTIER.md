@@ -784,13 +784,16 @@ expression-position `replay` was found. The surface notation `A → B ! ℰ`
 itself was unbuilt at the time of writing; it landed with
 docs/ESIR-v0.2.md §1.38 as `fn f(x: int) -> int ! {print}` — a checked
 declaration, erased by both backends, folded into callers as an
-interface. F6's remaining asymmetry is now gone as well: a `service` was the
-last construct the interpreter *executed* while both compiled backends refused
-its declaration, and §1.39 lowered it — one emitted function per method, a direct
-call, and the capability gate left where it was, in the checker. Nothing about
-the assessment's F6 wording changes; what changes is that "the interpreter runs
-it, the backends refuse it by name" no longer describes a whole class of
-programs. No other slice changes; no gate in ARCHITECTURE-v1.md is renumbered,
+interface. F6's remaining asymmetry is now gone as well. A `service` was one construct
+the interpreter *executed* while both compiled backends refused its declaration,
+and §1.39 lowered it — one emitted function per method, a direct call, and the
+capability gate left where it was, in the checker. A `scope` was the other, and
+§1.40 lowered it the same way: one emitted function per body, called before
+`main` in source order, with the grant still the checker's. Nothing about the
+assessment's F6 wording changes; what changes is that "the interpreter runs it,
+the backends refuse it by name" now describes only the three intent statements
+(`observe`, `fit`, `provide`), which emit no code because there is nothing for
+them to emit. No other slice changes; no gate in ARCHITECTURE-v1.md is renumbered,
 waived or reordered by this appendix.
 
 ---

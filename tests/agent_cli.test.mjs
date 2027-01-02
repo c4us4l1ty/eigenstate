@@ -63,17 +63,21 @@ test('agent: check --json reports a clean program as records, not prose', () => 
     'a fully lowerable program says so at check time, not at compile time');
 });
 
-test('agent: a scope reports statically_checked, and its body is refused by the backends', () => {
+test('agent: a scope reports statically_checked, and its body lowers in both backends', () => {
   const { status, doc } = runJson(['check', 'examples/capability_scope.es', '--json']);
   assert.equal(status, 0);
   const scope = doc.declarations.find((d) => d.kind === 'Scope');
   assert.equal(scope.status, 'statically_checked',
     'a scope whose body was type-checked with the grant narrowed is not "registered"');
   assert.equal(doc.ok, true);
-  // The construct is checked but not lowered: the refusal is by name, and the
-  // agent learns it from the check document rather than from a compile failure.
-  assert.equal(doc.native.lowers, false);
-  assert.ok(doc.native.refused.includes('scope'), doc.native.refused.join(', '));
+  // The construct is checked *and* lowered since docs/ESIR-v0.2.md §1.40: the
+  // body is one emitted function called before the user's `main`. The record the
+  // agent reads has to say so, or it would reach for the interpreter for a
+  // program both binaries run.
+  // (`check --json` answers "would this program lower" with a boolean, while
+  // `doctor --json` answers "what can this backend lower" with the record's list.)
+  assert.equal(doc.native.lowers, true);
+  assert.ok(!doc.native.refused.includes('scope'), doc.native.refused.join(', '));
 });
 
 test('agent: check --json on a refusal carries code, line and fix, and exit 1', () => {
@@ -124,10 +128,12 @@ test('agent: doctor --json answers the environment question in one shot', () => 
   assert.equal(doc.interpreter, 'ready');
   assert.ok(typeof doc.native.available === 'boolean');
   assert.ok(doc.native.lowers.includes('space'));
-  // `service` lowered in docs/ESIR-v0.2.md §1.39; the declarations the backend
-  // still refuses are named here, one of them, so the claim is not vacuous.
+  // `service` (docs/ESIR-v0.2.md §1.39) and `scope` (§1.40) lowered; the
+  // statements the backend still refuses are named here, one of them, so the
+  // claim is not vacuous.
   assert.ok(doc.native.lowers.includes('service'));
-  assert.ok(doc.native.refuses.includes('scope'));
+  assert.ok(doc.native.lowers.includes('scope'));
+  assert.ok(doc.native.refuses.includes('provide'));
   // The list is the backend record itself, not a copy of it: it used to read a
   // field that does not exist and fall back to a seven-kind hardcoded array, so
   // `doctor` under-reported every kind the backend had gained since (§1.39).

@@ -227,8 +227,9 @@ test('services: the support record moved for both backends, and only that row di
   for (const engine of ['native (Rust)', 'C']) {
     assert.match(matrix, new RegExp(`\\| \`Service\` \\| lowers \\|`), `${engine}: no lowers row`);
   }
-  // The constructs this slice did not touch are still refused by name.
-  for (const [kind, sentence] of [['Scope', 'scope'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
+  // The constructs this slice did not touch are still refused by name. (`Scope`
+  // has since left this list too, in docs/ESIR-v0.2.md §1.40.)
+  for (const [kind, sentence] of [['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
     assert.ok(matrix.includes(`| \`${kind}\` | refuses — ${sentence} |`), `${kind} lost its refusal row`);
   }
 });

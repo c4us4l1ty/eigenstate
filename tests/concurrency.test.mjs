@@ -234,7 +234,9 @@ test('concurrency: the support record moved for both backends, and nothing else 
   for (const kind of ['race', 'par', 'Race', 'Par']) {
     assert.ok(!matrix.includes(`| \`${kind}\` | refuses`), `${kind} still has a refusal row`);
   }
-  for (const [kind, sentence] of [['Scope', 'scope'], ['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
+  // `Service` (§1.39) and `Scope` (§1.40) have since left this list too; the
+  // three intent statements are what both backends still refuse.
+  for (const [kind, sentence] of [['Provide', 'provide'], ['Observe', 'observe'], ['Fit', 'fit']]) {
     assert.ok(matrix.includes(`| \`${kind}\` | refuses — ${sentence} |`), `${kind} lost its refusal row`);
   }
 });
