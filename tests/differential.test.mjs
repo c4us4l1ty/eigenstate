@@ -98,7 +98,7 @@ test('differential: generated programs behave as the shape declares', () => {
     // Every shape that generates a search owes exactly one, and a space with a
     // `layout` dimension is one of them (§1.41), as is a constrained certified
     // search (§1.43).
-    const searchShapes = ['search', 'strategy', 'enum_search', 'layout', 'certify_constrained', 'certify_profile_constraint'];
+    const searchShapes = ['search', 'strategy', 'enum_search', 'layout', 'certify_constrained', 'certify_profile_constraint', 'certify_truth'];
     assert.equal(ir.module.searches.length, searchShapes.includes(shape) ? 1 : 0);
   }
 });
@@ -146,8 +146,12 @@ test('differential: interpreter and native agree, or the native gap is stated', 
       // both backends — agree about which position is which.
       if (shape === 'search' || shape === 'strategy' || shape === 'enum_search'
         || shape === 'layout' || shape === 'certify_constrained'
-        || shape === 'certify_profile_constraint') {
+        || shape === 'certify_profile_constraint' || shape === 'certify_truth') {
         await compareSearch(seed, src, file, bin);
+        // §1.58: this shape carries its own answer. Parity is checked above;
+        // truth is checked here, because two engines can agree on a wrong
+        // number (§1.55) and only an independent oracle can tell.
+        if (gen.oracle) assertTruth(seed, gen, src);
       } else if (shape === 'memo') {
         await compareMemo(seed, src, file, bin);
       } else {
@@ -158,6 +162,32 @@ test('differential: interpreter and native agree, or the native gap is stated', 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * The certificate against an oracle the generator computed (docs/ESIR-v0.2.md
+ * §1.58). The search's own claim is the stronger one — it bounds the *space* —
+ * so the oracle is asked a single question: is the value it returned the optimum?
+ */
+async function assertTruth(seed, gen, src) {
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, [], `seed ${seed}: truth case does not check`);
+  const report = await evaluateProgram(ast, { resolution: 16 });
+  assert.deepEqual(report.errors, [], `seed ${seed}: truth case errored`);
+  const es = report.eigenstates[0];
+  const value = es.eigenstates[0].objective;
+  assert.equal(es.certified.direction, gen.oracle.direction, `seed ${seed}: direction`);
+  assert.equal(es.certified.status, 'certified_optimal', `seed ${seed}: truth case did not certify\n${src}`);
+  assert.ok(Math.abs(value - gen.oracle.optimum) <= gen.tolerance,
+    `seed ${seed}: certified ${value}, vertex enumeration says ${gen.oracle.optimum} `
+    + `(gap ${es.certified.gap}, boxes ${es.certified.boxes})\n${src}`);
+  // And the certificate's own claim, checked against the oracle: no point in the
+  // space can be better than `value` by more than the gap it printed.
+  const margin = gen.oracle.direction === 'maximize'
+    ? gen.oracle.optimum - value
+    : value - gen.oracle.optimum;
+  assert.ok(margin <= es.certified.gap + 1e-9,
+    `seed ${seed}: gap ${es.certified.gap} does not cover the ${margin} the oracle found`);
+}
 
 async function compareSearch(seed, src, file, bin) {
   const ast = parse(src);

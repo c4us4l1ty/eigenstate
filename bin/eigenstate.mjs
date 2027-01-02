@@ -27,8 +27,8 @@ import { parse } from '../src/parser.mjs';
 import { evaluateProgram } from '../src/program.mjs';
 import { checkProgram } from '../src/check.mjs';
 import { backendByName } from '../src/codegen/backend.mjs';
-import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION } from '../src/esir.mjs';
-import { effectTable } from '../src/effects.mjs';
+import { buildEsir, describeEsir, serializeEsir, ESIR_VERSION, GRAMMAR_KINDS } from '../src/esir.mjs';
+import { effectManifest, effectTable } from '../src/effects.mjs';
 import { renderSupportMatrix } from '../src/support-matrix.mjs';
 import { buildLineage, searchKey, describeNode, short } from '../src/lineage.mjs';
 import { parseDiagnostic, formatDiagnostic } from '../src/diagnostics.mjs';
@@ -496,8 +496,13 @@ async function esirCmd(args) {
   // disposition" inspectable rather than a claim in a comment.
   if (flags.effects) {
     const table = effectTable();
+    // The counts, not only the tables (docs/ESIR-v0.2.md §1.60): `unclassified`
+    // is the list that must be empty, and it is recomputed from the grammar on
+    // every call rather than written down. `Esir` is the only module that knows
+    // the grammar, so it is imported here, not in src/effects.mjs.
+    const manifest = effectManifest(GRAMMAR_KINDS);
     if (flags.json) {
-      console.log(JSON.stringify(table, null, 2));
+      console.log(JSON.stringify({ ...table, manifest }, null, 2));
       return;
     }
     console.log('effect vocabulary (src/effects.mjs; F6 totality checked against the grammar)');
@@ -511,6 +516,11 @@ async function esirCmd(args) {
     }
     console.log(`  pure statements: ${table.pureStatements.join(', ')}`);
     console.log(`  pure expressions: ${table.pureExpressions.join(', ')}`);
+    const { grammar, classified, unclassified, sinks } = manifest;
+    console.log(`  manifest: ${classified.statements} of ${grammar.statements} statement kind(s) and ` +
+      `${classified.expressions} of ${grammar.expressions} expression kind(s) classified, ` +
+      `${classified.effects} effect(s) over ${sinks.length} sink(s), ` +
+      `${unclassified.length} unclassified (F6: fail-closed, so a non-zero count is an error, not a line)`);
     return;
   }
   if (!files[0]) { console.error('esir: missing <file.es> (or pass --effects for the classification table)'); process.exit(1); }
@@ -733,6 +743,18 @@ async function solveCmd(args) {
         // §1.52): a record says "no gap was proven", not "the gap is Infinity".
         console.log(`  certified: ${c.status}, proven gap ${c.gap === null ? 'none' : c.gap} (tolerance ${c.tolerance}), ` +
           `${c.boxes} box(es), ${c.splits} split(s), ${c.evaluated} exact evaluation(s)`);
+        // What the gap is *for*: a bound on the space in the objective's own
+        // units (docs/ESIR-v0.2.md §1.59). A gap is the distance from the answer
+        // to the best the search can rule out, so a reader can see the claim as a
+        // number — `min >= 1.8972…` — instead of subtracting it themselves. It is
+        // printed only when there is an answer to bound.
+        if (es.eigenstates.length > 0 && Number.isFinite(c.gap)) {
+          const value = es.eigenstates[0].objective;
+          const bound = c.direction === 'maximize' ? value + c.gap : value - c.gap;
+          const word = c.direction === 'maximize' ? 'above' : 'below';
+          console.log(`  bound: no configuration is ${word} ${bound} ` +
+            `(${c.remaining} box(es) still open)`);
+        }
         console.log(`  claim: ${c.claim}`);
         // Which pass each constraint got, so a bisection-only constraint is
         // visible in the report and not only in the record (ESIR §1.48).
@@ -1146,7 +1168,21 @@ function printReport(report) {
         : `${es.admissible}/${es.total} admissible, ${es.returned} returned`;
       console.log(`  ${es.space} [${es.mode}]: ${size}`);
       if (es.guarantee) console.log(`    guarantee: ${es.guarantee} (${es.strategy})`);
-      if (es.certified) console.log(`    proof: ${es.certified.claim}`);
+      if (es.certified) {
+        const c = es.certified;
+        // The gap as a number the reader can hold (docs/ESIR-v0.2.md §1.59):
+        // `gap 9.93e-5` is a distance, and the claim is a bound. Printing the
+        // bound it implies costs one line and stops the subtraction from being
+        // the reader's job. Only when there is a returned point to bound.
+        if (es.eigenstates.length > 0 && Number.isFinite(c.gap)) {
+          const bound = c.direction === 'maximize'
+            ? es.eigenstates[0].objective + c.gap
+            : es.eigenstates[0].objective - c.gap;
+          console.log(`    bound: no configuration is ${c.direction === 'maximize' ? 'above' : 'below'} ${bound} ` +
+            `(${c.remaining} box(es) still open)`);
+        }
+        console.log(`    proof: ${c.claim}`);
+      }
       if (es.certified && es.certified.narrowing && es.certified.narrowing.length > 0) {
         console.log(`    narrowing: ${es.certified.narrowing.map((n) => `${n.constraint}(${n.method})`).join(', ')}`);
       }

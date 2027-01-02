@@ -47,7 +47,7 @@ node bin/eigenstate.mjs lineage <file.es>           # digests + dependency closu
 Verification:
 
 ```sh
-npm run test:fast   # checker, units, lineage, IR, certified search, agent CLI (~3 s)
+npm run test:fast   # checker, units, lineage, IR, certified search, mixer, cost, agent CLI
 npm test            # everything, including native parity (~45 s, needs rustc)
 node bench/crucible_orbital.mjs   # interpreter vs native vs hand-written Rust: result + memo parity
 ```

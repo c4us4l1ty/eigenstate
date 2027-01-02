@@ -1074,9 +1074,15 @@ an integer dimension beside a real one, `abs`/`sqrt`/`pow`/division, and `exp`/
 `src/interval.mjs` on a probe built from the same preludes), plus ten constrained
 ones covering every narrowing rule, the counters they move, a root the constraints
 refute and the beam example itself. Parity is not correctness, and §1.55 is the
-proof: `tests/known_optima.test.mjs` checks four programs against their closed-form
+proof: `tests/known_optima.test.mjs` checks seven programs against their closed-form
 optima (and against a dense feasible grid) in all three engines, because a shared
-bug passes every parity suite. This is parity, not new search power: the
+bug passes every parity suite — three of them maximizations, the half of `sign` a
+one-sided bug would leave behind (§1.57) — plus 40 random linear programs against
+vertex enumeration (§1.56), a budget-limited certificate and a disjunctive one
+checked against grids (§1.63, §1.64). The differential generator carries the same
+idea as a shape: `certify_truth` (§1.58) generates a program together with its
+vertex-enumeration optimum, so one shape in the fuzz has an oracle that is not a
+second engine. This is parity, not new search power: the
 boxes, the gap and the evaluation count are the interpreter's, and the honest
 caveats are the interpreter's too (a run-dependent certificate over the stated
 fragment; no wall-time claim here).

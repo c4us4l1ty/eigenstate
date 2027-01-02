@@ -3597,7 +3597,7 @@ beat the certified value — the same closed forms asked of the compiled Rust an
 binaries, and 40 random linear programs against vertex enumeration. `tests/certified_mixer.test.mjs`
 (4 claims, new) pins the §1.54 example at 1.8973681… and shows the tolerance
 following the gap (1e-4 → 9.93e-5 in 1453 boxes; 1e-6 → 9.98e-7 in 13605 boxes).
-`tests/certify_c.test.mjs` re-pinned 20 rows; `npm test` is 922 of 922 (§1.56 adds the randomized half).
+`tests/certify_c.test.mjs` re-pinned 20 rows.
 
 **Falsifiers, measured.** (1) On the tree before this section, `tests/
 known_optima.test.mjs` fails 3 of 5 — the two hyperbolic programs and the compiled
@@ -3647,6 +3647,152 @@ compared there is the certificate's internal consistency and its three-engine
 reproduction, which is exactly the class of evidence §1.55 proved insufficient on
 its own. Stating which half of the fragment is checked against an independent
 answer is part of the claim.
+
+### 1.57 Maximization is the other half of `sign`, and it had never been asked
+
+Every closed form §1.55 and §1.56 checked minimizes. `sign` flips which end of a
+box is its *best* score, so the maximization path runs the opposite arithmetic in
+all three engines — and it was the exact half a one-sided bug would leave behind.
+Three cases now pin it, in the interpreter and in both compiled binaries:
+
+| program (tol 1e-4) | optimum | where it is |
+| --- | --- | --- |
+| `max a+b  s.t. a²+b² <= 0.4` | √0.8 = 0.8944271910 | on the circle, at (√0.2, √0.2) |
+| `max a·b  s.t. a+b <= 1` | 0.25 | at (0.5, 0.5), an interior point of no box |
+| `max √a·b  s.t. a+b <= 1` | 2/(3√3) = 0.3849001795 | at a = 1/3, where `√a(1−a)` is stationary |
+
+The third was written wrong first: the closed form was given as `√(2/3)/3` and the
+search returned 0.38490017730904064, which failed the new assertion. The engine was
+right and the test was wrong — worth recording, because "the test disagreed with
+the code" is the moment most likely to produce a wrong fix. `√a(1−a)` is stationary
+at `a = 1/3`, not `2/3`.
+
+**Falsifiers, measured.** (1) Inverting the pruning comparison
+(`best <= sign·inc`) fails 6 of 9 claims, including three of the four new
+maximization rows. (2) Dropping the direction (`sign = 1` always) fails exactly
+the three maximization rows — the minimization rows do not see it, which is the
+point of adding them.
+
+### 1.58 The differential suite gains a shape whose oracle is not another engine
+
+`tests/generator.mjs` has described program *shapes* for the two engines to
+compare. It now has one shape that describes an **answer**: `certify_truth` draws
+a random linear program, computes its optimum by vertex enumeration, and carries
+that optimum in the generated case. `tests/differential.test.mjs` asserts that the
+interpreter's certificate returns it inside the declared tolerance, that the
+direction matches, and that the returned `gap` covers the distance the oracle
+found. The native half still compares the two engines as it does for every shape;
+the new assertion is the one that does not depend on them agreeing.
+
+**Measured detection power, stated plainly.** One case is drawn per 30 seeds, so
+the default run sees one and `--fuzz 200` sees six. Run against the pre-§1.55
+tree over 400 seeds, the shape caught **1 of 13** drawn programs (seed 346:
+certified 1.4488820036814718 for a true 1.447212276214834, an error of
+1.7e-3 against a declared 1.0e-3). That is real but thin: it is why §1.56's fixed
+cases and §1.57's direction rows exist, and it is the honest reason not to read
+"`--fuzz 200` is green" as "the search is right".
+
+### 1.59 The report prints the bound the gap implies
+
+`proven gap 9.932656338223728e-05` is a distance; the certificate's claim is an
+inequality. A reader — and a language model reading the report — does the
+subtraction or does not, and the safe assumption is that they do not. The report
+now prints it:
+
+```
+  mix [one]: 1 feasible, 1 returned, 4367 evaluated
+    guarantee: certified_optimal_within_tolerance (certify)
+    bound: no configuration is below 1.8972687693537154 (304 box(es) still open)
+    proof: no configuration in the space is smaller than the reported value by more than the 0.0001 tolerance
+    narrowing: purity(inverse_rules)
+```
+
+The number is checked, not decorative: `tests/certified_mixer.test.mjs` parses the
+line, recomputes the record, and asserts `value − bound == gap` to 1e-12,
+`bound <= OPTIMUM` (the true closed form) and `OPTIMUM − bound <= tolerance`. It
+appears in both report forms (the one-line `run` and the detailed one) and only
+when there is a returned point to bound.
+
+### 1.60 The effect classification, as numbers rather than tables
+
+`esir --effects` printed two tables and a vocabulary. A table is inspectable and
+is not an answer to the only question F6 asks: is anything unclassified? The new
+`effectManifest()` (`src/effects.mjs`) returns counts recomputed from the grammar
+on every call — `25 of 25 statement kind(s)`, `15 of 15 expression kind(s)`,
+`10 effect(s) over 7 sink(s)`, `0 unclassified` — and `esir --effects --json`
+carries it as a `manifest` key. It is fail-closed by construction: the manifest
+runs `assertEffectTotality` first and throws on an unclassified kind, so there is
+no code path that prints `unclassified: 1` as if it were a statistic. A manifest
+that could report one would be a manifest that let the program through, which is
+the opposite of what F6 asks for.
+
+### 1.61 `guide claims` gains the rule this section broke
+
+The guide's "what may never be claimed" list forbade an unmeasured speedup, a
+sampled search called optimal, an energy figure the counter did not produce, and a
+contract called proved. It did not forbid the sentence this repository spent three
+slices telling itself: *the two engines agree, so the answer is right.* It does
+now, with §1.55 as the citation and `tests/known_optima.test.mjs` / the
+`certify_truth` shape as the way to do it properly. `tests/agent_cli.test.mjs`
+asserts the paragraph exists and that every file it names is a real file.
+
+### 1.62 The cost of a certificate is a command, not a sentence
+
+`npm run measure:certify-cost` (`bench/certify_cost.mjs`) rewrites the tolerance in
+a program's source for 1e-2 through 1e-6 and prints what each one costs on this
+machine. Measured here:
+
+| tolerance | mixer: gap | boxes | evaluations | wall | beam: gap | boxes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1e-2 | 9.49e-3 | 123 | 377 | 28 ms | 8.29e-3 | 1 |
+| 1e-3 | 9.72e-4 | 405 | 1223 | 51 ms | 7.08e-4 | 19 |
+| 1e-4 | 9.93e-5 | 1453 | 4367 | 85 ms | 7.29e-5 | 35 |
+| 1e-5 | 9.95e-6 | 4409 | 13235 | 184 ms | 9.11e-6 | 55 |
+| 1e-6 | 9.98e-7 | 13605 | 40823 | 456 ms | 5.70e-7 | 75 |
+
+`tests/certify_cost.test.mjs` runs the same command and asserts what the prose
+depends on: every gap is inside the tolerance it was asked for, and tightening the
+tolerance costs **strictly** more boxes for both programs. Those are observations
+of one machine on one day, and the table says so; the assertion is about the shape
+of the trade, not about the milliseconds.
+
+### 1.63 A budget-limited certificate still bounds the space
+
+`certified_gap` is the status that exists for a search that ran out of boxes, and
+the promise attached to it is that the number it prints is still a bound. Three
+boxes and a tolerance of 1e-9 on `min (a−0.3)² + (b−0.7)²` cannot reach the
+optimum at 0, so the search says `certified_gap`, and the claim is checked against
+a 201×201 grid: no feasible point below `value − gap`, and the true optimum inside
+it.
+
+**What this claim does and does not catch, measured.** It passes on the pre-§1.55
+tree as well as on this one: the exhausted-budget path in that program did not
+prune the boxes the grid can see, so the old rule got this case right by luck. It
+is coverage of a status whose promise had never been checked against an oracle, and
+the honest label for it is coverage — not a falsifier. The falsifiers for the
+search rule itself are the closed forms above and the mutation table in §1.57.
+
+### 1.64 A non-convex space is certified against a grid
+
+`!(a <= 0.4 && b <= 0.4)` has no rule in the HC4 subset (`||` is outside it) and
+no vertex to enumerate, so the record says `bisection_only` and the only
+independent witness is sampling. The claim is the same claim — nothing in either
+lobe beats the answer by more than the tolerance — and the grid check is a 301×301
+sweep of both lobes, asserting that the search did not certify from the lobe its
+first split happened to keep. This is the weakest of the three oracles (a grid can
+miss a narrow spike), and it is stated as such: it witnesses, it does not prove.
+It too passes on the pre-§1.55 tree, and for the same reason as §1.63 — labelled
+coverage, not a caught bug.
+
+**Where the falsifiers for this batch are, then, is not where the bugs were.** Four
+of the eight sections are coverage: §1.57, §1.63, §1.64 and the report/manifest/guide
+surfaces (§1.59–§1.61), whose falsifiers are mutations of the code they document
+(remove the bound line, let the manifest report an unclassified kind, delete the
+claims paragraph, repeat a tolerance in the cost table — each fails exactly one
+claim, measured). §1.58 is the only one of the batch with a defect behind it, and
+its detection power is stated above at 1 in 13. A slice that closes a coverage hole
+is worth less than one that finds a bug, and this document should say so once
+rather than imply otherwise eight times.
 
 ## 2. A divergence this gate found and fixed
 
@@ -3708,11 +3854,12 @@ tests instead.
 ## 4. Reproducing
 
 ```bash
-npm test                                  # 922 tests, native parity included
+npm test                                  # 933 tests, native parity included
 node tests/differential.test.mjs --fuzz 200    # 0 divergences, every shape
 node bench/crucible_orbital.mjs                # PASS, memo parity
 npm run measure:constraint-reuse -- --out /tmp/constraint-reuse.json  # per-workload node A/B
 npm run measure:node-memo -- --out /tmp/node-memo.json              # subexpression memo A/B, corpus-wide
+npm run measure:certify-cost                                        # what a tolerance buys, and what it costs (§1.62)
 npm run calibrate:orbital -- --runs 9 --out /tmp/orbital-calibration.json
 node tests/codegen_snapshot.test.mjs            # 2 assertions, 41 golden files
 node bin/eigenstate.mjs esir examples/orbital_design.es
@@ -3728,7 +3875,7 @@ would be refused?" — it needs no Rust toolchain, because the answer is in the 
 `tests/codegen_snapshot.test.mjs --update` regenerates the golden files after a
 deliberate codegen change.
 
-Measured on this machine at the time of writing: **922/922 tests**, 200 fuzz
+Measured on this machine at the time of writing: **933/933 tests**, 200 fuzz
 seeds with no divergence, Crucible PASS with `RESULT PARITY` and
 `MEMO PARITY`. The certified-search suites also require sampled feasible-point
 preservation under inverse propagation and exact interpreter/native certificate

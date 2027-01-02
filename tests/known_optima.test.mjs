@@ -75,6 +75,45 @@ const CASES = {
     feasible: () => true,
     objective: (a, b) => 2 * a + 3 * b,
   },
+  // ---- maximization: the other half of `sign` (ESIR §1.57) -------------------
+  //
+  // Every case above minimizes, and §1.55's bug was one-sided: `sign` flips which
+  // end of a box is its best score, so the maximization path exercises the
+  // opposite arithmetic in all three engines. It was untested against an answer
+  // until these rows existed — the parity suites only ever agree with each other.
+  'a radial reward on a disk': {
+    src: `
+      space m { a: real in [0.0, 1.0]  b: real in [0.0, 1.0] }
+      constraint disk { cfg.a * cfg.a + cfg.b * cfg.b <= 0.4 }
+      eigenstate { space m subject to [disk] maximize cfg.a + cfg.b as score strategy certify 0.0001 mode one }`,
+    optimum: Math.sqrt(0.8),
+    direction: 'maximize',
+    feasible: (a, b) => a * a + b * b <= 0.4,
+    objective: (a, b) => a + b,
+  },
+  'a product on a half-plane': {
+    src: `
+      space m { a: real in [0.0, 1.0]  b: real in [0.0, 1.0] }
+      constraint load { cfg.a + cfg.b <= 1.0 }
+      eigenstate { space m subject to [load] maximize cfg.a * cfg.b as score strategy certify 0.0001 mode one }`,
+    optimum: 0.25,
+    direction: 'maximize',
+    feasible: (a, b) => a + b <= 1,
+    objective: (a, b) => a * b,
+  },
+  // `sqrt` in the objective: the enclosure is an interval image, and the maximum
+  // is at a = 1/3 (b = 2/3), where `sqrt(a)·(1−a)` has its stationary point —
+  // a point no bisection lands on. The value there is 2/(3√3).
+  'a square root reward': {
+    src: `
+      space m { a: real in [0.0, 1.0]  b: real in [0.0, 1.0] }
+      constraint load { cfg.a + cfg.b <= 1.0 }
+      eigenstate { space m subject to [load] maximize sqrt(cfg.a) * cfg.b as score strategy certify 0.0001 mode one }`,
+    optimum: 2 / (3 * Math.sqrt(3)),
+    direction: 'maximize',
+    feasible: (a, b) => a + b <= 1,
+    objective: (a, b) => Math.sqrt(a) * b,
+  },
 };
 
 function binaryFor(src, lang) {
@@ -99,21 +138,26 @@ for (const [name, c] of Object.entries(CASES)) {
     // 1. The answer is the closed-form optimum, inside the tolerance the program
     //    asked for, and the status says so.
     assert.equal(certificate.status, 'certified_optimal', `${name}: status`);
+    assert.equal(certificate.direction, c.direction ?? 'minimize', `${name}: direction`);
     assert.ok(Math.abs(value - c.optimum) <= tolerance,
       `${name}: returned ${value}, closed form ${c.optimum}, tolerance ${tolerance}`);
     // 2. The brute-force check of the claim itself: no feasible point on a dense
     //    grid beats the certified value by more than the tolerance.
-    let best = Infinity;
+    // The direction decides what the grid is looking for: a minimization's claim is
+    // about points *below* the answer, a maximization's about points above it.
+    const maximize = (c.direction ?? 'minimize') === 'maximize';
+    let best = maximize ? -Infinity : Infinity;
     const N = 200;
     for (let i = 0; i <= N; i += 1) {
       for (let j = 0; j <= N; j += 1) {
         const a = i / N;
         const b = j / N;
         if (!c.feasible(a, b)) continue;
-        best = Math.min(best, c.objective(a, b));
+        best = maximize ? Math.max(best, c.objective(a, b)) : Math.min(best, c.objective(a, b));
       }
     }
-    assert.ok(value - best <= tolerance + 1e-12,
+    const overshoot = maximize ? best - value : value - best;
+    assert.ok(overshoot <= tolerance + 1e-12,
       `${name}: the certificate claims ${value} but a grid point reaches ${best}`);
   });
 }
@@ -128,6 +172,7 @@ test('known optima: the same closed forms hold in both compiled backends', () =>
       const record = JSON.parse(out.split('\n').filter((l) => l.startsWith('{')).pop());
       const value = record.eigenstates[0].objective;
       assert.equal(record.certified.status, 'certified_optimal', `${name} (${lang}): status`);
+      assert.equal(record.certified.direction, c.direction ?? 'minimize', `${name} (${lang}): direction`);
       assert.ok(Math.abs(value - c.optimum) <= record.certified.tolerance,
         `${name} (${lang}): returned ${value}, closed form ${c.optimum}, tolerance ${record.certified.tolerance}`);
     }
@@ -263,4 +308,90 @@ test('known optima: random linear programs agree with vertex enumeration', async
     checked += 1;
   }
   assert.equal(checked, 40);
+});
+
+// ---- §1.63 and §1.64: the two shapes that have no vertex to enumerate --------
+//
+// A linear program over a polytope can be checked against a vertex. A budget-
+// limited search and a non-convex (disjunctive) space cannot: the first has no
+// bound to reach and the second has no convexity to exploit. Both still make a
+// claim, and both claims can be checked against a dense grid — which is the only
+// independent witness they have.
+
+test('known optima: a budget-limited certificate still bounds the space (§1.63)', async () => {
+  // Three boxes, a tolerance of 1e-9, and a quadratic whose optimum is 0 at
+  // (0.3, 0.7): the search cannot reach it, so it must say `certified_gap` and
+  // the gap it reports must still be a bound — the promise the status exists for.
+  const src = `
+    space s { a: real in [0.0, 1.0]  b: real in [0.0, 1.0] }
+    eigenstate {
+      space s
+      minimize (cfg.a - 0.3) * (cfg.a - 0.3) + (cfg.b - 0.7) * (cfg.b - 0.7) as err
+      strategy certify 0.000000001 3
+      mode one
+    }`;
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const report = await evaluateProgram(ast, { resolution: 16 });
+  assert.deepEqual(report.errors, []);
+  const es = report.eigenstates[0];
+  const c = es.certified;
+  assert.equal(c.status, 'certified_gap', 'a search that ran out of boxes must not claim optimality');
+  assert.equal(c.budget, 3);
+  assert.ok(c.gap > 0, 'an exhausted budget cannot have a zero gap');
+  const value = es.eigenstates[0].objective;
+  const bound = value - c.gap;
+  // The claim, checked against the grid rather than against another engine: no
+  // feasible point is below the bound, and the true optimum (0) is inside it.
+  let best = Infinity;
+  const N = 200;
+  for (let i = 0; i <= N; i += 1) {
+    for (let j = 0; j <= N; j += 1) {
+      const a = i / N;
+      const b = j / N;
+      best = Math.min(best, (a - 0.3) * (a - 0.3) + (b - 0.7) * (b - 0.7));
+    }
+  }
+  assert.ok(best >= bound - 1e-12,
+    `the grid found ${best}, below the proven bound ${bound}`);
+  assert.ok(best <= value, 'the returned point must not be better than the space’s best grid point');
+});
+
+test('known optima: a disjunctive space is certified against a dense grid (§1.64)', async () => {
+  // `!(a <= 0.4 && b <= 0.4)` is non-convex: the HC4 subset has no rule for `||`
+  // and the search narrows by bisection only, so there is no vertex enumeration
+  // to check it against. The claim is the same claim, and the grid is the same
+  // independent witness — the difference is that the search must find both lobes
+  // of the space, not the one the first split happened to keep.
+  const src = `
+    space s { a: real in [0.0, 1.0]  b: real in [0.0, 1.0] }
+    constraint outside { !(cfg.a <= 0.4 && cfg.b <= 0.4) }
+    eigenstate {
+      space s subject to [outside]
+      minimize (cfg.a - 0.15) * (cfg.a - 0.15) + (cfg.b - 0.15) * (cfg.b - 0.15) as err
+      strategy certify 0.001 mode one
+    }`;
+  const ast = parse(src);
+  assert.deepEqual(checkProgram(ast).errors, []);
+  const report = await evaluateProgram(ast, { resolution: 16 });
+  assert.deepEqual(report.errors, []);
+  const es = report.eigenstates[0];
+  const c = es.certified;
+  assert.deepEqual(c.narrowing, [{ constraint: 'outside', method: 'bisection_only' }]);
+  assert.equal(c.status, 'certified_optimal');
+  const value = es.eigenstates[0].objective;
+  let best = Infinity;
+  const N = 300;
+  for (let i = 0; i <= N; i += 1) {
+    for (let j = 0; j <= N; j += 1) {
+      const a = i / N;
+      const b = j / N;
+      if (a <= 0.4 && b <= 0.4) continue; // the refuted corner
+      best = Math.min(best, (a - 0.15) * (a - 0.15) + (b - 0.15) * (b - 0.15));
+    }
+  }
+  assert.ok(value - best <= c.tolerance,
+    `the certificate says ${value} but the grid reaches ${best}`);
+  assert.ok(value - best <= c.gap + 1e-12,
+    `the gap ${c.gap} does not cover the ${value - best} the grid found`);
 });
