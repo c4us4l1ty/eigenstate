@@ -484,6 +484,13 @@ write, in a README, comment, commit message or report:
     \`contract\` as static verification, and note that \`fit\` (a search over law
     forms) does not exist;
   * a discovery that was inside the candidate generator the author wrote;
+  * "two engines agree" as "the answer is right". Agreement is a claim about the
+    engines, and it holds exactly as well when both are wrong: three backends
+    carried the same pruning bug until §1.55, and every parity assertion in
+    \`tests/certified_parity.test.mjs\` and \`tests/certify_c.test.mjs\` passed on
+    it. Rightness needs an answer computed some other way — a closed form, a
+    vertex enumeration, a dense grid — which is what \`tests/known_optima.test.mjs\`
+    and the \`certify_truth\` fuzz shape are for. Say which of the two a test is;
   * open-endedness from a finite run;
   * binary-size superiority across unequal functionality or linkage;
   * "orders of magnitude better than Rust/Rattle/Blood" without a Crucible

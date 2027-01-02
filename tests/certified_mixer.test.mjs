@@ -105,3 +105,27 @@ test('certified_mixer: the C binary certifies the same point and the same gap', 
     'the C record must carry the interpreter’s certificate, field for field');
   assert.ok(Math.abs(record.eigenstates[0].objective - OPTIMUM) <= record.certified.tolerance);
 });
+
+test('certified_mixer: the report prints the bound the gap implies (ESIR §1.59)', async () => {
+  // A gap is a distance; the claim is a bound. `gap 9.9e-5` leaves the reader to
+  // subtract it from the answer, and readers do not — they read "optimal" and
+  // stop. The report now prints the number the certificate actually establishes.
+  const out = execFileSync(process.execPath, [join(ROOT, 'bin', 'eigenstate.mjs'), 'run', EXAMPLE], { encoding: 'utf8' });
+  const line = out.split('\n').find((l) => l.trim().startsWith('bound:'));
+  assert.ok(line, `the report printed no bound line:\n${out}`);
+  const m = line.match(/no configuration is below ([0-9.eE+-]+) \((\d+) box\(es\) still open\)/);
+  assert.ok(m, `unparseable bound line: ${line}`);
+  const bound = Number(m[1]);
+  const remaining = Number(m[2]);
+  // The bound is *below* the answer and *at or below* the true optimum: that is
+  // the whole content of "proven gap", stated as an inequality instead of a
+  // distance. Measured, not assumed: the search's own record must agree with the
+  // sentence the report printed.
+  const es = await measure(readFileSync(EXAMPLE, 'utf8'));
+  assert.ok(bound <= es.eigenstates[0].objective, `bound ${bound} above the answer ${es.eigenstates[0].objective}`);
+  assert.ok(bound <= OPTIMUM + 1e-12, `bound ${bound} does not hold at the true optimum ${OPTIMUM}`);
+  assert.ok(OPTIMUM - bound <= es.certified.tolerance, 'the bound is further from the optimum than the tolerance allows');
+  assert.ok(Math.abs((es.eigenstates[0].objective - bound) - es.certified.gap) <= 1e-12,
+    'the printed bound and the recorded gap disagree');
+  assert.equal(remaining, es.certified.remaining, 'the open-box count on the line is not the record’s');
+});

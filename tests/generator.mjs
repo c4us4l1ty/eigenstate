@@ -44,6 +44,11 @@ export const SHAPES = [
   // mapping is `seed % SHAPES.length`, so appending shapes re-maps seeds; each
   // generated program names the shape it actually produced, and `--fuzz` moves
   // past the re-mapping.
+  // The truth shape (docs/ESIR-v0.2.md §1.58): a random linear program whose
+  // optimum the generator computes itself, by vertex enumeration, so the seed
+  // carries an independent answer and not just two engines to compare. It is the
+  // only shape here whose oracle is not another implementation.
+  'certify_truth',
   'arrays_records', 'arrays_strings', 'arrays_nested', 'copies',
   // Path assignment: writes into a field of an element, into a nested array, and
   // through a callee's copy of an array of records.
@@ -112,6 +117,7 @@ export function generate(seed) {
     case 'strategy': return generateStrategy(rnd, pick, int, seed);
     case 'certify_constrained': return generateCertifyConstrained(rnd, pick, int, seed);
     case 'certify_profile_constraint': return generateCertifyProfileConstraint(rnd, pick, int, seed);
+    case 'certify_truth': return generateCertifyTruth(rnd, pick, int, seed);
     case 'enum_search': return generateEnumSearch(rnd, pick, int, seed);
     case 'effects': return generateEffects(rnd, pick, int, seed);
     case 'refused': return generateRefused(rnd, pick, int, seed);
@@ -752,6 +758,89 @@ function generateCertifyProfileConstraint(rnd, pick, int, seed) {
     shape: 'certify_profile_constraint',
     src: `${header(seed, `certify_profile_constraint: ${variant}`)}${body}\neigenstate {\n    space s${profileClause}\n    subject to ${subject}\n    minimize (cfg.x - 0.7) * (cfg.x - 0.7) + (cfg.y - 0.4) * (cfg.y - 0.4) as err\n    strategy certify 0.01${budget}\n    mode one\n}\nfn main {\n    print "c"\n}\n`,
   };
+}
+
+/**
+ * A random linear program whose optimum the *generator* can compute.
+ *
+ * Every other shape in this file describes two implementations to compare. This
+ * one describes an answer: a box cut by one or two half-planes, a random linear
+ * objective, and a direction, whose optimum is found by enumerating the polygon's
+ * vertices — a linear objective over a compact convex set attains it at a vertex,
+ * and the enumeration is computed from the coefficients, not from the search.
+ * docs/ESIR-v0.2.md §1.58 is why: a certificate can agree with a second engine
+ * and be wrong (§1.55), so at least one shape has to carry what is true.
+ */
+function polygonVertices(lo, hi, halfPlanes) {
+  const lines = [];
+  for (let d = 0; d < 2; d += 1) {
+    for (const v of [lo[d], hi[d]]) lines.push({ a: d === 0 ? [1, 0] : [0, 1], b: v });
+  }
+  for (const hp of halfPlanes) lines.push(hp);
+  const inside = (x) => {
+    for (let d = 0; d < 2; d += 1) if (x[d] < lo[d] - 1e-9 || x[d] > hi[d] + 1e-9) return false;
+    for (const hp of halfPlanes) {
+      const v = hp.a[0] * x[0] + hp.a[1] * x[1];
+      if (hp.le ? v > hp.b + 1e-9 : v < hp.b - 1e-9) return false;
+    }
+    return true;
+  };
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const det = lines[i].a[0] * lines[j].a[1] - lines[i].a[1] * lines[j].a[0];
+      if (Math.abs(det) < 1e-12) continue;
+      const x = [
+        (lines[i].b * lines[j].a[1] - lines[j].b * lines[i].a[1]) / det,
+        (lines[i].a[0] * lines[j].b - lines[j].a[0] * lines[i].b) / det,
+      ];
+      if (inside(x)) out.push(x);
+    }
+  }
+  return out;
+}
+
+function generateCertifyTruth(rnd, pick, int, seed) {
+  const snap = (x) => Math.round(x * 20) / 20;
+  const fmt = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
+  for (;;) {
+    const lo = [snap(rnd() * 0.4 - 0.2), snap(rnd() * 0.4 - 0.2)];
+    const hi = [lo[0] + snap(0.4 + rnd()), lo[1] + snap(0.4 + rnd())];
+    const halfPlanes = [];
+    for (let i = 0; i < 1 + Math.floor(rnd() * 2); i += 1) {
+      const a = [snap(rnd() * 4 - 2), snap(rnd() * 4 - 2)];
+      if (a[0] === 0 && a[1] === 0) continue;
+      const mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2];
+      const base = a[0] * mid[0] + a[1] * mid[1];
+      const le = rnd() < 0.5;
+      halfPlanes.push({ a, b: snap(base + (le ? 1 : -1) * rnd() * 0.3), le });
+    }
+    const cost = [snap(rnd() * 4 - 2), snap(rnd() * 4 - 2)];
+    if (cost[0] === 0 && cost[1] === 0) continue;
+    const vertices = polygonVertices(lo, hi, halfPlanes);
+    if (vertices.length === 0) continue;
+    const direction = rnd() < 0.5 ? 'maximize' : 'minimize';
+    const sign = direction === 'maximize' ? -1 : 1;
+    const optimum = sign * vertices
+      .map((x) => sign * (cost[0] * x[0] + cost[1] * x[1]))
+      .reduce((m, v) => Math.min(m, v), Infinity);
+    const terms = [];
+    if (cost[0] !== 0) terms.push(`${fmt(cost[0])} * cfg.a`);
+    if (cost[1] !== 0) terms.push(`${fmt(cost[1])} * cfg.b`);
+    const declarations = halfPlanes.map((hp, i) => {
+      const parts = [];
+      if (hp.a[0] !== 0) parts.push(`${fmt(hp.a[0])} * cfg.a`);
+      if (hp.a[1] !== 0) parts.push(`${fmt(hp.a[1])} * cfg.b`);
+      return `constraint c${i} {\n  ${parts.join(' + ')} ${hp.le ? '<=' : '>='} ${fmt(hp.b)}\n}`;
+    });
+    const names = halfPlanes.map((_, i) => `c${i}`).join(', ');
+    return {
+      shape: 'certify_truth',
+      tolerance: 0.001,
+      oracle: { optimum, direction },
+      src: `${header(seed, 'certify_truth')}space s {\n  a: real in [${fmt(lo[0])}, ${fmt(hi[0])}]\n  b: real in [${fmt(lo[1])}, ${fmt(hi[1])}]\n}\n${declarations.join('\n')}\neigenstate {\n    space s${names ? `\n    subject to [${names}]` : ''}\n    ${direction} ${terms.join(' + ')} as score\n    strategy certify 0.001\n    mode one\n}\nfn main {\n    print "t"\n}\n`,
+    };
+  }
 }
 
 /**

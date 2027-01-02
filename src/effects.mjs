@@ -190,6 +190,42 @@ export function assertEffectTotality({
   return { statements: statements.length, expressions: expressions.length, effects: effects.length };
 }
 
+/**
+ * The classification as *numbers* (docs/ESIR-v0.2.md §1.60).
+ *
+ * `effectTable()` hands out the two tables, which a reader can inspect and a test
+ * can diff, but a table is not an answer to "is anything unclassified?". This
+ * function states the answer with counts that are recomputed from the grammar on
+ * every call: how many kinds the grammar has, how many are classified, and — the
+ * only list that matters — the ones that are neither. The totality check runs
+ * first, so an unclassified kind throws here rather than being reported as a
+ * number: a manifest that could print `unclassified: 1` would be a manifest that
+ * lets the program through.
+ */
+export function effectManifest(grammar = {}) {
+  const totals = assertEffectTotality(grammar);
+  const sinks = [...new Set(Object.values(EFFECTS).map((e) => e.sink))].sort();
+  const kindsByEffect = new Map(Object.keys(EFFECTS).map((name) => [name, []]));
+  for (const [kind, effect] of Object.entries(STATEMENT_EFFECT)) kindsByEffect.get(effect).push(kind);
+  for (const [kind, effect] of Object.entries(EXPRESSION_EFFECT)) kindsByEffect.get(effect).push(`${kind} (expression)`);
+  return Object.freeze({
+    grammar: { statements: grammar.statements?.length ?? 0, expressions: grammar.expressions?.length ?? 0 },
+    classified: {
+      statements: Object.keys(STATEMENT_EFFECT).length + PURE_STATEMENTS.length,
+      expressions: Object.keys(EXPRESSION_EFFECT).length + PURE_EXPRESSIONS.length,
+      effects: Object.keys(EFFECTS).length,
+      ...totals,
+    },
+    unclassified: Object.freeze([]),
+    sinks: Object.freeze(sinks),
+    effects: Object.freeze(Object.keys(EFFECTS).map((name) => Object.freeze({
+      name,
+      sink: EFFECTS[name].sink,
+      kinds: Object.freeze(kindsByEffect.get(name)),
+    }))),
+  });
+}
+
 /** The classification as data — what `eigenstate esir --effects` prints. */
 export function effectTable() {
   return Object.freeze({

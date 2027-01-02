@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { BACKEND_SUPPORT } from '../src/esir.mjs';
@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { CODES, codeFor, fixFrom, diagnosticFrom } from '../src/diagnostics.mjs';
 import { guideIndex, guide } from '../src/guide.mjs';
 import { GUIDE_TOPICS } from '../src/guide.mjs';
+import { SHAPES } from './generator.mjs';
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs';
 
@@ -341,4 +342,20 @@ test('agent: the skill and AGENTS.md point at commands that exist', () => {
   assert.match(agents, /npm test/);
   // The skill's honesty section is the point of the repository; keep it there.
   assert.match(skill, /Never call a sampled result optimal|never call a runtime observation/i);
+});
+
+test('agent: the claims topic names parity as agreement, not rightness (ESIR §1.61)', () => {
+  // The rule exists because this repository broke it for months: three engines
+  // agreed, every parity suite was green, and all three certified the wrong
+  // answer (§1.55). A claims list that forbids a speedup it did not measure has
+  // to forbid this too, and it has to point at the tests that do it right.
+  const claims = guide('claims').body;
+  assert.match(claims, /"two engines agree" as "the answer is right"/);
+  assert.match(claims, /§1\.55/);
+  for (const file of ['tests/known_optima.test.mjs', 'tests/certified_parity.test.mjs', 'tests/certify_c.test.mjs']) {
+    assert.ok(claims.includes(file), `the claims topic must name ${file}`);
+    assert.ok(existsSync(join(ROOT, file)), `${file} is named but does not exist`);
+  }
+  // And the fuzz shape it points at is a real one, not a name the guide invented.
+  assert.ok(SHAPES.includes('certify_truth'), 'the guide names a fuzz shape that does not exist');
 });

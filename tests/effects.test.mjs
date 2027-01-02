@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   EFFECTS, PURE_EXPRESSIONS, PURE_STATEMENTS, EffectClassificationError,
-  assertEffectTotality, effectOfExpression, effectOfStatement, effectTable,
+  assertEffectTotality, effectManifest, effectOfExpression, effectOfStatement, effectTable,
 } from '../src/effects.mjs';
 import { parse } from '../src/parser.mjs';
 import { checkProgram } from '../src/check.mjs'; // registers the checker with ESIR
@@ -342,4 +342,40 @@ test('effects: observe does not read the next line as a unit suffix', () => {
   // still ends cleanly: `total = a + b` followed by `a = 3.0`.
   assert.equal(body[2].pairs[0].value.kind, 'Binary');
   assert.equal(body[2].pairs[1].unit, null);
+});
+
+test('effects: the manifest is counts, and an unclassified kind is an error not a number', () => {
+  // §1.60: `esir --effects` prints tables, which is inspectable but not an
+  // answer. The manifest is the answer, recomputed from the grammar each call.
+  const m = effectManifest(GRAMMAR_KINDS);
+  assert.deepEqual(m.grammar, {
+    statements: GRAMMAR_KINDS.statements.length,
+    expressions: GRAMMAR_KINDS.expressions.length,
+  });
+  assert.equal(m.classified.statements, m.grammar.statements);
+  assert.equal(m.classified.expressions, m.grammar.expressions);
+  assert.deepEqual([...m.unclassified], []);
+  // Every effect in the vocabulary is reachable from at least one kind, and
+  // every kind lands on a sink. An effect with no kind would be a name nobody
+  // performs; a sink nobody writes to would be a category with no data.
+  assert.equal(m.effects.length, Object.keys(EFFECTS).length);
+  for (const e of m.effects) {
+    assert.ok(e.kinds.length > 0, `effect '${e.name}' has no kind`);
+    assert.ok(m.sinks.includes(e.sink), `effect '${e.name}' writes to unknown sink '${e.sink}'`);
+  }
+  assert.ok(m.sinks.length > 0);
+  // Fail-closed: a grammar the tables do not cover throws, and the manifest has
+  // no way to report it as a count — a manifest that could print
+  // `unclassified: 1` would be a manifest that let the program through.
+  assert.throws(() => effectManifest({ ...GRAMMAR_KINDS, statements: [...GRAMMAR_KINDS.statements, 'SpawnStmt'] }),
+    (e) => e instanceof EffectClassificationError && /SpawnStmt/.test(e.message));
+  // The CLI prints it, both modes (the JSON half is what a tool reads).
+  const json = JSON.parse(execFileSync(process.execPath,
+    [join(ROOT, 'bin', 'eigenstate.mjs'), 'esir', '--effects', '--json'], { encoding: 'utf8' }));
+  assert.deepEqual(json.manifest.classified, m.classified);
+  assert.deepEqual(json.manifest.unclassified, []);
+  const text = execFileSync(process.execPath,
+    [join(ROOT, 'bin', 'eigenstate.mjs'), 'esir', '--effects'], { encoding: 'utf8' });
+  assert.match(text, /manifest: 25 of 25 statement kind\(s\) and 15 of 15 expression kind\(s\) classified/);
+  assert.match(text, /0 unclassified/);
 });
