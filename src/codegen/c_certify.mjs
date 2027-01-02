@@ -27,9 +27,11 @@
 // sampling a box: HC4 inverse propagation over the neutral node table in
 // `src/codegen/hc4-ir.mjs` (the one the native emitter also encodes, so the two
 // compiled backends cannot disagree about which predicates have an inverse rule),
-// then the six-round box-consistency bisection. A profile read is the one thing
-// refused *by name* before emission (`src/esir.mjs`, `certifyCBlockers`),
-// because the enclosure closes over space coordinates only.
+// then the six-round box-consistency bisection. A profile read encloses a point,
+// because a profile is a compile-time constant record in every engine
+// (docs/ESIR-v0.2.md §1.44) — the record is threaded through the emitted
+// enclosure functions by pointer. With that, this backend refuses nothing about
+// `certify` that the native one does not; `src/esir.mjs` says so in one list.
 //
 // What the emitted code is allowed to claim is therefore exactly what the
 // interpreter claims for the same program, and `tests/certify_c.test.mjs`
@@ -549,11 +551,11 @@ const sameIr = (a, b) => {
 /**
  * Emit C for the enclosure of one IR expression over a box.
  *
- * The forms are the ones `src/certify.mjs` can enclose and `certifyCBlockers`
+ * The forms are the ones `src/certify.mjs` can enclose and `certifyNativeBlockers`
  * admits: anything else reaching here is a codegen bug, so it throws instead of
  * emitting a plausible-looking whole interval.
  */
-export function ivExpr(node, { dimIndex, dims, cDouble, where }) {
+export function ivExpr(node, { dimIndex, dims, cDouble, where, profile = false, escIdent }) {
   const fail = () => {
     throw new Error(`codegen: '${node && node.k}' has no interval form in ${where} (the C certify refusal should have caught it)`);
   };
@@ -582,6 +584,15 @@ export function ivExpr(node, { dimIndex, dims, cDouble, where }) {
           const i = dimIndex.get(n.name);
           if (i === undefined) throw new Error(`codegen: certify objective reads cfg.${n.name}, which is not a dimension of '${where}'`);
           return `eig_iv_coord(b[${i}])`;
+        }
+        // A profile is a compile-time constant record, so its read encloses a
+        // point in every engine (src/certify.mjs does the same) — which is why a
+        // certified search over a profile is a search over the space dimensions
+        // only, and why the pointer is threaded rather than approximated.
+        if (obj && obj.k === 'ident' && obj.name === 'profile') {
+          if (!profile) throw new Error(`codegen: certify enclosure reads profile.${n.name} but the search declares no profile`);
+          if (typeof escIdent !== 'function') throw new Error('codegen: ivExpr needs escIdent for a profile field');
+          return `eig_point((double)(profile->${escIdent(n.name)}))`;
         }
         return fail();
       }
@@ -727,6 +738,25 @@ export function emitCertifySearch(ctx) {
   // three-valued enclosure, the search keeps one `refutable` function over all
   // of them, and the HC4 pass runs over the predicates whose inverse rules exist
   // — exactly the split the reference makes.
+  // A profile is a compile-time constant record in every engine, so a profile
+  // read inside a certificate encloses a point (`src/certify.mjs` reads it the
+  // same way). Threading it is all this needs: the emitted functions take the
+  // record by pointer exactly where the constrained-strategy path already does,
+  // and a search without a profile emits byte-identical code (the two strings
+  // are empty), which the snapshot corpus checks.
+  const profType = profile ? `, const EigProfile_${escIdent(profile)} *profile` : '';
+  // `profArg` is for calls made *inside* the emitted functions, where `profile`
+  // is already a pointer; `profPass` for calls made from the search itself,
+  // where the record is a local value; `profDeref` for the scalar predicate and
+  // objective functions the constrained-strategy path emits, which take the
+  // record by value (their signatures are shared with that path, so they are not
+  // ours to change).
+  const profArg = profile ? ', profile' : '';
+  const profPass = profile ? ', &profile' : '';
+  const profDeref = profile ? ', *profile' : '';
+  // ... and `profValue` for the record block, which is emitted inside the
+  // search function, where the record is the local value again.
+  const profValue = profile ? ', profile' : '';
   const constraintNames = decl.constraints || [];
   const constraintPredicates = constraintNames.map((cname, ci) => {
     const c = ctx.constraints && ctx.constraints.get(cname);
@@ -736,14 +766,14 @@ export function emitCertifySearch(ctx) {
   const iv = (node) => ctx.ivOf(node);
   constraintPredicates.forEach(({ name: cname, c }, ci) => {
     c.predicates.forEach((pred, k) => {
-      L.push(`static int eig_iv_ck_${idx}_${ci}_${k}(const EigCoord *b) { return ${triExpr(pred, { iv, where: `certify search ${idx} constraint '${cname}'` })}; }`);
+      L.push(`static int eig_iv_ck_${idx}_${ci}_${k}(const EigCoord *b${profType}) { return ${triExpr(pred, { iv, where: `certify search ${idx} constraint '${cname}'` })}; }`);
     });
   });
   const refutableParts = [];
   constraintPredicates.forEach(({ c }, ci) => {
-    c.predicates.forEach((_, k) => refutableParts.push(`eig_iv_ck_${idx}_${ci}_${k}(b) == 0`));
+    c.predicates.forEach((_, k) => refutableParts.push(`eig_iv_ck_${idx}_${ci}_${k}(b${profArg}) == 0`));
   });
-  L.push(`static int eig_refutable_${idx}(const EigCoord *b) { return ${refutableParts.length ? refutableParts.join(' || ') : '0'}; }`);
+  L.push(`static int eig_refutable_${idx}(const EigCoord *b${profType}) { return ${refutableParts.length ? refutableParts.join(' || ') : '0'}; }`);
 
   // ---- HC4-style inverse propagation (src/hc4.mjs) ----
   const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints || new Map(), dimIndex);
@@ -775,7 +805,7 @@ export function emitCertifySearch(ctx) {
   // Committing early would report one more tightening than the interpreter does
   // on exactly those boxes — found by a three-constraint chain whose narrowing
   // fails partway (tests/certify_c.test.mjs, `a chain that gives out partway`).
-  L.push(`static int eig_narrow_${idx}(const EigCoord *box, EigCoord *out, size_t *narrowed, size_t *revised) {`);
+  L.push(`static int eig_narrow_${idx}(const EigCoord *box, EigCoord *out, size_t *narrowed, size_t *revised${profType}) {`);
   L.push(`    EigCoord cur[${N}];`);
   L.push('    size_t rev_local = 0, narrow_local = 0;');
   L.push(`    for (int d = 0; d < ${N}; d++) cur[d] = box[d];`);
@@ -785,12 +815,12 @@ export function emitCertifySearch(ctx) {
     L.push(`        for (int round_ = 0; round_ < ${narrowRounds}; round_++) {`);
     L.push(`            EigCoord left[${N}], right[${N}];`);
     L.push(`            if (!eig_split_at(cur, ${N}, i, left, right)) break;`);
-    L.push(`            if (eig_refutable_${idx}(left)) {`);
-    L.push('                if (eig_refutable_' + idx + '(right)) return 0;');
+    L.push(`            if (eig_refutable_${idx}(left${profArg})) {`);
+    L.push(`                if (eig_refutable_${idx}(right${profArg})) return 0;`);
     L.push(`                for (int d = 0; d < ${N}; d++) cur[d] = right[d];`);
     L.push('                narrow_local += 1; continue;');
     L.push('            }');
-    L.push(`            if (eig_refutable_${idx}(right)) {`);
+    L.push(`            if (eig_refutable_${idx}(right${profArg})) {`);
     L.push(`                for (int d = 0; d < ${N}; d++) cur[d] = left[d];`);
     L.push('                narrow_local += 1; continue;');
     L.push('            }');
@@ -805,9 +835,9 @@ export function emitCertifySearch(ctx) {
   L.push('}');
 
   // ---- enclosure of the objective over a box ----
-  L.push(`static EigIv eig_iv_obj_${idx}(const EigCoord *b) { return ${ivOf(objectiveExpr)}; }`);
-  L.push(`static void eig_bounds_${idx}(const EigCoord *b, double sign, double *upper, double *floor) {`);
-  L.push(`    EigIv enc = eig_iv_obj_${idx}(b);`);
+  L.push(`static EigIv eig_iv_obj_${idx}(const EigCoord *b${profType}) { return ${ivOf(objectiveExpr)}; }`);
+  L.push(`static void eig_bounds_${idx}(const EigCoord *b, double sign, double *upper, double *floor${profType}) {`);
+  L.push(`    EigIv enc = eig_iv_obj_${idx}(b${profArg});`);
   L.push('    if (sign == 1.0) { *upper = enc.hi; *floor = enc.lo; } else { *upper = -enc.lo; *floor = -enc.hi; }');
   L.push('}');
 
@@ -834,9 +864,9 @@ export function emitCertifySearch(ctx) {
   // `eig_constraint_<idx>_<ci>`), so admissibility at a sample is the same
   // comparison the interpreter performs — not an interval image of it, which
   // would round outward and could admit a point the interpreter rejects.
-  const admissibleParts = constraintPredicates.map(({ ci }) => `eig_constraint_${idx}_${ci}(cfg)`);
-  L.push(`static int eig_admissible_${idx}(const ${structName} *cfg) { return ${admissibleParts.length ? admissibleParts.join(' && ') : '1'}; }`);
-  L.push(`static int eig_consider_${idx}(const double *vals, size_t *evaluated, int *has_inc, ${structName} *inc_cfg, double *inc_val, double sign) {`);
+  const admissibleParts = constraintPredicates.map(({ ci }) => `eig_constraint_${idx}_${ci}(cfg${profDeref})`);
+  L.push(`static int eig_admissible_${idx}(const ${structName} *cfg${profType}) { return ${admissibleParts.length ? admissibleParts.join(' && ') : '1'}; }`);
+  L.push(`static int eig_consider_${idx}(const double *vals, size_t *evaluated, int *has_inc, ${structName} *inc_cfg, double *inc_val, double sign${profType}) {`);
   L.push(`    ${structName} cfg;`);
   L.push('    double v;');
   L.push('    *evaluated += 1;');
@@ -845,8 +875,8 @@ export function emitCertifySearch(ctx) {
   // reference counts it in `evaluated` and returns before the objective, so the
   // counter has to be charged first and the objective must not run (a non-finite
   // value there would be an error the interpreter never reports).
-  L.push(`    if (!eig_admissible_${idx}(&cfg)) return 1;`);
-  L.push(`    v = eig_objective_${idx}_0(&cfg);`);
+  L.push(`    if (!eig_admissible_${idx}(&cfg${profArg})) return 1;`);
+  L.push(`    v = eig_objective_${idx}_0(&cfg${profDeref});`);
   L.push('    if (!isfinite(v)) return 0;');
   L.push('    if (!*has_inc || sign * v < sign * (*inc_val)) { *has_inc = 1; *inc_cfg = cfg; *inc_val = v; }');
   L.push('    return 1;');
@@ -885,12 +915,13 @@ export function emitCertifySearch(ctx) {
   // what survives. Every counter the certificate reports is incremented in the
   // same place the reference increments it.
   const errorJson = JSON.stringify({
-    space: spaceName, profile: null, mode, resolution,
+    space: spaceName, profile: profile ?? null, mode, resolution,
     error: 'non-finite objective value at configuration {%s}; search refused',
   });
   const errorLine = (indent, cfgExpr) => `${indent}printf(${cLit(`${errorJson.slice(0, -2)}%s}; search refused"}\\n`)}, ${cfgExpr});`;
 
   L.push(`static void eig_search_${idx}(void) {`);
+  if (profile) L.push(`    EigProfile_${escIdent(profile)} profile = eig_profile_${escIdent(profile)}();`);
   L.push(`    const double sign = ${sign};`);
   L.push(`    const double tol = ${ctx.cDouble(absTol)};`);
   L.push(`    const size_t box_budget = ${budget};`);
@@ -907,13 +938,13 @@ export function emitCertifySearch(ctx) {
   // The root is narrowed first: a box the constraints have already refuted
   // nowhere is not sampled at all, which is why `narrow` runs before the sample
   // list in the reference (`branchAndBound`).
-  L.push(`    root_ok = eig_narrow_${idx}(root_raw, root, &narrowed, &revised);`);
+  L.push(`    root_ok = eig_narrow_${idx}(root_raw, root, &narrowed, &revised${profPass});`);
   L.push('    if (root_ok) {');
   L.push('    {');
   L.push(`        double vals[12 * ${N}];`);
   L.push(`        size_t got = eig_samples_${idx}(root, vals, 12);`);
   L.push('        for (size_t s = 0; s < got; s++) {');
-  L.push(`            if (!eig_consider_${idx}(vals + s * ${N}, &evaluated, &has_inc, &inc_cfg, &inc_val, sign)) {`);
+  L.push(`            if (!eig_consider_${idx}(vals + s * ${N}, &evaluated, &has_inc, &inc_cfg, &inc_val, sign${profPass})) {`);
   L.push(`                char cfgtxt[512]; ${structName} c0;`);
   L.push(`                eig_cfg_${idx}(vals + s * ${N}, &c0); eig_cfg_json_${idx}(&c0, cfgtxt, sizeof cfgtxt);`);
   L.push('                ' + errorLine('', 'cfgtxt').trim());
@@ -929,7 +960,7 @@ export function emitCertifySearch(ctx) {
   L.push('        arena = malloc(sizeof(EigNode) * 64);');
   L.push('        if (!arena) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
   L.push('        arena_cap = 64;');
-  L.push(`        eig_bounds_${idx}(root, sign, &upper, &floor);`);
+  L.push(`        eig_bounds_${idx}(root, sign, &upper, &floor${profPass});`);
   L.push('        arena[0].box = copy; arena[0].upper = upper; arena_n = 1;');
   L.push('        eig_heap_push(&heap, floor, 0);');
   L.push('    }');
@@ -942,11 +973,11 @@ export function emitCertifySearch(ctx) {
   L.push('        if (eig_cannot_beat(arena[node_idx].upper, has_inc, inc_val, sign, tol)) { pruned_by_bound += 1; continue; }');
   // A box the constraints refute everywhere is infeasible evidence, counted
   // separately from a box pruned by the bound.
-  L.push(`        if (eig_refutable_${idx}(arena[node_idx].box)) { pruned_infeasible += 1; continue; }`);
+  L.push(`        if (eig_refutable_${idx}(arena[node_idx].box${profPass})) { pruned_infeasible += 1; continue; }`);
   L.push('        if (boxes >= box_budget) {');
   L.push('            double upper, floor;');
   L.push('            exhausted = 1;');
-  L.push(`            eig_bounds_${idx}(arena[node_idx].box, sign, &upper, &floor);`);
+  L.push(`            eig_bounds_${idx}(arena[node_idx].box, sign, &upper, &floor${profPass});`);
   L.push('            eig_heap_push(&heap, floor, node_idx);');
   L.push('            break;');
   L.push('        }');
@@ -963,20 +994,20 @@ export function emitCertifySearch(ctx) {
   // A child the constraints refute is dropped before it is sampled — one split
   // earlier than the search would otherwise learn it, which is the whole point
   // of narrowing and the reason the counter exists.
-  L.push(`                if (!eig_narrow_${idx}(child, narrowed_child, &narrowed, &revised)) { pruned_infeasible += 1; continue; }`);
+  L.push(`                if (!eig_narrow_${idx}(child, narrowed_child, &narrowed, &revised${profPass})) { pruned_infeasible += 1; continue; }`);
   L.push(`                for (int d = 0; d < ${N}; d++) child[d] = narrowed_child[d];`);
   L.push(`                got = eig_samples_${idx}(child, vals, 3);`);
   L.push('                for (size_t s = 0; s < got; s++) {');
-  L.push(`                    if (!eig_consider_${idx}(vals + s * ${N}, &evaluated, &has_inc, &inc_cfg, &inc_val, sign)) {`);
+  L.push(`                    if (!eig_consider_${idx}(vals + s * ${N}, &evaluated, &has_inc, &inc_cfg, &inc_val, sign${profPass})) {`);
   L.push(`                        char cfgtxt[512]; ${structName} c0;`);
   L.push(`                        eig_cfg_${idx}(vals + s * ${N}, &c0); eig_cfg_json_${idx}(&c0, cfgtxt, sizeof cfgtxt);`);
   L.push('                        ' + errorLine('', 'cfgtxt').trim());
   L.push('                        exit(1);');
   L.push('                    }');
   L.push('                }');
-  L.push(`                eig_bounds_${idx}(child, sign, &upper, &floor);`);
+  L.push(`                eig_bounds_${idx}(child, sign, &upper, &floor${profPass});`);
   L.push('                if (eig_cannot_beat(upper, has_inc, inc_val, sign, tol)) { pruned_by_bound += 1; continue; }');
-  L.push(`                if (eig_refutable_${idx}(child)) { pruned_infeasible += 1; continue; }`);
+  L.push(`                if (eig_refutable_${idx}(child${profPass})) { pruned_infeasible += 1; continue; }`);
   L.push('                {');
   L.push(`                    EigCoord *copy = malloc(sizeof(EigCoord) * ${N});`);
   L.push('                    if (!copy) { fprintf(stderr, "eigenstate: out of memory\\n"); exit(2); }');
@@ -1093,12 +1124,12 @@ export function emitCertifySearch(ctx) {
       L.push(`            fputs(${cLit(`{"constraint":${JSON.stringify(cname)},"origin":${JSON.stringify(c.origin || 'constraint')},"checks":[`)}, stdout);`);
       c.predicates.forEach((pred, k) => {
         if (k > 0) L.push('            fputc(\',\', stdout);');
-        L.push(`            { int sat = eig_check_${idx}_${ci}_${k}(&inc_cfg);`);
+        L.push(`            { int sat = eig_check_${idx}_${ci}_${k}(&inc_cfg${profValue});`);
         L.push(`              fputs(${cLit(`{"check":${JSON.stringify(pred.text)},"satisfied":`)}, stdout);`);
         L.push('              fputs(sat ? "true" : "false", stdout);');
         L.push(`              fputc('}', stdout); }`);
       });
-      const conj = c.predicates.map((_, k) => `eig_check_${idx}_${ci}_${k}(&inc_cfg)`).join(' && ') || '1';
+      const conj = c.predicates.map((_, k) => `eig_check_${idx}_${ci}_${k}(&inc_cfg${profValue})`).join(' && ') || '1';
       L.push(`            fputs(${cLit('],"allSatisfied":')}, stdout);`);
       L.push(`            fputs((${conj}) ? "true" : "false", stdout);`);
       L.push(`            fputs(${cLit(',"reused":false,"evidenceKind":"runtime_check"}')}, stdout);`);
