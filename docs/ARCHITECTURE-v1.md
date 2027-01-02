@@ -1031,8 +1031,9 @@ same incumbent rule (`-upper <= sign*inc + tol`), the same stopping rule
 `remaining` count is honest), and the same record: `certified` with `method`,
 `tolerance`, `budget`, `gap`, `boxes`, `splits`, `evaluated`, `remaining`,
 `pruned_by_bound`, `pruned_infeasible`, `narrowed`, `revised`, `narrowing`
-(which pass each constraint is eligible for), `status`, `objective`, `direction`
-and the claim sentence, digits printed by the
+(which pass each constraint is eligible for — a profile read is the constant it
+holds, so a constraint written in terms of the profile carries its inverse rule),
+`status`, `objective`, `direction` and the claim sentence, digits printed by the
 shortest-round-trip `eig_num_text` both backends carry rather than by `%f`.
 
 What it certifies is the reference's own fragment: numbers, `+ - * /`, unary

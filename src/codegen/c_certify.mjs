@@ -711,7 +711,7 @@ export function emitCertifySearch(ctx) {
   const {
     idx, decl, structName, dims, objectiveName, direction, tolerance, budget,
     limit, resolution, mode, spaceName, profile, metaTail, cString, escIdent,
-    ivOf, objectiveExpr, dimIndex,
+    ivOf, objectiveExpr, dimIndex, profileValues,
   } = ctx;
   const N = dims.length;
   const sign = direction === 'maximize' ? '-1.0' : '1.0';
@@ -782,7 +782,7 @@ export function emitCertifySearch(ctx) {
   L.push(`static int eig_refutable_${idx}(const EigCoord *b${profType}) { return ${refutableParts.length ? refutableParts.join(' || ') : '0'}; }`);
 
   // ---- HC4-style inverse propagation (src/hc4.mjs) ----
-  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints || new Map(), dimIndex);
+  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints || new Map(), dimIndex, profileValues ?? null);
   // The record says which pass each constraint gets (docs/ESIR-v0.2.md §1.48).
   // This list is derived from `collectHc4IrPredicates`, the same call that
   // decides which rules are emitted, so a constraint listed as `inverse_rules`

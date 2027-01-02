@@ -517,13 +517,57 @@ test('certify in C: a certified search over a profile proves the interpreter\'s 
     eigenstate { space s profile p subject to [lower] minimize profile.alpha * (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err strategy certify 0.0001 mode one }`;
   const { interp, fromC, printed, cText } = await both(src);
   assert.equal(cText, printed, 'C record differs from the interpreter for a profile-read certificate');
-  // The certificate leads with the profile it was computed under, and the
-  // narrowing actually ran: 148 halvings is bisection, not a coincidence.
+  // The certificate leads with the profile it was computed under.
   assert.equal(fromC.profile, 'p');
   assert.equal(interp.certified.status, 'certified_optimal');
-  assert.equal(interp.certified.narrowed, 148);
-  assert.equal(interp.certified.boxes, 239);
-  assert.equal(interp.certified.evaluated, 725);
+  assert.equal(interp.certified.boxes, 73);
+  assert.equal(interp.certified.evaluated, 227);
+  // Since §1.50 a constraint written in terms of the profile carries an inverse
+  // rule: `profile.alpha * (x + y) >= 0.6` is `0.5 * (x + y) >= 0.6` to the
+  // encoder, so this certificate narrows by revision and not by bisection.
+  assert.deepEqual(interp.certified.narrowing, [{ constraint: 'lower', method: 'inverse_rules' }]);
+  assert.equal(interp.certified.revised, 13);
+  assert.equal(interp.certified.narrowed, 0);
+});
+
+test('certify in C: a profile read costs a certificate nothing', async () => {
+  // The same search written twice — once through the profile, once with the
+  // literals folded in by hand (docs/ESIR-v0.2.md §1.50). A profile is a
+  // compile-time constant record, so the two programs mean the same thing; the
+  // claim is that the certificate knows that, in three engines, field for field
+  // and digit for digit.
+  const withProfile = `
+    profile p { alpha: real = 0.5  k: int = 3 }
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint lower { profile.alpha * (cfg.x + cfg.y) >= 0.6 }
+    eigenstate {
+      space s profile p subject to [lower]
+      minimize profile.alpha * (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err
+      strategy certify 0.0001
+      mode one
+    }`;
+  const withLiterals = `
+    space s { x: real in [0.0, 1.0]  y: real in [0.0, 1.0] }
+    constraint lower { 0.5 * (cfg.x + cfg.y) >= 0.6 }
+    eigenstate {
+      space s subject to [lower]
+      minimize 0.5 * (cfg.x - 0.2) * (cfg.x - 0.2) + (cfg.y - 0.2) * (cfg.y - 0.2) as err
+      strategy certify 0.0001
+      mode one
+    }`;
+  const a = await both(withProfile);
+  const b = await both(withLiterals);
+  assert.equal(a.interp.profile, 'p');
+  assert.equal(b.interp.profile, null);
+  assert.equal(JSON.stringify(a.interp.certified), JSON.stringify(b.interp.certified),
+    'the certificate depends on how the constant was spelled');
+  assert.deepEqual(a.fromC.certified, b.fromC.certified,
+    'the C certificate depends on how the constant was spelled');
+  // The two records differ in exactly one place, and it is the right one: the
+  // evidence quotes the predicate as the program spelled it. Everything the
+  // record *claims* — boxes, evaluations, the gap, the counters — is identical.
+  const normalise = (text) => text.replaceAll('profile.alpha * (cfg.x + cfg.y)', '0.5 * (cfg.x + cfg.y)');
+  assert.equal(normalise(a.cText), b.cText, 'the C record differs beyond the quoted predicate');
 });
 
 // The constraint pass travels with the constraints (docs/ESIR-v0.2.md §1.45).

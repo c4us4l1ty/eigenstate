@@ -1576,7 +1576,10 @@ export function compileRust(ast, options = {}) {
       // place of the sampler path rather than bolted onto it.
       const certDims = space.dimensions.map((d) => d.name);
       const certDimIndex = new Map(certDims.map((n, i) => [n, i]));
-      const certHc4 = collectHc4IrPredicates(decl, constraints, certDimIndex);
+      const certProfiles = decl.profile
+        ? new Map((module.profiles.find((p) => p.name === decl.profile)?.fields ?? []).map((f) => [f.name, f.value]))
+        : null;
+      const certHc4 = collectHc4IrPredicates(decl, constraints, certDimIndex, certProfiles);
       // The record says which pass each constraint gets (docs/ESIR-v0.2.md
       // §1.48), from the same call that decides which rules are emitted.
       const certNarrowing = JSON.stringify((decl.constraints || []).map((cname, ci) => ({
@@ -1594,6 +1597,7 @@ export function compileRust(ast, options = {}) {
         profileDeclared: Boolean(decl.profile),
         objectives,
         constraints,
+        profileValues: certProfiles,
       });
       return;
     }
@@ -2743,7 +2747,7 @@ function emitCertifySearch(ctx) {
   const where = { space: space.name, dimIndex, profile: profileDeclared, label: `certify search ${idx}` };
   const iv = ivExprGen(where);
   const tri = triExprGen(where);
-  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints, dimIndex);
+  const hc4Predicates = collectHc4IrPredicates(decl, ctx.constraints, dimIndex, ctx.profileValues ?? null);
 
   // Enclosures: the objective, and each constraint check (three-valued).
   L.push(`fn eig_iv_obj_${idx}(b: &Vec<EigCoord>${profParam}) -> EigIv { ${iv(objectives[0].expr)} }`);

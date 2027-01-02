@@ -3204,7 +3204,9 @@ the docs say so with one sentence instead of two paragraphs.
 **Evidence.** `tests/certify_c.test.mjs` (29 claims) gained one: a certified
 search whose constraint *and* objective both read `profile.alpha`, compared field
 for field against the interpreter (239 boxes, 725 evaluations, 148 halvings,
-gap 8.461028337494736e-5), plus the record's `profile` field. The refusal claim
+gap 8.461028337494736e-5 — the numbers of that day: §1.50 folds the profile read
+and the same program now certifies in 73 boxes with 13 revisions), plus the
+record's `profile` field. The refusal claim
 became a lowering claim that asserts the refusal list is empty for both a
 constrained search and a profile-reading one, and that what *is* still refused —
 a discrete dimension — is refused with the same words by both backends
@@ -3408,6 +3410,67 @@ certify claims fail, because the C text no longer matches the interpreter's.
 (3) The C record's method list inverted (`inverse_rules` ↔ `bisection_only`): 16
 of 33 fail. Falsifier (3) is the one worth keeping: the list is compared as text,
 so a *plausible* list that names the wrong pass is caught, not just a missing one.
+
+### 1.49 The record's method list is checked against the code that was emitted
+
+§1.48's `certified.narrowing` is computed from a static predicate encoding and
+printed by the record writer — two different code paths, one claim. A list that
+says `inverse_rules` is a statement about the emitted program: a rule function
+must exist for that constraint, named with its index. `tests/record_vs_code.test.mjs`
+reads the emitted source and holds the claim to it, in both backends:
+
+- five constraints in one search — a quotient, a ring, a disjunction, a negated
+  conjunction and a `sin` — are listed `inverse_rules`, `inverse_rules`,
+  `bisection_only`, `bisection_only`, `bisection_only`, and the source contains
+  `eig_hc4_ck_0_<ci>_<k>` for exactly the first two;
+- an unconstrained certificate lists nothing and emits no rule at all.
+
+The check is on the *indexed* name, not on the word, so a rule emitted for the
+wrong constraint is caught as well as a missing one.
+
+**Falsifier, measured.** The list cannot be broken into the two claims separately
+here, because inverting it is what §1.48's falsifier already did (16 of 33); what
+this slice adds is the artifact half, which fails if the emitter stops emitting a
+rule it promised.
+
+### 1.50 A profile read costs a certificate nothing
+
+A profile is a compile-time constant record (§1.44: its enclosure is a point). But
+the inverse-rule encoder saw `profile.alpha` as a *field read* on something that is
+not `cfg`, so it refused the predicate: a constraint written in terms of the
+profile narrowed by bisection only, and the record said so since §1.48. The
+hand-folded program — the same search with `0.5` written where `profile.alpha`
+stood — certified far better:
+
+| program | method | boxes | evaluated | narrowed | revised | gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| `profile.alpha * (x+y) >= 0.6`, tol 1e-4 | bisection_only, before | 239 | 725 | 148 | 0 | 8.461028337494736e-5 |
+| the same, after §1.50 | inverse_rules | **73** | **227** | **0** | **13** | **1.6653345369377348e-16** |
+| `0.5 * (x+y) >= 0.6`, written by hand | inverse_rules | 73 | 227 | 0 | 13 | 1.6653345369377348e-16 |
+
+The third row is the claim: after the fold, the two spellings produce the **same
+certificate, digit for digit** — and the same emitted C record, except for the one
+thing that *should* differ, the evidence quoting the predicate as the program
+spelled it. A profile read used to cost 3.3× the boxes, 3.2× the evaluations and
+eight orders of magnitude of proven gap, for a constant.
+
+**What changed.** Both encoders take a profile-value map (`src/hc4.mjs`,
+`src/codegen/hc4-ir.mjs`), and all three engines pass it: the interpreter from
+`env.profile`, the emitters from the IR's own `module.profiles` literals. The
+unbound case (a caller that forgets the map) still refuses the predicate in both
+encoders, so the fold cannot silently become a guess about a value nobody has.
+
+**Evidence.** `tests/certify_c.test.mjs` (34 claims): the profile certificate is
+re-pinned at 73 boxes / 227 evaluations / 13 revisions / `inverse_rules`, and a new
+claim compares the profile program's `certified` block — and its C record, modulo
+the quoted predicate — against the hand-folded one. `tests/hc4_encoders.test.mjs`
+grew the encoder half: four profile/literal pairs must encode to the *same node
+table* in both encoders, and an unbound profile field is refused by both.
+
+**Falsifiers, measured.** (1) The compiled encoders handed no profile values:
+2 of 34 certify claims fail. (2) The interpreter handed no profile values: the
+same 2 fail. Both directions are needed, because the failure they produce is a
+*different certificate under the same status*, not a crash.
 
 ## 2. A divergence this gate found and fixed
 

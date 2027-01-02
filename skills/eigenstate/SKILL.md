@@ -261,7 +261,9 @@ six-round bisection, so a constrained search walks the same boxes — which make
 `examples/certified_beam.es` a three-engine certificate. The certificate's
 `narrowing` list states which pass each constraint is eligible for
 (`inverse_rules` or `bisection_only`, ESIR §1.48); the inverse subset is small, and
-a constraint outside it shows up in `narrowed`, never in `revised`.
+a constraint outside it shows up in `narrowed`, never in `revised`. A profile read
+is folded to the constant it holds (§1.50), so writing a constraint in terms of
+the profile costs nothing: the certificate is the one the literal would carry.
 
 ## What a compiled backend refuses (by name, never silently)
 

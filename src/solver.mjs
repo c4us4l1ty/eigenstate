@@ -544,8 +544,14 @@ async function runCertified(space, decl, objectives, env, rt, strategy) {
   // count of how often a rule fired: a constraint whose every line falls outside
   // the HC4 subset is enumerated here as `bisection_only`, in both compiled
   // backends, from their own copy of the same encoder.
+  // The profile is a compile-time constant record (docs/ESIR-v0.2.md §1.50), so
+  // the encoder is handed its values and sees `profile.alpha * ...` as
+  // `0.5 * ...`: the inverse rules then apply to a constraint written in terms of
+  // the profile, which is what makes the certificate the same one a program with
+  // the literal would carry.
+  const profileMap = env.profile ? new Map(Object.entries(env.profile)) : null;
   const encodableByConstraint = constraintNames.map((name) => (rt.constraints.get(name)?.body || [])
-    .map((line) => encodeAstPredicate(line, dims))
+    .map((line) => encodeAstPredicate(line, dims, profileMap))
     .filter(Boolean));
   const narrowing = constraintNames.map((name, i) => ({
     constraint: name,

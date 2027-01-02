@@ -30,7 +30,7 @@ export function sameIrExpr(a, b) {
   return keysA.every((k) => keysB.includes(k) && sameIrExpr(a[k], b[k]));
 }
 
-export function encodeHc4IrNode(node, dimIndex) {
+export function encodeHc4IrNode(node, dimIndex, profileValues = null) {
   if (!node) return null;
   switch (node.k) {
     case 'num': return { kind: 'num', value: Number(node.v) };
@@ -39,18 +39,26 @@ export function encodeHc4IrNode(node, dimIndex) {
       if (node.obj?.k === 'ident' && node.obj.name === 'cfg' && dimIndex.has(node.name)) {
         return { kind: 'var', index: dimIndex.get(node.name) };
       }
+      // A profile field is a compile-time constant record field, so its value is
+      // a number at every point of the search (docs/ESIR-v0.2.md §1.50) — the
+      // same rule the reference encoder applies, which is what keeps the two
+      // encoders' answers the same (tests/hc4_encoders.test.mjs).
+      if (node.obj?.k === 'ident' && node.obj.name === 'profile' && profileValues && profileValues.has(node.name)) {
+        const v = profileValues.get(node.name);
+        if (typeof v === 'number') return { kind: 'num', value: v };
+      }
       return null;
     }
-    case 'cast': return encodeHc4IrNode(node.e, dimIndex);
+    case 'cast': return encodeHc4IrNode(node.e, dimIndex, profileValues);
     case 'unary': {
       if (node.op !== '-') return null;
-      const arg = encodeHc4IrNode(node.e, dimIndex);
+      const arg = encodeHc4IrNode(node.e, dimIndex, profileValues);
       return arg ? { kind: 'neg', arg } : null;
     }
     case 'binary': {
       if (!HC4_ARITHMETIC.has(node.op)) return null;
-      const left = encodeHc4IrNode(node.l, dimIndex);
-      const right = encodeHc4IrNode(node.r, dimIndex);
+      const left = encodeHc4IrNode(node.l, dimIndex, profileValues);
+      const right = encodeHc4IrNode(node.r, dimIndex, profileValues);
       if (!left || !right) return null;
       if (node.op === '*' && sameIrExpr(node.l, node.r)) return { kind: 'square', arg: left };
       return { kind: { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[node.op], left, right };
@@ -81,10 +89,10 @@ export function flattenHc4Tree(nodes, tree) {
 }
 
 /** A predicate as `{ nodes, lhs, rhs, op }`, or null when it has no inverse rule. */
-export function encodeHc4IrPredicate(node, dimIndex) {
+export function encodeHc4IrPredicate(node, dimIndex, profileValues = null) {
   if (!node || node.k !== 'binary' || !(node.op in HC4_RELATION_OPCODE)) return null;
-  const lhs = encodeHc4IrNode(node.l, dimIndex);
-  const rhs = encodeHc4IrNode(node.r, dimIndex);
+  const lhs = encodeHc4IrNode(node.l, dimIndex, profileValues);
+  const rhs = encodeHc4IrNode(node.r, dimIndex, profileValues);
   if (!lhs || !rhs) return null;
   const nodes = [];
   const l = flattenHc4Tree(nodes, lhs);
@@ -93,13 +101,13 @@ export function encodeHc4IrPredicate(node, dimIndex) {
 }
 
 /** Every predicate of a search's constraints that the HC4 subset can carry. */
-export function collectHc4IrPredicates(decl, constraints, dimIndex) {
+export function collectHc4IrPredicates(decl, constraints, dimIndex, profileValues = null) {
   const out = [];
   decl.constraints.forEach((cname, ci) => {
     const c = constraints.get(cname);
     if (!c) return;
     c.predicates.forEach((predicate, k) => {
-      const encoded = encodeHc4IrPredicate(predicate, dimIndex);
+      const encoded = encodeHc4IrPredicate(predicate, dimIndex, profileValues);
       if (encoded) out.push({ ...encoded, ci, k });
     });
   });

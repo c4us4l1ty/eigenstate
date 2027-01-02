@@ -1833,6 +1833,11 @@ export function compileC(ast, options = {}) {
         // IR the grid path uses, plus the dimension index the enclosure maps
         // `cfg.<dim>` through.
         constraints,
+        // A profile field is a compile-time constant, so the inverse-rule encoder
+        // sees its value rather than a field read (docs/ESIR-v0.2.md §1.50).
+        profileValues: decl.profile
+          ? new Map((m.profiles.find((p) => p.name === decl.profile)?.fields ?? []).map((f) => [f.name, f.value]))
+          : null,
         dimIndex,
         objectiveExpr,
       }));

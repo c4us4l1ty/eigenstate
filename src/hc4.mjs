@@ -301,7 +301,7 @@ function flatten(nodes, tree) {
   return nodes.length - 1;
 }
 
-function encodeAstNode(node, dimIndex) {
+function encodeAstNode(node, dimIndex, profileValues = null) {
   if (!node) return null;
   switch (node.kind) {
     case 'Number': return { kind: 'num', value: node.value };
@@ -312,18 +312,26 @@ function encodeAstNode(node, dimIndex) {
       if (obj?.kind === 'Ident' && obj.name === 'cfg' && dimIndex.has(node.field)) {
         return { kind: 'var', index: dimIndex.get(node.field) };
       }
+      // A profile field is a compile-time constant record field, so its value is
+      // a number at every point of the search (docs/ESIR-v0.2.md §1.50). Reading
+      // it as one is what lets the inverse rules apply to a constraint written in
+      // terms of the profile.
+      if (obj?.kind === 'Ident' && obj.name === 'profile' && profileValues && profileValues.has(node.field)) {
+        const v = profileValues.get(node.field);
+        if (typeof v === 'number') return { kind: 'num', value: v };
+      }
       return null;
     }
-    case 'Cast': return encodeAstNode(node.expr, dimIndex);
+    case 'Cast': return encodeAstNode(node.expr, dimIndex, profileValues);
     case 'Unary': {
       if (node.op !== '-') return null;
-      const arg = encodeAstNode(node.operand, dimIndex);
+      const arg = encodeAstNode(node.operand, dimIndex, profileValues);
       return arg ? { kind: 'neg', arg } : null;
     }
     case 'Binary': {
       if (!ARITHMETIC.has(node.op)) return null;
-      const left = encodeAstNode(node.left, dimIndex);
-      const right = encodeAstNode(node.right, dimIndex);
+      const left = encodeAstNode(node.left, dimIndex, profileValues);
+      const right = encodeAstNode(node.right, dimIndex, profileValues);
       if (!left || !right) return null;
       if (node.op === '*' && sameAstExpr(node.left, node.right)) return { kind: 'square', arg: left };
       return { kind: { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[node.op], left, right };
@@ -333,11 +341,11 @@ function encodeAstNode(node, dimIndex) {
 }
 
 /** Encode one parser-AST comparison, or return null when HC4 does not support it. */
-export function encodeAstPredicate(node, dims) {
+export function encodeAstPredicate(node, dims, profileValues = null) {
   if (!node || node.kind !== 'Binary' || !RELATIONS.has(node.op)) return null;
   const dimIndex = new Map(dims.map((d, i) => [d.name, i]));
-  const lhs = encodeAstNode(node.left, dimIndex);
-  const rhs = encodeAstNode(node.right, dimIndex);
+  const lhs = encodeAstNode(node.left, dimIndex, profileValues);
+  const rhs = encodeAstNode(node.right, dimIndex, profileValues);
   if (!lhs || !rhs) return null;
   const nodes = [];
   const l = flatten(nodes, lhs);
